@@ -1,8 +1,11 @@
 """Shell startup stays quiet, composable, and safe to source again."""
 
 import os
+import pty
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -438,6 +441,64 @@ class TestShellStartup:
 
 
 class TestShellListing:
+    @pytest.mark.parametrize("interrupt", [False, True], ids=["result", "interrupt"])
+    def test_slow_listing_clears_the_terminal_spinner(self, tmp_path: Path, interrupt: bool) -> None:
+        """A blocked backend shows two frames, then clears them before output or an interrupt."""
+        write_command(
+            tmp_path, "ls",
+            "read -r release\nprintf 'listing diagnostic\\n' >&2\nprintf 'listed.txt\\n'\nexit 3",
+        )
+        formatter = SHELL_CONFIG / "ls_links.py"
+        master, slave = pty.openpty()
+        with os.fdopen(master, "rb", buffering=0) as terminal:
+            with subprocess.Popen(
+                [sys.executable, str(formatter), str(tmp_path / "bin/ls"), "-l"],
+                stdin=subprocess.PIPE,
+                stdout=slave,
+                stderr=slave,
+                env={**os.environ, "TERM": "xterm-256color"},
+                start_new_session=True,
+            ) as result:
+                os.close(slave)
+                assert result.stdin is not None
+                try:
+                    visible = self._terminal_output_until(terminal.fileno(), "◓".encode())
+                    assert "◐ 読み込み中".encode() in visible
+                    if interrupt:
+                        os.killpg(result.pid, signal.SIGINT)
+                        end = self._terminal_output_until(terminal.fileno(), b"\x1b[2K")
+                        assert result.wait(timeout=5) == 130
+                        assert b"\x1b[2K" in end
+                    else:
+                        result.stdin.write(b"\n")
+                        result.stdin.flush()
+                        end = self._terminal_output_until(terminal.fileno(), b"listing diagnostic", b"listed.txt")
+                        assert result.wait(timeout=5) == 3
+                        assert end.index(b"\x1b[2K") < min(
+                            end.index(b"listing diagnostic"), end.index(b"listed.txt")
+                        )
+                finally:
+                    result.stdin.close()
+
+    def _terminal_output_until(self, fd: int, *expected: bytes) -> bytes:
+        output = b""
+        while any(pattern not in output for pattern in expected):
+            readable, _, _ = select.select([fd], [], [], 2)
+            assert readable, output
+            output += os.read(fd, 8192)
+        return output
+
+    def test_redirected_listing_has_no_spinner(self, tmp_path: Path) -> None:
+        """Redirecting the listing yields only backend output, even if the backend is slow."""
+        write_command(tmp_path, "ls", "sleep 0.4\nprintf 'listed.txt\\n'\nexit 3")
+        result = subprocess.run(
+            [sys.executable, str(SHELL_CONFIG / "ls_links.py"), str(tmp_path / "bin/ls"), "-l"],
+            env={**os.environ, "TERM": "xterm-256color"},
+            capture_output=True,
+            timeout=5,
+        )
+        assert (result.returncode, result.stdout, result.stderr) == (3, b"listed.txt\n", b"")
+
     def test_long_listing_orders_directories_then_shows_absolute_link_targets(
         self, tmp_path: Path,
     ) -> None:

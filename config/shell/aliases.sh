@@ -42,7 +42,7 @@ _dotfiles_ls() {
         esac
         local formatter="${DOTFILES_DIR:-}/config/shell/ls_links.py"
         if [ -r "$formatter" ] && command -v python3 >/dev/null 2>&1; then
-            command python3 "$formatter" "$@"
+            command python3 -S "$formatter" "$@"
             return
         fi
         break

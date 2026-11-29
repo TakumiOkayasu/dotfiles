@@ -5,7 +5,7 @@
 
 # Bash/Zsh の Oh My Posh 初期化で使う既定テーマ。
 # shellcheck disable=SC2034
-_dotfiles_default_posh_theme=wsl.omp.json
+_dotfiles_default_posh_theme='wsl.omp.json'
 
 # ============================================================================
 # Windows連携
