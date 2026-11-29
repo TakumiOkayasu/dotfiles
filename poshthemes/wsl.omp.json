@@ -1,5 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/schema.json",
+  "palette": {
+    "blue": "#8A9FC3",
+    "purple": "#9E93C3",
+    "red": "#C06C75"
+  },
   "blocks": [
     {
       "type": "prompt",
@@ -9,7 +14,7 @@
         {
           "type": "path",
           "style": "plain",
-          "foreground": "#8A9FC3",
+          "foreground": "p:blue",
           "template": "{{ .Path }}",
           "options": {
             "style": "full"
@@ -19,7 +24,7 @@
           "type": "git",
           "style": "plain",
           "foreground": "#6C6C6C",
-          "template": " {{ .HEAD }}{{ if or .Working.Changed .Staging.Changed }}<#FFAFD7>*</>{{ end }}",
+          "template": " {{ .HEAD }}{{ if or .Working.Changed .Staging.Changed }}<p:red>*</>{{ end }}{{ if gt .Behind 0 }}<p:blue> ↓</>{{ end }}",
           "options": {
             "branch_icon": "",
             "commit_icon": "",
@@ -50,9 +55,9 @@
         {
           "type": "status",
           "style": "plain",
-          "foreground": "#9E93C3",
+          "foreground": "p:purple",
           "foreground_templates": [
-            "{{ if .Root }}#C06C75{{ end }}"
+            "{{ if .Root }}p:red{{ end }}"
           ],
           "template": "{{ if .Root }}#{{ else }}${{ end }}",
           "options": {
@@ -63,9 +68,9 @@
     }
   ],
   "secondary_prompt": {
-    "foreground": "#9E93C3",
+    "foreground": "p:purple",
     "foreground_templates": [
-      "{{ if .Root }}#C06C75{{ end }}"
+      "{{ if .Root }}p:red{{ end }}"
     ],
     "template": "{{ if .Root }}#{{ else }}${{ end }} "
   },

@@ -7,6 +7,15 @@
 # shellcheck disable=SC2034
 _dotfiles_default_posh_theme='wsl.omp.json'
 
+# フォールバックプロンプトの色を Bash と Zsh でそろえる。
+# shellcheck disable=SC2034
+_dotfiles_wsl_user_prompt_sgr='38;2;158;147;195'
+# shellcheck disable=SC2034
+_dotfiles_wsl_root_prompt_sgr='38;2;192;108;117'
+# shellcheck disable=SC2034
+_dotfiles_wsl_zsh_prompt_end='
+%(!.%F{#C06C75}#.%F{#9E93C3}$)%f '
+
 # ============================================================================
 # Windows連携
 # ============================================================================
