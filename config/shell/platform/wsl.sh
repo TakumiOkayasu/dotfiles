@@ -9,12 +9,18 @@ _dotfiles_default_posh_theme='wsl.omp.json'
 
 # フォールバックプロンプトの色を Bash と Zsh でそろえる。
 # shellcheck disable=SC2034
-_dotfiles_wsl_user_prompt_sgr='38;2;158;147;195'
+_dotfiles_wsl_user_prompt_sgr='38;2;160;147;199'
 # shellcheck disable=SC2034
 _dotfiles_wsl_root_prompt_sgr='38;2;192;108;117'
 # shellcheck disable=SC2034
 _dotfiles_wsl_zsh_prompt_end='
-%(!.%F{#C06C75}#.%F{#9E93C3}$)%f '
+%(!.%F{#C06C75}#.%F{#A093C7}$)%f '
+
+# 利用者がテーマを指定していない場合は、macOS と同じディレクトリ色を使う。
+if [ -z "${EZA_CONFIG_DIR+x}" ] &&
+    [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/eza/theme.yml" ]; then
+    export EZA_CONFIG_DIR="$DOTFILES_DIR/config/eza"
+fi
 
 # ============================================================================
 # Windows連携

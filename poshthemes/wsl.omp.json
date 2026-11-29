@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/schema.json",
   "palette": {
     "blue": "#8A9FC3",
-    "purple": "#9E93C3",
+    "purple": "#A093C7",
     "red": "#C06C75"
   },
   "blocks": [
