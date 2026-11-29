@@ -196,7 +196,7 @@ def list_with_absolute_targets(arguments: list[str]) -> int:
             options.append(argument)
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    animate = use_color and sys.stderr.isatty()
+    animate = os.name == "posix" and use_color and sys.stderr.isatty()
     with subprocess.Popen(
         command + options + arguments[options_end:],
         stdout=subprocess.PIPE,

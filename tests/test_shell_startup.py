@@ -1,7 +1,6 @@
 """Shell startup stays quiet, composable, and safe to source again."""
 
 import os
-import pty
 import re
 import select
 import shutil
@@ -444,6 +443,7 @@ class TestShellListing:
     @pytest.mark.parametrize("interrupt", [False, True], ids=["result", "interrupt"])
     def test_slow_listing_clears_the_terminal_spinner(self, tmp_path: Path, interrupt: bool) -> None:
         """A blocked backend shows two frames, then clears them before output or an interrupt."""
+        pty = pytest.importorskip("pty")
         write_command(
             tmp_path, "ls",
             "read -r release\nprintf 'listing diagnostic\\n' >&2\nprintf 'listed.txt\\n'\nexit 3",
@@ -488,6 +488,7 @@ class TestShellListing:
             output += os.read(fd, 8192)
         return output
 
+    @pytest.mark.skipif(os.name != "posix", reason="requires a POSIX shell fixture")
     def test_redirected_listing_has_no_spinner(self, tmp_path: Path) -> None:
         """Redirecting the listing yields only backend output, even if the backend is slow."""
         write_command(tmp_path, "ls", "sleep 0.4\nprintf 'listed.txt\\n'\nexit 3")
