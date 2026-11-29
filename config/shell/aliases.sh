@@ -29,15 +29,36 @@ alias rd='rmdir'
 # ls (環境に応じて色付け)
 # ============================================================================
 
+# shellcheck disable=SC3043
+_dotfiles_ls() {
+    local option
+    for option do
+        case "$option" in
+            --) break ;;
+            --long) ;;
+            --*) continue ;;
+            -*l*) ;;
+            *) continue ;;
+        esac
+        local formatter="${DOTFILES_DIR:-}/config/shell/ls_links.py"
+        if [ -r "$formatter" ] && command -v python3 >/dev/null 2>&1; then
+            command python3 "$formatter" "$@"
+            return
+        fi
+        break
+    done
+    command "$@"
+}
+
 # eza > GNU ls > BSD ls の優先順位で設定
 if command -v eza >/dev/null 2>&1; then
     _dotfiles_eza_long='--binary --group --links --time-style=long-iso'
     # EZA_STRICT では短い一覧に詳細表示用のオプションを渡すと失敗する。
     # shellcheck disable=SC2139
     {
-        alias ls="env -u EZA_STRICT eza --group-directories-first --sort=name $_dotfiles_eza_long"
-        alias ll="eza -alF --git --group-directories-first --sort=name $_dotfiles_eza_long"
-        alias lla="eza -la --git --group-directories-first --sort=name $_dotfiles_eza_long"
+        alias ls="_dotfiles_ls env -u EZA_STRICT eza --group-directories-first --sort=name $_dotfiles_eza_long"
+        alias ll="_dotfiles_ls eza -alF --git --group-directories-first --sort=name $_dotfiles_eza_long"
+        alias lla="_dotfiles_ls eza -la --git --group-directories-first --sort=name $_dotfiles_eza_long"
     }
     unset _dotfiles_eza_long
     alias la='eza -a --group-directories-first --sort=name'
@@ -45,18 +66,18 @@ if command -v eza >/dev/null 2>&1; then
     alias lt='eza --tree --level=2 --group-directories-first --sort=name'
 elif command -v gls >/dev/null 2>&1; then
     # GNU ls via Homebrew (macOS with coreutils)
-    alias ls='gls -h --time-style=long-iso --color=auto --group-directories-first'
-    alias ll='gls -alFh --time-style=long-iso --color=auto --group-directories-first'
+    alias ls='_dotfiles_ls gls -h --time-style=long-iso --color=auto --group-directories-first'
+    alias ll='_dotfiles_ls gls -alFh --time-style=long-iso --color=auto --group-directories-first'
     alias la='gls -A --color=auto --group-directories-first'
     alias l='gls -CF --color=auto --group-directories-first'
-    alias lla='gls -alh --color=auto --group-directories-first --time-style=long-iso'
+    alias lla='_dotfiles_ls gls -alh --color=auto --group-directories-first --time-style=long-iso'
 elif command ls --color=auto --group-directories-first --time-style=long-iso -lhd / >/dev/null 2>&1; then
     # GNU ls (Linux/WSL)
-    alias ls='ls -h --time-style=long-iso --color=auto --group-directories-first'
-    alias ll='ls -alFh --time-style=long-iso --color=auto --group-directories-first'
+    alias ls='_dotfiles_ls ls -h --time-style=long-iso --color=auto --group-directories-first'
+    alias ll='_dotfiles_ls ls -alFh --time-style=long-iso --color=auto --group-directories-first'
     alias la='ls -A --color=auto --group-directories-first'
     alias l='ls -CF --color=auto --group-directories-first'
-    alias lla='ls -alXv --human-readable --time-style=long-iso --group-directories-first --color=auto'
+    alias lla='_dotfiles_ls ls -alh --color=auto --group-directories-first --time-style=long-iso'
 elif command ls -lGhd -D '%Y-%m-%d %H:%M' / >/dev/null 2>&1; then
     # BSD ls (macOS) - --group-directories-first 非対応
     alias ls="ls -Gh -D '%Y-%m-%d %H:%M'"

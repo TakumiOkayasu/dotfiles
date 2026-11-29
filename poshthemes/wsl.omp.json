@@ -52,9 +52,9 @@
           "style": "plain",
           "foreground": "#9E93C3",
           "foreground_templates": [
-            "{{ if ne .Code 0 }}#E27878{{ end }}"
+            "{{ if .Root }}#C06C75{{ end }}"
           ],
-          "template": "❯",
+          "template": "{{ if .Root }}#{{ else }}${{ end }}",
           "options": {
             "always_enabled": true
           }
@@ -64,7 +64,10 @@
   ],
   "secondary_prompt": {
     "foreground": "#9E93C3",
-    "template": "❯❯ "
+    "foreground_templates": [
+      "{{ if .Root }}#C06C75{{ end }}"
+    ],
+    "template": "{{ if .Root }}#{{ else }}${{ end }} "
   },
   "final_space": true,
   "version": 4

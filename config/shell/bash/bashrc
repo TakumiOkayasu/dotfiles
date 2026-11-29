@@ -231,6 +231,17 @@ _setup_oh_my_posh() {
 # oh-my-posh を試行、失敗したらシンプルなプロンプト
 # Git for Windows環境では ~/.config/git/.git-prompt.sh が使われるのでスキップ
 if [[ -n "${MSYSTEM:-}" ]] || ! _setup_oh_my_posh; then
+    if [[ "${DOTFILES_PLATFORM:-}" == wsl ]]; then
+        if (( EUID == 0 )); then
+            _dotfiles_prompt_end='\[\033[38;2;192;108;117m\]#\[\033[00m\] '
+        else
+            _dotfiles_prompt_end='\[\033[38;2;158;147;195m\]$\[\033[00m\] '
+        fi
+    elif (( EUID == 0 )); then
+        _dotfiles_prompt_end='\[\033[01;31m\]#\[\033[00m\] '
+    else
+        _dotfiles_prompt_end='\[\033[01;34m\]$\[\033[00m\] '
+    fi
     # Git ブランチ付きのシンプルなプロンプト
     if declare -f __git_ps1 &>/dev/null; then
         # 形式: user@host:path (branch)\n$ (青Bold、rootは赤Bold #)
@@ -243,18 +254,11 @@ if [[ -n "${MSYSTEM:-}" ]] || ! _setup_oh_my_posh; then
             GIT_PS1_SHOWUPSTREAM="auto"
             GIT_PS1_SHOWCONFLICTSTATE="yes"
         }
-        if (( EUID == 0 )); then
-            PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[33m\]$(__git_ps1 " (%s)")\[\033[00m\]\n\[\033[01;31m\]#\[\033[00m\] '
-        else
-            PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[33m\]$(__git_ps1 " (%s)")\[\033[00m\]\n\[\033[01;34m\]$\[\033[00m\] '
-        fi
+        PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[33m\]$(__git_ps1 " (%s)")\[\033[00m\]\n'"$_dotfiles_prompt_end"
     else
-        if (( EUID == 0 )); then
-            PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\n\[\033[01;31m\]#\[\033[00m\] '
-        else
-            PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\n\[\033[01;34m\]$\[\033[00m\] '
-        fi
+        PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\n'"$_dotfiles_prompt_end"
     fi
+    unset _dotfiles_prompt_end
 fi
 
 unset -f _setup_oh_my_posh

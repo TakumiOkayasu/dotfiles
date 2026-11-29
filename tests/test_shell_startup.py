@@ -438,6 +438,37 @@ class TestShellStartup:
 
 
 class TestShellListing:
+    def test_long_listing_orders_directories_then_shows_absolute_link_targets(
+        self, tmp_path: Path,
+    ) -> None:
+        """Expected: directories and files each sort by name, including a link with an arrow in its name."""
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "z-dir").mkdir()
+        (home / "b-dir").mkdir()
+        (home / "z-file").touch()
+        (home / "a -> link").symlink_to("b-dir/../z-file")
+        (home / "dir-link").symlink_to("b-dir", target_is_directory=True)
+        (home / "missing-link").symlink_to("b-dir/missing.txt")
+
+        result = run_shell(
+            tmp_path,
+            "bash",
+            "ls -l",
+            source=SHELL_CONFIG / "aliases.sh",
+            environment={"DOTFILES_DIR": str(SHELL_CONFIG.parents[1])},
+        )
+
+        assert "\x1b]8;" not in result.stdout
+        rows = [row for row in result.stdout.splitlines() if not row.startswith("total ")]
+        assert len(rows) == 6
+        assert rows[0].endswith(" b-dir")
+        assert rows[1].endswith(" z-dir")
+        assert rows[2].endswith(f"a -> link -> {home / 'z-file'}")
+        assert rows[3].endswith(f"dir-link -> {home / 'b-dir'}")
+        assert rows[4].endswith(f"missing-link -> {home / 'b-dir/missing.txt'}")
+        assert rows[5].endswith(" z-file")
+
     def test_ls_long_format_keeps_file_metadata_without_eza(self, tmp_path: Path) -> None:
         """Expected: timestamp and size are readable, and both hard links report the owner and group."""
         home = tmp_path / "home"

@@ -55,6 +55,7 @@ def run_shell(
         "ls",
         "mkdir",
         "mv",
+        "python3",
         "readlink",
         "rm",
         "sed",

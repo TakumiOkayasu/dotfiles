@@ -182,7 +182,12 @@ if [[ -z "${PROMPT:-}" ]] || [[ "$PROMPT" == '%m%# ' ]]; then
         add-zsh-hook precmd vcs_info
         zstyle ':vcs_info:git:*' formats ' (%b)'
         setopt PROMPT_SUBST
-        PROMPT='%F{green}%n@%m%f:%F{blue}%~%f%F{yellow}${vcs_info_msg_0_}%f$ '
+        PROMPT='%F{green}%n@%m%f:%F{blue}%~%f%F{yellow}${vcs_info_msg_0_}%f'
+        if [[ "${DOTFILES_PLATFORM:-}" == wsl ]]; then
+            PROMPT+=$'\n''%(!.%F{#C06C75}#.%F{#9E93C3}$)%f '
+        else
+            PROMPT+='$ '
+        fi
     fi
 fi
 

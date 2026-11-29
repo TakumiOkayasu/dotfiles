@@ -213,7 +213,7 @@ class TestShellInitialization:
         result = _run_bashrc(home, fake_bin, eza_bin)
 
         assert result.returncode == 0, result.stderr
-        assert {"<-la>", "<--git>", "<--group-directories-first>", "<--sort=name>"} <= set(
+        assert {"<-la>", "<--git>", "<--sort=name>"} <= set(
             result.stdout.splitlines()
         )
 
