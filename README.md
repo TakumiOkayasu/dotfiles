@@ -80,6 +80,9 @@ Windows Terminal などの起動元を開き直してから Windows 側で WSL �
 Bash / Zsh が Oh My Posh を初期化するときは、`OH_MY_POSH_CONFIG` がテーマ名の指定より優先される。
 Prezto がすでに Zsh のプロンプトを設定している場合は、そのプロンプトを使う。
 
+Ubuntu on WSL の Bash / Zsh は既定で `poshthemes/wsl.omp.json` を使う。パスと Git ブランチを1行目に表示し、5秒以上かかったコマンドはその右に実行時間を表示する。入力行は `❯` で始まる。
+Windows からテーマを共有している場合に WSL の既定テーマを使うには、WSL の `~/.local.sh` に `unset OH_MY_POSH_CONFIG OH_MY_POSH_THEME` を追加する。
+
 端末固有の設定は `~/.powershell.local.ps1` に置くと最後に読み込まれる。別のファイルを使う場合は読み込み行に `-LocalProfilePath 'パス'` を指定する。実行ポリシーは変更しないため、スクリプト実行が制限された端末では組織のルールに従って署名等を設定する。解除時は追加した読み込み行だけを削除する (installerが新規作成した1行だけのファイルなら、そのファイルを削除する)。
 
 ## 構成
@@ -140,6 +143,8 @@ ShellCheckは `shellcheck -ax install.sh` で読み込み先も含めて検査�
 `.ai/` はglobal gitignore対象で、元projectのrepositoryにはcommitしない。cross-project collectorは `~/prog/` 直下の各projectから `.ai/` だけを収集し、`.claude/`, `.codex/`, `claude_tmp/`, `codex_tmp/` を直接exportしない。各runtimeの有用な発見は、必要な要点だけ `.ai/inbox/` へharvestしてから共有する。
 
 Bash/Zsh の `ni` / `nr` / `ns` / `nt` は pnpm を呼ぶ。必要なら各 shell の local 設定で override する。Fish 設定は配布しない。
+
+Bash / Zsh の `ls -l`、`ll`、`lla` は、更新日時を `YYYY-MM-DD HH:mm` で表示し、サイズを読みやすい単位に換算する。一覧には所有者、グループ、ハードリンク数が並ぶ。
 
 Shell の locale は既存の `LANG` / `LC_*` を尊重し、`LC_ALL` やカテゴリ別の値を一律に設定しない。`LANG` が未設定の場合だけ、導入済みの `ja_JP.UTF-8`、`C.UTF-8`、`C` の順に選ぶ。日本語表示などを明示したい場合は、利用可能な locale を `locale -a` で確認して `~/.local.sh` に設定する。既に開いている shell に旧設定の `LC_*` が残っている場合は、新しいログインセッションで確認する。
 

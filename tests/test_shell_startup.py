@@ -1,8 +1,11 @@
 """Shell startup stays quiet, composable, and safe to source again."""
 
+import os
+import re
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -335,6 +338,35 @@ class TestShellStartup:
             expected = strict if strict_supported else strict + expected
         assert log.read_text().splitlines() == expected
 
+    @pytest.mark.parametrize("shell", ["bash", "zsh"])
+    def test_wsl_starts_with_the_bundled_prompt(self, tmp_path: Path, shell: str) -> None:
+        """Ubuntu on WSL loads the repository theme by default on first startup."""
+        repo = SHELL_CONFIG.parents[1]
+        theme = repo / "poshthemes/wsl.omp.json"
+        write_command(tmp_path, "keychain", "exit 0")
+        write_command(
+            tmp_path, "oh-my-posh",
+            "printf '%s\\n' \"$@\" > \"$HOME/posh-args\"",
+        )
+
+        run_shell(
+            tmp_path,
+            shell,
+            "true",
+            before='rm "$HOME/.shell_common"',
+            environment={
+                "DOTFILES_DIR": str(repo),
+                "WSL_DISTRO_NAME": "Ubuntu",
+                "WIN_HOME": str(tmp_path / "windows"),
+            },
+        )
+
+        args = ["init", shell, "--config", str(theme)]
+        if shell == "bash":
+            args.insert(2, "--strict")
+        assert (tmp_path / "home/posh-args").read_text().splitlines() == args
+        assert theme.is_file()
+
     def test_zsh_keeps_the_prezto_prompt_with_an_explicit_posh_config(self, tmp_path: Path) -> None:
         prezto = tmp_path / "home/.zprezto"
         prezto.mkdir(parents=True)
@@ -403,6 +435,56 @@ class TestShellStartup:
     ) -> None:
         result = run_shell(tmp_path, shell, 'mkcd -nested; printf "%s\\n" "$PWD"')
         assert result.stdout == f"{tmp_path / 'home/-nested'}\n"
+
+
+class TestShellListing:
+    def test_ls_long_format_keeps_file_metadata_without_eza(self, tmp_path: Path) -> None:
+        """Expected: timestamp and size are readable, and both hard links report the owner and group."""
+        home = tmp_path / "home"
+        home.mkdir()
+        report = home / "report draft.bin"
+        report.write_bytes(bytes(2048))
+        (home / "report-copy.bin").hardlink_to(report)
+        timestamp = datetime(2026, 1, 2, 3, 4, tzinfo=UTC).timestamp()
+        os.utime(report, (timestamp, timestamp))
+
+        result = run_shell(
+            tmp_path,
+            "bash",
+            'ls -l "report draft.bin" report-copy.bin',
+            source=SHELL_CONFIG / "aliases.sh",
+            environment={"TZ": "UTC"},
+        )
+
+        rows = [line.split(maxsplit=7) for line in result.stdout.splitlines()]
+        assert {row[7] for row in rows} == {"report draft.bin", "report-copy.bin"}
+        for row in rows:
+            assert row[1:4] == ["2", report.owner(), report.group()]
+            assert re.fullmatch(r"2(?:\.0)?K", row[4])
+            assert row[5:7] == ["2026-01-02", "03:04"]
+
+    def test_eza_listing_accepts_short_and_long_flags_with_strict_mode_set(self, tmp_path: Path) -> None:
+        """Expected: ls applies interactive defaults while direct eza still receives strict mode."""
+        write_command(
+            tmp_path, "eza",
+            'printf "strict=%s\\n" "${EZA_STRICT-unset}"\n'
+            "printf '<%s>\\n' \"$@\"",
+        )
+        result = run_shell(
+            tmp_path,
+            "bash",
+            'ls -1 "report draft.bin" && ls -l "report draft.bin" && command eza -1',
+            source=SHELL_CONFIG / "aliases.sh",
+            environment={"EZA_STRICT": "1"},
+        )
+
+        short, long, direct = result.stdout.split("strict=")[1:]
+        assert short.startswith("unset\n")
+        assert short.endswith("<-1>\n<report draft.bin>\n")
+        assert long.startswith("unset\n")
+        assert long.endswith("<-l>\n<report draft.bin>\n")
+        assert {"<--group>", "<--links>", "<--binary>", "<--time-style=long-iso>"} <= set(long.splitlines())
+        assert direct == "1\n<-1>\n"
 
 
 class TestShellLocale:

@@ -74,7 +74,7 @@ def _create_fake_mise_shell_runtime(tmp_path: Path) -> tuple[Path, Path, Path]:
         "'SSH_AGENT_PID=1; export SSH_AGENT_PID;'\n",
     )
     _write_executable(fake_bin / "ssh-add", "#!/bin/sh\nexit 0\n")
-    _write_executable(eza_bin / "eza", "#!/bin/sh\nexit 0\n")
+    _write_executable(eza_bin / "eza", '#!/bin/sh\nprintf "<%s>\\n" "$@"\n')
     return home, fake_bin, eza_bin
 
 
@@ -83,7 +83,7 @@ def _run_bashrc(
     fake_bin: Path,
     eza_bin: Path,
     *,
-    command: str = "alias lla",
+    command: str = "lla",
     env_overrides: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = {
@@ -101,7 +101,7 @@ def _run_bashrc(
             "--noprofile",
             "--norc",
             "-ic",
-            f'source "{BASHRC}"; {command}',
+            f'source "{BASHRC}"\n{command}',
         ],
         check=False,
         env=env,
@@ -213,9 +213,8 @@ class TestShellInitialization:
         result = _run_bashrc(home, fake_bin, eza_bin)
 
         assert result.returncode == 0, result.stderr
-        assert (
-            "alias lla='eza -la --git --group-directories-first --sort=name'"
-            in result.stdout
+        assert {"<-la>", "<--git>", "<--group-directories-first>", "<--sort=name>"} <= set(
+            result.stdout.splitlines()
         )
 
     # common.sh はカーネル情報で WSL を判定するため、WSL2 上の Docker では非WSLを再現できない

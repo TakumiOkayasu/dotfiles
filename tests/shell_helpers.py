@@ -45,6 +45,7 @@ def run_shell(
         "cut",
         "date",
         "dirname",
+        "env",
         "find",
         "getent",
         "grep",
