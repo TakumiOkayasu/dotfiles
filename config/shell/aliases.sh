@@ -32,6 +32,15 @@ alias rd='rmdir'
 # shellcheck disable=SC3043
 _dotfiles_ls() {
     local option
+    if [ -n "${_dotfiles_wsl_ls_colors:-}" ] && [ -z "${LS_COLORS+x}" ]; then
+        case "${1-}" in
+            ls|gls)
+                local LS_COLORS="$_dotfiles_wsl_ls_colors"
+                export LS_COLORS
+                ;;
+        esac
+    fi
+
     for option do
         case "$option" in
             --) break ;;
@@ -68,8 +77,8 @@ elif command -v gls >/dev/null 2>&1; then
     # GNU ls via Homebrew (macOS with coreutils)
     alias ls='_dotfiles_ls gls -h --time-style=long-iso --color=auto --group-directories-first'
     alias ll='_dotfiles_ls gls -alFh --time-style=long-iso --color=auto --group-directories-first'
-    alias la='gls -A --color=auto --group-directories-first'
-    alias l='gls -CF --color=auto --group-directories-first'
+    alias la='_dotfiles_ls gls -A --color=auto --group-directories-first'
+    alias l='_dotfiles_ls gls -CF --color=auto --group-directories-first'
     alias lla='_dotfiles_ls gls -alh --color=auto --group-directories-first --time-style=long-iso'
 elif command ls --color=auto --group-directories-first --time-style=long-iso -lhd / >/dev/null 2>&1; then
     # GNU ls (Linux/WSL)

@@ -10,10 +10,12 @@ import sys
 from collections.abc import Iterable, Iterator
 from itertools import cycle
 from selectors import EVENT_READ, DefaultSelector
+from time import monotonic
 
 
 # GNU ls terminates OSC 8 hyperlinks with BEL; eza uses ST.
 HYPERLINK = re.compile(rb"\x1b\]8;;([^\x1b\x07]*)(?:\x07|\x1b\\)")
+HYPERLINK_START = b"\x1b]8;;"
 STYLE = re.compile(rb"\x1b\[[0-9;:]*m")
 ARROW = re.compile(
     rb"(?:" + STYLE.pattern + rb")* (?:" + STYLE.pattern + rb")*->(?:"
@@ -23,6 +25,11 @@ MODE_FIELD = re.compile(rb"(?:^|[ \t])([.bdclps-])[rwxstST-]{9}[+@.]?(?=[ \t])")
 ERASE_LINE = b"\r\x1b[2K"
 SPINNER_DELAY = 0.3
 SPINNER_INTERVAL = 0.12
+EZA_LEGACY_HYPERLINK_ERROR = b"eza: Flag --hyperlink cannot take a value\n"
+
+
+class LegacyHyperlinkFlag(Exception):
+    """Older eza versions require the bare --hyperlink flag."""
 
 
 def path_from_url(url: bytes) -> bytes | None:
@@ -52,8 +59,6 @@ def display_path(path: bytes) -> bytes:
 
 
 def show_absolute_target(row: bytes) -> bytes:
-    if b"->" not in row:
-        return row
     links = list(HYPERLINK.finditer(row))
     if len(links) < 2:
         return row
@@ -82,6 +87,27 @@ def show_absolute_target(row: bytes) -> bytes:
     return row[:arrow.end()] + display_path(target_path) + reset + newline
 
 
+def strip_hyperlinks(row: bytes, terminator: bytes) -> bytes:
+    """Strip the usual single OSC 8 pair, with regex support for other rows."""
+    start = row.find(HYPERLINK_START)
+    if start < 0:
+        return row
+    url_start = start + len(HYPERLINK_START)
+    url_end = row.find(terminator, url_start)
+    if (
+        url_end >= 0
+        and row.find(b"\x1b", url_start, url_end) < 0
+        and row.find(b"\x07", url_start, url_end) < 0
+    ):
+        label_start = url_end + len(terminator)
+        close = row.find(HYPERLINK_START, label_start)
+        if close >= 0 and row.startswith(terminator, close + len(HYPERLINK_START)):
+            label_end = close + len(HYPERLINK_START) + len(terminator)
+            if row.find(HYPERLINK_START, label_end) < 0:
+                return row[:start] + row[label_start:close] + row[label_end:]
+    return HYPERLINK.sub(b"", row)
+
+
 def plain_long_rows(arguments: list[str]) -> bool:
     # Custom layouts keep the backend's own grouping.
     for option in arguments:
@@ -95,89 +121,161 @@ def plain_long_rows(arguments: list[str]) -> bool:
     return True
 
 
-def directories_before_files(rows: Iterable[bytes]) -> Iterator[bytes]:
-    files = []
-    for row in rows:
-        metadata_end = row.find(b"\x1b]8;;")
+def row_mode(row: bytes) -> bytes | None:
+    mode = MODE_FIELD.match(row)
+    if mode is None and row.startswith(b"\x1b["):
+        # eza colors each permission character. Strip just the leading field.
+        end = row.find(b" ")
+        if end >= 0:
+            mode = MODE_FIELD.match(STYLE.sub(b"", row[:end + 1]))
+    if mode is None:
+        # Custom columns such as inode or block size can precede the permissions.
+        metadata_end = row.find(HYPERLINK_START)
         if metadata_end < 0:
             metadata_end = len(row)
         if row.find(b"\x1b[", 0, metadata_end) >= 0:
             mode = MODE_FIELD.search(STYLE.sub(b"", row[:metadata_end]))
         else:
             mode = MODE_FIELD.search(row, 0, metadata_end)
+    return mode[1] if mode is not None else None
+
+
+def directories_before_files(rows: Iterable[bytes]) -> Iterator[bytes]:
+    # Both backends also group symlinks to directories. Use the displayed mode instead.
+    files = []
+    for row in rows:
+        mode = row_mode(row)
         if mode is None:
             yield from files
             files.clear()
-        elif mode[1] != b"d":
+        elif mode != b"d":
             files.append(row)
             continue
         yield row
     yield from files
 
 
-def hyperlink_flag(executable: str) -> str:
-    if os.path.basename(executable) == "eza":
-        help_text = subprocess.run([executable, "--help"], capture_output=True, check=False).stdout
-        if not re.search(rb"--hyperlink[^\n]*<WHEN>", help_text):
-            return "--hyperlink"
-    return "--hyperlink=always"
+class Spinner:
+    def __init__(self, enabled: bool) -> None:
+        self.deadline = monotonic() + SPINNER_DELAY if enabled else None
+        self.frames = cycle(("◐", "◓", "◑", "◒"))
+        self.visible = False
+
+    def timeout(self) -> float | None:
+        if self.deadline is None:
+            return None
+        return max(0.0, self.deadline - monotonic())
+
+    def refresh(self) -> None:
+        if self.deadline is not None and monotonic() >= self.deadline:
+            sys.stderr.buffer.write(ERASE_LINE + f"{next(self.frames)} 読み込み中…".encode("utf-8"))
+            sys.stderr.buffer.flush()
+            self.visible = True
+            self.deadline = monotonic() + SPINNER_INTERVAL
+
+    def stop(self) -> None:
+        self.deadline = None
+        if self.visible:
+            sys.stderr.buffer.write(ERASE_LINE)
+            sys.stderr.buffer.flush()
+            self.visible = False
+
+    def write_diagnostic(self, chunk: bytes) -> None:
+        self.stop()
+        sys.stderr.buffer.write(chunk)
+        sys.stderr.buffer.flush()
 
 
-def terminal_rows(stdout_fd: int, stderr_fd: int) -> Iterator[bytes]:
+def piped_rows(listing: subprocess.Popen[bytes], spinner: Spinner, retry_hyperlink: bool) -> Iterator[bytes]:
     """Keep diagnostics separate and show progress only before the first output."""
-    terminal = sys.stderr.buffer
-    frames = cycle(("◐", "◓", "◑", "◒"))
-    delay: float | None = SPINNER_DELAY
-    spinning = False
+    assert listing.stdout is not None and listing.stderr is not None
+    stdout_fd, stderr_fd = listing.stdout.fileno(), listing.stderr.fileno()
     pending = b""
+    saw_stdout = False
+    legacy_error = b"" if retry_hyperlink else None
     with DefaultSelector() as selector:
         selector.register(stdout_fd, EVENT_READ)
         selector.register(stderr_fd, EVENT_READ)
-        try:
-            while selector.get_map():
-                events = selector.select(delay)
-                if not events:
-                    terminal.write(ERASE_LINE + f"{next(frames)} 読み込み中…".encode("utf-8"))
-                    terminal.flush()
-                    spinning = True
-                    delay = SPINNER_INTERVAL
+        while selector.get_map():
+            for key, _ in selector.select(spinner.timeout()):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
                     continue
-                for key, _ in events:
-                    chunk = os.read(key.fd, 65536)
-                    if not chunk:
-                        selector.unregister(key.fileobj)
-                        continue
-                    if spinning:
-                        terminal.write(ERASE_LINE)
-                        terminal.flush()
-                        spinning = False
-                    delay = None
-                    if key.fd == stderr_fd:
-                        terminal.write(chunk)
-                        terminal.flush()
-                        continue
-                    *lines, pending = (pending + chunk).split(b"\n")
-                    for line in lines:
-                        yield line + b"\n"
-        finally:
-            if spinning:
-                terminal.write(ERASE_LINE)
-                terminal.flush()
+                if key.fd == stderr_fd:
+                    if legacy_error is not None:
+                        chunk = legacy_error + chunk
+                        if EZA_LEGACY_HYPERLINK_ERROR.startswith(chunk):
+                            legacy_error = chunk
+                            continue
+                        legacy_error = None
+                    spinner.write_diagnostic(chunk)
+                    continue
+                saw_stdout = True
+                lines = (pending + chunk).split(b"\n")
+                pending = lines.pop()
+                for line in lines:
+                    yield line + b"\n"
+            if selector.get_map():
+                spinner.refresh()
+    if legacy_error:
+        if not saw_stdout and legacy_error == EZA_LEGACY_HYPERLINK_ERROR and listing.wait() == 3:
+            raise LegacyHyperlinkFlag
+        spinner.write_diagnostic(legacy_error)
     if pending:
         yield pending
 
 
+def print_listing(
+    command: list[str], spinner: Spinner, animate: bool, reorder: bool,
+    keep_hyperlinks: bool, terminator: bytes, *, retry_hyperlink: bool = False,
+) -> int:
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if animate or retry_hyperlink else None,
+    ) as listing:
+        assert listing.stdout is not None
+        rows: Iterable[bytes] = listing.stdout
+        if listing.stderr is not None:
+            rows = piped_rows(listing, spinner, retry_hyperlink)
+        if reorder:
+            rows = directories_before_files(rows)
+        output = sys.stdout.buffer
+        flush_first_row = animate
+        try:
+            for row in rows:
+                if b"->" in row:
+                    row = show_absolute_target(row)
+                if not keep_hyperlinks:
+                    row = strip_hyperlinks(row, terminator)
+                if flush_first_row:
+                    spinner.stop()
+                    output.write(row)
+                    output.flush()
+                    flush_first_row = False
+                else:
+                    output.write(row)
+            return listing.wait()
+        except KeyboardInterrupt:
+            listing.kill()
+            return 130
+
+
 def list_with_absolute_targets(arguments: list[str]) -> int:
     # The interactive eza alias can prepend `env -u EZA_STRICT`.
-    command_end = 4 if arguments[0] == "env" else 1
+    if arguments[:3] == ["env", "-u", "EZA_STRICT"]:
+        os.environ.pop("EZA_STRICT", None)
+        arguments = arguments[3:]
     options_end = arguments.index("--") if "--" in arguments else len(arguments)
-    command = arguments[:command_end]
-    requested = arguments[command_end:options_end]
+    executable = arguments[0]
+    is_eza = os.path.basename(executable) == "eza"
+    requested = arguments[1:options_end]
     reorder = "--group-directories-first" in requested and plain_long_rows(requested)
     is_terminal = sys.stdout.isatty()
     use_color = is_terminal and os.environ.get("TERM", "") not in ("", "dumb")
     keep_hyperlinks = False
-    options = [hyperlink_flag(command[-1])]
+    options: list[str] = []
     if use_color:
         options.append("--color=always")
 
@@ -197,29 +295,20 @@ def list_with_absolute_targets(arguments: list[str]) -> int:
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     animate = os.name == "posix" and use_color and sys.stderr.isatty()
-    with subprocess.Popen(
-        command + options + arguments[options_end:],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE if animate else None,
-    ) as listing:
-        assert listing.stdout is not None
-        rows: Iterable[bytes] = listing.stdout
-        if listing.stderr is not None:
-            rows = terminal_rows(listing.stdout.fileno(), listing.stderr.fileno())
-        if reorder:
-            rows = directories_before_files(rows)
-        flush_first_row = animate
+    spinner = Spinner(animate)
+    options.extend(arguments[options_end:])
+    command = [executable, "--hyperlink=always", *options]
+    terminator = b"\x1b\\" if is_eza else b"\x07"
+    try:
         try:
-            for row in rows:
-                row = show_absolute_target(row)
-                sys.stdout.buffer.write(row if keep_hyperlinks else HYPERLINK.sub(b"", row))
-                if flush_first_row:
-                    sys.stdout.buffer.flush()
-                    flush_first_row = False
-            return listing.wait()
-        except KeyboardInterrupt:
-            listing.kill()
-            return 130
+            return print_listing(
+                command, spinner, animate, reorder, keep_hyperlinks, terminator, retry_hyperlink=is_eza,
+            )
+        except LegacyHyperlinkFlag:
+            command[1] = "--hyperlink"
+            return print_listing(command, spinner, animate, reorder, keep_hyperlinks, terminator)
+    finally:
+        spinner.stop()
 
 
 if __name__ == "__main__":

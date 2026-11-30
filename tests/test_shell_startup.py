@@ -369,6 +369,45 @@ class TestShellStartup:
         assert (tmp_path / "home/posh-args").read_text().splitlines() == args
         assert theme.is_file()
 
+    @pytest.mark.parametrize("shell", ["bash", "zsh"])
+    def test_wsl_fallback_prompt_uses_the_bundle_colors(self, tmp_path: Path, shell: str) -> None:
+        """With Oh My Posh absent the native prompt still uses the WSL layout and RGB colors."""
+        write_command(tmp_path, "keychain", "exit 0")
+        before = 'rm "$HOME/.shell_common"'
+        if shell == "bash":
+            before += '\n__git_ps1() { printf "$1" main; }'
+            render = (
+                "if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); "
+                'then printf unsupported; else printf "%s" "${PS1@P}"; fi'
+            )
+        else:
+            render = (
+                "zstyle -s ':vcs_info:git:*' formats git_format\n"
+                'zformat -f vcs_info_msg_0_ "$git_format" b:main\n'
+                'print -Prn -- "$PROMPT"'
+            )
+
+        result = run_shell(
+            tmp_path,
+            shell,
+            render,
+            before=before,
+            environment={
+                "DOTFILES_DIR": str(SHELL_CONFIG.parents[1]),
+                "WSL_DISTRO_NAME": "Ubuntu",
+                "WIN_HOME": str(tmp_path / "windows"),
+            },
+        )
+        if result.stdout == "unsupported":
+            pytest.skip("prompt rendering requires Bash 4.4 or later")
+
+        visible = result.stdout.replace("\x01", "").replace("\x02", "")
+        marker, color = ("#", "192;108;117") if os.geteuid() == 0 else ("$", "160;147;199")
+        assert visible.startswith("\n\x1b[38;2;138;159;195m~")
+        assert "\x1b[38;2;108;108;108m main" in visible
+        assert f"\n\x1b[38;2;{color}m{marker}" in visible
+        assert re.sub(r"\x1b\[[0-9;]*m", "", visible) == f"\n~ main\n{marker} "
+
     def test_zsh_keeps_the_prezto_prompt_with_an_explicit_posh_config(self, tmp_path: Path) -> None:
         prezto = tmp_path / "home/.zprezto"
         prezto.mkdir(parents=True)
@@ -452,7 +491,7 @@ class TestShellListing:
         master, slave = pty.openpty()
         with os.fdopen(master, "rb", buffering=0) as terminal:
             with subprocess.Popen(
-                [sys.executable, str(formatter), str(tmp_path / "bin/ls"), "-l"],
+                [sys.executable, "-S", str(formatter), str(tmp_path / "bin/ls"), "-l"],
                 stdin=subprocess.PIPE,
                 stdout=slave,
                 stderr=slave,
@@ -480,6 +519,44 @@ class TestShellListing:
                 finally:
                     result.stdin.close()
 
+    @pytest.mark.parametrize("buffered_by", ["incomplete-line", "directory-order"])
+    def test_spinner_waits_for_a_visible_listing_row(self, tmp_path: Path, buffered_by: str) -> None:
+        """A buffered row leaves the spinner running until the listing writes that row."""
+        pty = pytest.importorskip("pty")
+        name = b"first.txt"
+        row = b"-rw-r--r-- 1 agent agent 0 2026-01-02 03:04 " + name
+        first_write = row.decode() + (r"\n" if buffered_by == "directory-order" else "")
+        write_command(
+            tmp_path, "ls",
+            f"read -r release\nprintf '%b' '{first_write}'\nread -r finish\n"
+            + ("printf '\\n'" if buffered_by == "incomplete-line" else ":"),
+        )
+        master, slave = pty.openpty()
+        with os.fdopen(master, "rb", buffering=0) as terminal:
+            with subprocess.Popen(
+                [sys.executable, "-S", str(SHELL_CONFIG / "ls_links.py"),
+                 str(tmp_path / "bin/ls"), "-l", "--group-directories-first"],
+                stdin=subprocess.PIPE,
+                stdout=slave,
+                stderr=slave,
+                env={**os.environ, "TERM": "xterm-256color"},
+            ) as result:
+                os.close(slave)
+                assert result.stdin is not None
+                try:
+                    self._terminal_output_until(terminal.fileno(), "◐".encode())
+                    result.stdin.write(b"\n")
+                    result.stdin.flush()
+                    visible = self._terminal_output_until(terminal.fileno(), "◑".encode())
+                    assert name not in visible
+                    result.stdin.write(b"\n")
+                    result.stdin.flush()
+                    visible = self._terminal_output_until(terminal.fileno(), row + b"\r\n")
+                    assert visible.endswith(b"\r\x1b[2K" + row + b"\r\n")
+                    assert result.wait(timeout=5) == 0
+                finally:
+                    result.stdin.close()
+
     def _terminal_output_until(self, fd: int, *expected: bytes) -> bytes:
         output = b""
         while any(pattern not in output for pattern in expected):
@@ -500,8 +577,9 @@ class TestShellListing:
         )
         assert (result.returncode, result.stdout, result.stderr) == (3, b"listed.txt\n", b"")
 
+    @pytest.mark.parametrize("flags", ["-l", "-lis"])
     def test_long_listing_orders_directories_then_shows_absolute_link_targets(
-        self, tmp_path: Path,
+        self, tmp_path: Path, flags: str,
     ) -> None:
         """Expected: directories and files each sort by name, including a link with an arrow in its name."""
         home = tmp_path / "home"
@@ -516,7 +594,7 @@ class TestShellListing:
         result = run_shell(
             tmp_path,
             "bash",
-            "ls -l",
+            f"ls {flags}",
             source=SHELL_CONFIG / "aliases.sh",
             environment={"DOTFILES_DIR": str(SHELL_CONFIG.parents[1])},
         )
@@ -556,19 +634,72 @@ class TestShellListing:
             assert re.fullmatch(r"2(?:\.0)?K", row[4])
             assert row[5:7] == ["2026-01-02", "03:04"]
 
-    def test_eza_listing_accepts_short_and_long_flags_with_strict_mode_set(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("override", "directory_color"),
+        [
+            (None, "1;38;2;145;172;209"),
+            ("di=1;35", "1;35"),
+            ("", "01;34"),
+        ],
+    )
+    def test_wsl_gnu_listing_uses_the_eza_directory_color_by_default(
+        self, tmp_path: Path, override: str | None, directory_color: str,
+    ) -> None:
+        """GNU ls matches the WSL eza default and keeps the caller's LS_COLORS."""
+        version = subprocess.run(
+            ["ls", "--version"], capture_output=True, text=True, timeout=5,
+        )
+        if "(GNU coreutils)" not in version.stdout:
+            pytest.skip("requires GNU ls")
+        (tmp_path / "home/directory").mkdir(parents=True)
+        environment = {
+            "DOTFILES_DIR": str(SHELL_CONFIG.parents[1]),
+            "WSL_DISTRO_NAME": "Ubuntu",
+            "WIN_HOME": str(tmp_path / "windows"),
+        }
+        if override is not None:
+            environment["LS_COLORS"] = override
+
+        result = run_shell(
+            tmp_path,
+            "bash",
+            'lla -d --color=always directory\n'
+            'printf "caller_colors=%s\\n" "${LS_COLORS-unset}"',
+            source=SHELL_CONFIG / "common.sh",
+            environment=environment,
+        )
+
+        assert f"\x1b[{directory_color}mdirectory\x1b[0m" in result.stdout
+        assert result.stdout.splitlines()[-1] == f"caller_colors={'unset' if override is None else override}"
+
+    @pytest.mark.parametrize("legacy", [False, True], ids=["current-eza", "legacy-eza"])
+    def test_eza_listing_accepts_short_and_long_flags_with_strict_mode_set(
+        self, tmp_path: Path, legacy: bool,
+    ) -> None:
         """Expected: ls applies interactive defaults while direct eza still receives strict mode."""
+        calls = tmp_path / "eza-calls"
+        legacy_rejection = (
+            'if [ "$1" = --hyperlink=always ]; then\n'
+            "  printf 'eza: Flag --hyperlink cannot take a value\\n' >&2; exit 3\n"
+            "fi\n"
+        ) if legacy else ""
         write_command(
             tmp_path, "eza",
-            'printf "strict=%s\\n" "${EZA_STRICT-unset}"\n'
-            "printf '<%s>\\n' \"$@\"",
+            'printf "%s\\n" "$1" >> "$EZA_CALLS"\n'
+            + legacy_rejection
+            + 'printf "strict=%s\\n" "${EZA_STRICT-unset}"\n'
+            + "printf '<%s>\\n' \"$@\"",
         )
         result = run_shell(
             tmp_path,
             "bash",
             'ls -1 "report draft.bin" && ls -l "report draft.bin" && command eza -1',
             source=SHELL_CONFIG / "aliases.sh",
-            environment={"EZA_STRICT": "1"},
+            environment={
+                "DOTFILES_DIR": str(SHELL_CONFIG.parents[1]),
+                "EZA_STRICT": "1",
+                "EZA_CALLS": str(calls),
+            },
         )
 
         short, long, direct = result.stdout.split("strict=")[1:]
@@ -578,6 +709,24 @@ class TestShellListing:
         assert long.endswith("<-l>\n<report draft.bin>\n")
         assert {"<--group>", "<--links>", "<--binary>", "<--time-style=long-iso>"} <= set(long.splitlines())
         assert direct == "1\n<-1>\n"
+        expected_flag = "--hyperlink" if legacy else "--hyperlink=always"
+        assert long.splitlines()[1] == f"<{expected_flag}>"
+        expected_calls = ["--group-directories-first", "--hyperlink=always"]
+        if legacy:
+            expected_calls.append("--hyperlink")
+        assert calls.read_text().splitlines() == [*expected_calls, "-1"]
+
+    def test_eza_listing_preserves_unrelated_diagnostics(self, tmp_path: Path) -> None:
+        """An eza error unrelated to the hyperlink flag is reported once with its status."""
+        write_command(tmp_path, "eza", 'printf "eza: invalid sort field (%s)\\n" "$1" >&2\nexit 3')
+        result = subprocess.run(
+            [sys.executable, "-S", str(SHELL_CONFIG / "ls_links.py"), str(tmp_path / "bin/eza"), "-l"],
+            capture_output=True,
+            timeout=5,
+        )
+        assert result.returncode == 3
+        assert result.stdout == b""
+        assert result.stderr == b"eza: invalid sort field (--hyperlink=always)\n"
 
 
 class TestShellLocale:

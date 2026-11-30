@@ -180,9 +180,9 @@ if [[ -z "${PROMPT:-}" ]] || [[ "$PROMPT" == '%m%# ' ]]; then
         # Git情報付きのシンプルなプロンプト
         autoload -Uz add-zsh-hook vcs_info
         add-zsh-hook precmd vcs_info
-        zstyle ':vcs_info:git:*' formats ' (%b)'
+        zstyle ':vcs_info:git:*' formats "${_dotfiles_wsl_zsh_git_format:- (%b)}"
         setopt PROMPT_SUBST
-        PROMPT='%F{green}%n@%m%f:%F{blue}%~%f%F{yellow}${vcs_info_msg_0_}%f'"${_dotfiles_wsl_zsh_prompt_end:-\$ }"
+        PROMPT=${_dotfiles_wsl_zsh_prompt:-'%F{green}%n@%m%f:%F{blue}%~%f%F{yellow}${vcs_info_msg_0_}%f$ '}
     fi
 fi
 
