@@ -29,37 +29,71 @@ alias rd='rmdir'
 # ls (環境に応じて色付け)
 # ============================================================================
 
+# shellcheck disable=SC3043
+_dotfiles_ls() {
+    local option
+    if [ -n "${_dotfiles_wsl_ls_colors:-}" ] && [ -z "${LS_COLORS+x}" ]; then
+        case "${1-}" in
+            ls|gls)
+                local LS_COLORS="$_dotfiles_wsl_ls_colors"
+                export LS_COLORS
+                ;;
+        esac
+    fi
+
+    for option do
+        case "$option" in
+            --) break ;;
+            --long) ;;
+            --*) continue ;;
+            -*l*) ;;
+            *) continue ;;
+        esac
+        local formatter="${DOTFILES_DIR:-}/config/shell/ls_links.py"
+        if [ -r "$formatter" ] && command -v python3 >/dev/null 2>&1; then
+            command python3 -S "$formatter" "$@"
+            return
+        fi
+        break
+    done
+    command "$@"
+}
+
 # eza > GNU ls > BSD ls の優先順位で設定
-# SC2262/SC2263: elif の ls は機能検出のため実コマンドを呼ぶ (エイリアス解決前提でない)
-# shellcheck disable=SC2262,SC2263
 if command -v eza >/dev/null 2>&1; then
-    alias ls='eza --group-directories-first --sort=name'
-    alias ll='eza -alF --git --group-directories-first --sort=name'
+    _dotfiles_eza_long='--binary --group --links --time-style=long-iso'
+    # EZA_STRICT では短い一覧に詳細表示用のオプションを渡すと失敗する。
+    # shellcheck disable=SC2139
+    {
+        alias ls="_dotfiles_ls env -u EZA_STRICT eza --group-directories-first --sort=name $_dotfiles_eza_long"
+        alias ll="_dotfiles_ls eza -alF --git --group-directories-first --sort=name $_dotfiles_eza_long"
+        alias lla="_dotfiles_ls eza -la --git --group-directories-first --sort=name $_dotfiles_eza_long"
+    }
+    unset _dotfiles_eza_long
     alias la='eza -a --group-directories-first --sort=name'
     alias l='eza -F --group-directories-first --sort=name'
     alias lt='eza --tree --level=2 --group-directories-first --sort=name'
-    alias lla='eza -la --git --group-directories-first --sort=name'
 elif command -v gls >/dev/null 2>&1; then
     # GNU ls via Homebrew (macOS with coreutils)
-    alias ls='gls --color=auto --group-directories-first'
-    alias ll='gls -alF --color=auto --group-directories-first'
-    alias la='gls -A --color=auto --group-directories-first'
-    alias l='gls -CF --color=auto --group-directories-first'
-    alias lla='gls -alh --color=auto --group-directories-first --time-style=long-iso'
-elif ls --color=auto / >/dev/null 2>&1; then
+    alias ls='_dotfiles_ls gls -h --time-style=long-iso --color=auto --group-directories-first'
+    alias ll='_dotfiles_ls gls -alFh --time-style=long-iso --color=auto --group-directories-first'
+    alias la='_dotfiles_ls gls -A --color=auto --group-directories-first'
+    alias l='_dotfiles_ls gls -CF --color=auto --group-directories-first'
+    alias lla='_dotfiles_ls gls -alh --color=auto --group-directories-first --time-style=long-iso'
+elif command ls --color=auto --group-directories-first --time-style=long-iso -lhd / >/dev/null 2>&1; then
     # GNU ls (Linux/WSL)
-    alias ls='ls --color=auto --group-directories-first'
-    alias ll='ls -alF --color=auto --group-directories-first'
+    alias ls='_dotfiles_ls ls -h --time-style=long-iso --color=auto --group-directories-first'
+    alias ll='_dotfiles_ls ls -alFh --time-style=long-iso --color=auto --group-directories-first'
     alias la='ls -A --color=auto --group-directories-first'
     alias l='ls -CF --color=auto --group-directories-first'
-    alias lla='ls -alXv --human-readable --time-style=long-iso --group-directories-first --color=auto'
-elif ls -G / >/dev/null 2>&1; then
+    alias lla='_dotfiles_ls ls -alh --color=auto --group-directories-first --time-style=long-iso'
+elif command ls -lGhd -D '%Y-%m-%d %H:%M' / >/dev/null 2>&1; then
     # BSD ls (macOS) - --group-directories-first 非対応
-    alias ls='ls -G'
-    alias ll='ls -alFG'
+    alias ls="ls -Gh -D '%Y-%m-%d %H:%M'"
+    alias ll="ls -alFGh -D '%Y-%m-%d %H:%M'"
     alias la='ls -AG'
     alias l='ls -CFG'
-    alias lla='ls -laG'
+    alias lla="ls -laGh -D '%Y-%m-%d %H:%M'"
 else
     alias ll='ls -alF'
     alias la='ls -A'
