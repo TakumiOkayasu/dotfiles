@@ -200,7 +200,7 @@ __bashrc_bind 'set colored-stats on'              # 補完候補に色
 _setup_oh_my_posh() {
     command -v oh-my-posh >/dev/null 2>&1 || return 1
 
-    local theme="${OH_MY_POSH_THEME:-sim-web}"
+    local theme="${OH_MY_POSH_THEME:-00_custom_shell}"
     local prompt_config="${OH_MY_POSH_CONFIG:-}"
     local dir=""
 
