@@ -177,9 +177,9 @@ Claude Code の `claude/agents/*.md` と Codex の `codex/agents/*.toml` では�
 | `common/commands/` | Claude配置とCodex変換で共有するスラッシュコマンド |
 | `common/rules/` | Claude配置とCodex変換で共有するルール |
 | `common/skills/` | Claude配置とCodex変換で共有するオンデマンド手順 |
-| `common/external-skills/` | 両ランタイムに自動配置する外部スキルの取得先・固定版と共通アダプター |
+| `common/vendor/` | 両ランタイムに自動配置する外部スキルの取得先・固定版と共通アダプター |
 | `claude/hooks/` | Claude固有の自動処理 |
-| `claude/vendor/` | 外部スキル (vercel-labs/agent-skills)。`install.sh` が自動cloneし、SessionStart hookで更新 |
+| `~/.claude/vendor/` | Claude 専用の外部スキル (vercel-labs/agent-skills) の取得先。`install.sh` が自動 clone し、SessionStart hook で更新 |
 
 共有するcommand/rule/skillは `common/` にだけ追加する。Claude固有の設定、hook、agentは `claude/` に追加する。未追跡ファイルは生成入力に含めない。
 

@@ -14,7 +14,7 @@
 | `i-have-adhd` | 上流のスキル本体と Codex 用メタデータ |
 | `security-audit` | Cloudflare の手順を参照した防御目的の静的レビュー。両ランタイムで明示的に呼び出す |
 
-取得先、対象ディレクトリ、固定コミットは [`common/external-skills/manifest.json`](../common/external-skills/manifest.json) で管理する。初回または固定コミットの変更時に GitHub から取得し、`~/.local/share/dotfiles/external-skills/` の版別キャッシュを両ランタイムで共有する。外部プラグイン、フック、MCP、npm 依存の導入は各ランタイムや利用プロジェクトで扱う。
+リポジトリの `common/vendor/` に共通アダプターを置き、取得先、対象ディレクトリ、固定コミットは同じ場所の [`manifest.json`](../common/vendor/manifest.json) で管理する。初回または固定コミットの変更時に GitHub から取得し、`~/.local/share/dotfiles/external-skills/` の版別キャッシュを両ランタイムで共有する。外部プラグイン、フック、MCP、npm 依存の導入は各ランタイムや利用プロジェクトで扱う。
 
 - `./install.sh -n` はネットワークに接続せず、選択したランタイムの配置候補を表示する。
 - `DOTFILES_EXTERNAL_SKILLS_OFFLINE=1 ./install.sh` はキャッシュと共通アダプターで配置する。固定版を取得できない項目は警告し、既に配置した版を保持する。

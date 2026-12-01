@@ -17,7 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-MANIFEST = Path(__file__).resolve().parents[1] / 'common/external-skills/manifest.json'
+MANIFEST = Path(__file__).resolve().parents[1] / 'common/vendor/manifest.json'
 SKILL_NAME = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 CACHE_REVISION = re.compile(r'(?:[0-9a-f]{40}-[0-9a-f]{16}|local-[0-9a-f]{64})')
