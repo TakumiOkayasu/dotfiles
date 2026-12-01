@@ -170,13 +170,14 @@ Claude Code の `claude/agents/*.md` と Codex の `codex/agents/*.toml` では�
 
 ### Claude Code設定 (claude/ + common/)
 
-`install.sh` はtrackedな `claude/` と `common/` だけを読み、Claude用viewを `.generated/ai-assets/claude/` に生成・検証してから `~/.claude/` へリンクする。`global_CLAUDE.md` は `CLAUDE.md` にリネームされる。
+`install.sh` は tracked な `claude/` と `common/` から Claude 用 view を `.generated/ai-assets/claude/` に生成・検証してから `~/.claude/` へリンクする。`global_CLAUDE.md` は `CLAUDE.md` にリネームされる。外部スキルは共通の一覧から配置する。
 
 | ディレクトリ | 内容 |
 | --- | --- |
 | `common/commands/` | Claude配置とCodex変換で共有するスラッシュコマンド |
 | `common/rules/` | Claude配置とCodex変換で共有するルール |
 | `common/skills/` | Claude配置とCodex変換で共有するオンデマンド手順 |
+| `common/external-skills/` | 両ランタイムに自動配置する外部スキルの取得先・固定版と共通アダプター |
 | `claude/hooks/` | Claude固有の自動処理 |
 | `claude/vendor/` | 外部スキル (vercel-labs/agent-skills)。`install.sh` が自動cloneし、SessionStart hookで更新 |
 
@@ -205,7 +206,7 @@ Claude Code の `claude/agents/*.md` と Codex の `codex/agents/*.toml` では�
 
 Codex設定の使い方は `codex/README.md` を参照。初回起動時に hook レビュー警告が出た場合は、Codex 上で `/hooks` を開いて許可する。
 
-Claude の外部スキルを Codex / ChatGPT でも使う場合は、[外部スキルの対応表と導入方法](docs/external-skills.md)を参照。
+外部スキルの共通配置、任意のプラグイン、定期監査案は [外部スキルの配置と監査](docs/external-skills.md) を参照。
 
 ### Codex skills の配置
 

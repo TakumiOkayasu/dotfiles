@@ -15,6 +15,10 @@ def copy_installer(destination: Path) -> None:
     shutil.copytree(
         ROOT / "scripts/install", destination / "scripts/install", dirs_exist_ok=True,
     )
+    shutil.copy2(ROOT / "scripts/external-skills.py", destination / "scripts/external-skills.py")
+    shutil.copytree(
+        ROOT / "common/external-skills", destination / "common/external-skills", dirs_exist_ok=True,
+    )
 
 
 def run_installer_functions(

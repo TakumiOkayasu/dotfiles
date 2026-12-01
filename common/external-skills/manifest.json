@@ -1,0 +1,39 @@
+{
+  "yomiyasu": {
+    "repository": "nanaism/yomiyasu",
+    "revision": "3979c750b5e1fe9892bd47bb354f0fb51d534ff2",
+    "path": "skills/yomiyasu"
+  },
+  "textlint-ai-writing": {
+    "repository": "textlint-ja/textlint-rule-preset-ai-writing",
+    "revision": "ded0e23a581021e1c512db75264f74fab5ad5426"
+  },
+  "ponytail": {
+    "repository": "DietrichGebert/ponytail",
+    "revision": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10",
+    "path": "skills/ponytail",
+    "license": "LICENSE"
+  },
+  "humanizer": {
+    "repository": "blader/humanizer",
+    "revision": "a32f24407364c74c812b43c15926d638bee1e072",
+    "path": "SKILL.md",
+    "license": "LICENSE"
+  },
+  "unslop": {
+    "repository": "heydamir/unslop",
+    "revision": "620163eedb3529d9cd23a3994ed8d287d06f760d",
+    "path": "skills/unslop",
+    "license": "LICENSE"
+  },
+  "i-have-adhd": {
+    "repository": "ayghri/i-have-adhd",
+    "revision": "e2b7b78789e132c286d11f104dcb2bb7038bd403",
+    "path": "skills/i-have-adhd",
+    "license": "LICENSE"
+  },
+  "security-audit": {
+    "repository": "cloudflare/security-audit-skill",
+    "revision": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8"
+  }
+}
