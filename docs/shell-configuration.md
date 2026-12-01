@@ -37,16 +37,20 @@ PowerShell 7 (`pwsh`) 用の雛形を `config/shell/powershell/profile.ps1` で�
 PowerShell 7でリポジトリのルートから実行する。
 
 ```powershell
-./scripts/install-powershell.ps1 -WhatIf
-./scripts/install-powershell.ps1
+./installer.ps1 -WhatIf
+./installer.ps1
 . $PROFILE.CurrentUserAllHosts
 ```
+
+コマンドプロンプトからは `installer.cmd` を実行する。同じ引数を使える。どちらも PowerShell 7 のプロファイルだけを対象とし、コマンドプロンプト自体の設定や `install.sh` の全カテゴリは扱わない。
 
 `$PROFILE.CurrentUserAllHosts` に、リポジトリ内の正本をdot-sourceする1行を作成する。Documentsのリダイレクトにも追従し、管理者権限やsymlinkは不要。再実行は同じ内容なら何もしない。既存の異なるプロファイルは上書きせず、手動で追加する読み込み行を表示して終了する。その場合は表示された行を既存プロファイルへ追加する。リポジトリを移動した場合は、この行のパスも更新する。
 
 雛形はbash設定から履歴とGit操作を引き継ぎ、PowerShellの組み込みalias (`gc`, `gp`, `gl`, `ls` など) を維持する。Git用に `g`, `gs`, `ga`, `gd`, `gco`, `gb`, `glog`、移動用に `..`, `...` を用意する。
 
-PATH上にある `mise`, `oh-my-posh`, `zoxide` はこの順に自動初期化する。miseを有効化した後は、通常どおり各コマンドを直接呼び出せる。ツールのインストールやバージョン指定は行わず、各プロジェクトのmise設定を使用する。未導入のツールは省略し、初期化失敗は警告する。Oh My Poshは既定テーマ、または環境変数 `OH_MY_POSH_CONFIG` で指定した設定を使用する。
+PATH上にある `mise`, `oh-my-posh`, `zoxide` はこの順に自動初期化する。miseを有効化した後は、通常どおり各コマンドを直接呼び出せる。ツールのインストールやバージョン指定は行わず、各プロジェクトのmise設定を使用する。未導入のツールは省略し、初期化失敗は警告する。Oh My Poshのテーマは、環境変数 `OH_MY_POSH_CONFIG`、`-OhMyPosh` で選んだ[同梱テーマ](../poshthemes/00_custom_shell.omp.json)、Oh My Poshの既定テーマの優先順で決まる。
+
+同梱テーマを使うには `./installer.ps1 -OhMyPosh` または `installer.cmd -OhMyPosh` を実行する。配置済みの読み込み行を切り替える場合は、表示された行で置き換える。Oh My Posh本体は自動導入しない。未導入なら [公式のWindows手順](https://ohmyposh.dev/docs/installation/windows) に従う。
 
 PowerShell と WSL でテーマを共有するには、Windows のユーザー環境変数 `OH_MY_POSH_CONFIG` にテーマファイルの絶対パスを設定し、`WSLENV` のコロン区切りの一覧に `OH_MY_POSH_CONFIG/pu` を追加する。
 Windows Terminal などの起動元を開き直してから Windows 側で WSL を起動すると、パスが Linux 形式に変換される。

@@ -1,14 +1,18 @@
 #requires -Version 7.0
 [CmdletBinding(SupportsShouldProcess)]
-param([string] $ProfilePath = $PROFILE.CurrentUserAllHosts)
+param(
+    [string] $ProfilePath = $PROFILE.CurrentUserAllHosts,
+    [switch] $OhMyPosh
+)
 
 $ErrorActionPreference = 'Stop'
-$source = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../config/shell/powershell/profile.ps1'))
+$source = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'config/shell/powershell/profile.ps1'))
 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
     throw "PowerShell template not found: $source"
 }
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProfilePath)
-$loader = ". '$($source.Replace("'", "''"))' @args" + [Environment]::NewLine
+$themeOption = if ($OhMyPosh) { ' -OhMyPosh' } else { '' }
+$loader = ". '$($source.Replace("'", "''"))'${themeOption} @args" + [Environment]::NewLine
 
 if (Test-Path -LiteralPath $target) {
     if ((Test-Path -LiteralPath $target -PathType Leaf) -and

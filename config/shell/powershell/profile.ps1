@@ -1,7 +1,10 @@
 #requires -Version 7.0
 # Dot-source from $PROFILE.CurrentUserAllHosts. Machine-specific overrides run last.
 [CmdletBinding()]
-param([string] $LocalProfilePath = (Join-Path $HOME '.powershell.local.ps1'))
+param(
+    [string] $LocalProfilePath = (Join-Path $HOME '.powershell.local.ps1'),
+    [switch] $OhMyPosh
+)
 
 $env:DOTFILES_DIR = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 
@@ -32,8 +35,14 @@ $dotfilesInitializers = @(
 foreach ($dotfilesInitializer in $dotfilesInitializers) {
     if (-not (Get-Command $dotfilesInitializer.Name -ErrorAction SilentlyContinue)) { continue }
     $dotfilesArguments = $dotfilesInitializer.Arguments
-    if ($dotfilesInitializer.Name -eq 'oh-my-posh' -and $env:OH_MY_POSH_CONFIG) {
-        $dotfilesArguments += @('--config', $env:OH_MY_POSH_CONFIG)
+    if ($dotfilesInitializer.Name -eq 'oh-my-posh') {
+        $dotfilesTheme = $env:OH_MY_POSH_CONFIG
+        if (-not $dotfilesTheme -and $OhMyPosh) {
+            $dotfilesTheme = Join-Path $env:DOTFILES_DIR 'poshthemes/00_custom_shell.omp.json'
+        }
+        if ($dotfilesTheme) {
+            $dotfilesArguments += @('--config', $dotfilesTheme)
+        }
     }
     try {
         $dotfilesOutput = & $dotfilesInitializer.Name @dotfilesArguments | Out-String
@@ -47,7 +56,7 @@ foreach ($dotfilesInitializer in $dotfilesInitializers) {
         Write-Warning "Could not initialize $($dotfilesInitializer.Name): $_"
     }
 }
-Remove-Variable dotfilesInitializers, dotfilesInitializer, dotfilesArguments, dotfilesOutput `
+Remove-Variable dotfilesInitializers, dotfilesInitializer, dotfilesArguments, dotfilesOutput, dotfilesTheme `
     -ErrorAction SilentlyContinue
 
 if (Test-Path -LiteralPath $LocalProfilePath -PathType Leaf) {

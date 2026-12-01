@@ -1,7 +1,7 @@
 #requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$installer = Join-Path $repo 'scripts/install-powershell.ps1'
+$installer = Join-Path $repo 'installer.ps1'
 $template = Join-Path $repo 'config/shell/powershell/profile.ps1'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) "dotfiles space ' $([guid]::NewGuid())"
 $previousPoshConfig = $env:OH_MY_POSH_CONFIG
@@ -15,11 +15,11 @@ function Assert-Equal($Actual, $Expected, [string] $Message) {
 try {
     New-Item -ItemType Directory -Path $fixture | Out-Null
     $fixtureRepo = Join-Path $fixture 'repo'
-    New-Item -ItemType Directory -Path (Join-Path $fixtureRepo 'scripts') | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $fixtureRepo 'config/shell/powershell') | Out-Null
-    Copy-Item -LiteralPath $installer -Destination (Join-Path $fixtureRepo 'scripts')
+    Copy-Item -LiteralPath $installer -Destination $fixtureRepo
     Copy-Item -LiteralPath $template -Destination (Join-Path $fixtureRepo 'config/shell/powershell')
-    $installer = Join-Path $fixtureRepo 'scripts/install-powershell.ps1'
+    $installer = Join-Path $fixtureRepo 'installer.ps1'
+    Copy-Item -LiteralPath (Join-Path $repo 'poshthemes') -Destination $fixtureRepo -Recurse
     $template = Join-Path $fixtureRepo 'config/shell/powershell/profile.ps1'
     $target = Join-Path $fixture 'PowerShell/profile.ps1'
     & $installer -ProfilePath $target -WhatIf
@@ -37,6 +37,30 @@ try {
     Assert-Equal $refused $true 'Existing profiles must be refused'
     Assert-Equal ([Convert]::ToBase64String([IO.File]::ReadAllBytes($target))) `
         ([Convert]::ToBase64String($existing)) 'Existing profile bytes must survive'
+
+    # Exercise the CMD launcher from outside the checkout, including failure propagation.
+    if ($IsWindows) {
+        Copy-Item -LiteralPath (Join-Path $repo 'installer.cmd') -Destination $fixtureRepo
+        $launcher = Join-Path $fixtureRepo 'installer.cmd'
+        $cmdTarget = Join-Path $fixture 'CMD profile/profile.ps1'
+        $cmdArgs = '/d /s /c ""{0}" -ProfilePath "{1}" -OhMyPosh' -f $launcher, $cmdTarget
+        $preview = Start-Process -FilePath $env:ComSpec -ArgumentList ($cmdArgs + ' -WhatIf"') `
+            -WorkingDirectory $fixture -NoNewWindow -Wait -PassThru
+        Assert-Equal $preview.ExitCode 0 'CMD preview exit code'
+        Assert-Equal (Test-Path (Split-Path $cmdTarget)) $false 'CMD preview must not create directories'
+
+        $install = Start-Process -FilePath $env:ComSpec -ArgumentList ($cmdArgs + '"') `
+            -WorkingDirectory $fixture -NoNewWindow -Wait -PassThru
+        Assert-Equal $install.ExitCode 0 'CMD install exit code'
+        $cmdLoader = Get-Content -LiteralPath $cmdTarget -Raw
+        Assert-Equal ($cmdLoader -match ' -OhMyPosh ') $true 'CMD must forward the theme option'
+
+        Set-Content -LiteralPath $cmdTarget -Value '# existing user profile'
+        $fail = Start-Process -FilePath $env:ComSpec -ArgumentList ($cmdArgs + '"') `
+            -WorkingDirectory $fixture -NoNewWindow -Wait -PassThru
+        Assert-Equal $fail.ExitCode 1 'CMD must propagate installer failure'
+        Assert-Equal (Get-Content -LiteralPath $cmdTarget) '# existing user profile' 'CMD must preserve existing profiles'
+    }
 
     # Mock optional tools so tests never activate the developer/runner toolchain.
     function mise {
@@ -83,12 +107,24 @@ try {
     Assert-Equal ((Get-Alias gp).Definition) 'Get-ItemProperty' 'Native gp alias'
     Assert-Equal ((Get-Alias gl).Definition) 'Get-Location' 'Native gl alias'
 
+    # The option must persist in the loader and select the existing repository theme.
+    $poshTarget = Join-Path $fixture 'Posh/profile.ps1'
+    & $installer -ProfilePath $poshTarget -OhMyPosh -WhatIf
+    Assert-Equal (Test-Path (Split-Path $poshTarget)) $false 'Oh My Posh preview must not create directories'
+    & $installer -ProfilePath $poshTarget -OhMyPosh
+    $poshLoader = Get-Content -LiteralPath $poshTarget -Raw
+    & $installer -ProfilePath $poshTarget -OhMyPosh
+    Assert-Equal (Get-Content -LiteralPath $poshTarget -Raw) $poshLoader 'Oh My Posh reinstall must be idempotent'
+    . ([scriptblock]::Create($poshLoader)) -LocalProfilePath $localProfile
+    Assert-Equal ($script:poshArguments[0..2] -join ' ') 'init pwsh --config' 'Repository theme flag'
+    Assert-Equal $script:poshArguments[3] (Join-Path $fixtureRepo 'poshthemes/00_custom_shell.omp.json') 'Repository theme path'
+
     function mise {
         $global:LASTEXITCODE = 1
         'throw "Failed initializer output must not execute"'
     }
     $env:OH_MY_POSH_CONFIG = Join-Path $fixture 'shared theme.omp.json'
-    . $template -LocalProfilePath $localProfile -WarningVariable activationWarnings
+    . ([scriptblock]::Create($poshLoader)) -LocalProfilePath $localProfile -WarningVariable activationWarnings
     Assert-Equal ($activationWarnings -match 'mise' | Measure-Object).Count 2 'Failed activation and completion must warn'
     Assert-Equal $script:poshArguments.Count 4 'Oh My Posh theme path must be a single argument'
     Assert-Equal ($script:poshArguments[0..2] -join ' ') 'init pwsh --config' 'Oh My Posh theme flag'
