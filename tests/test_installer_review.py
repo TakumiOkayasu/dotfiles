@@ -15,6 +15,7 @@ def git_sources(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     directory = repo / "config/git"
     directory.mkdir(parents=True)
+    copy_installer(repo)
     for stem in ("gitconfig", "gitignore"):
         for variant, text in (("common", "shared\n"), ("work", "work\n"), ("private", "private\n")):
             (directory / f".{stem}.{variant}").write_text(text)
@@ -37,14 +38,13 @@ def test_git_dry_run_preserves_files_and_backups(tmp_path: Path, interpreter: st
     home = tmp_path / "home"
     (home / ".config/git").mkdir(parents=True)
     (home / ".gitconfig").write_text("shared\nwork\n")
-    (home / ".gitconfig.common").write_text("shared\n")
     (home / ".config/git/ignore").write_text("shared\nwork\n")
-    for target in (home / ".gitconfig", home / ".gitconfig.common", home / ".config/git/ignore"):
+    for target in (home / ".gitconfig", home / ".config/git/ignore"):
         Path(str(target) + ".bak").write_text("original\n")
     before = snapshot(home)
     result = run_installer_functions(
         tmp_path, f'DOTFILES_DIR={shlex.quote(str(repo))}\nMODE_DRY_RUN=true\n'
-        'uninstall_gitconfig\nuninstall_gitignore\n', interpreter=interpreter,
+        'uninstall_git_settings\n', interpreter=interpreter,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert snapshot(home) == before
@@ -58,7 +58,7 @@ def test_git_uninstall_preserves_edited_ignore_and_backup(tmp_path: Path) -> Non
     ignore.write_text("personal rules\n")
     backup = Path(str(ignore) + ".bak")
     backup.write_text("original rules\n")
-    result = run_installer_functions(tmp_path, f'DOTFILES_DIR={shlex.quote(str(repo))}\nuninstall_gitignore')
+    result = run_installer_functions(tmp_path, f'DOTFILES_DIR={shlex.quote(str(repo))}\nuninstall_git_settings')
     assert result.returncode == 0, result.stdout + result.stderr
     assert ignore.read_text() == "personal rules\n"
     assert backup.read_text() == "original rules\n"
@@ -73,7 +73,7 @@ def test_uninstall_recognizes_private_variant_without_current_selection(tmp_path
     target.write_text("shared\nprivate\n")
     backup = Path(str(target) + ".bak")
     backup.write_text("original\n")
-    result = run_installer_functions(tmp_path, f'DOTFILES_DIR={shlex.quote(str(repo))}\nuninstall_{stem}')
+    result = run_installer_functions(tmp_path, f'DOTFILES_DIR={shlex.quote(str(repo))}\nuninstall_git_settings')
     assert result.returncode == 0, result.stdout + result.stderr
     assert target.read_text() == "original\n"
     assert not backup.exists()
@@ -110,8 +110,10 @@ def test_partial_uninstall_reports_success(tmp_path: Path, interpreter: str) -> 
     home = tmp_path / "home"
     home.mkdir()
     target = home / ".vimrc"
-    target.symlink_to(ROOT / "config/vim/.vimrc")
-    result = run_installer_functions(tmp_path, 'UNINSTALL_VIM=true\nuninstall_files\nprintf "done\\n"', interpreter=interpreter)
+    result = run_installer_functions(
+        tmp_path, 'install_vim_files\nUNINSTALL_VIM=true\nuninstall_files\nprintf "done\\n"',
+        interpreter=interpreter,
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "done" in result.stdout
     assert not target.is_symlink()
@@ -122,13 +124,17 @@ def test_relative_owned_link_is_removed_from_any_cwd(tmp_path: Path) -> None:
     source = repo / "config/vim/.vimrc"
     source.parent.mkdir(parents=True)
     source.write_text("set number\n")
-    (repo / "scripts").mkdir()
-    shutil.copy2(ROOT / "scripts/stow-install.sh", repo / "scripts/stow-install.sh")
+    (repo / "scripts/install").mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts/install/links.py", repo / "scripts/install/links.py")
     home = tmp_path / "home"
     home.mkdir()
     target = home / ".vimrc"
+    select_repo = f'DOTFILES_DIR={shlex.quote(str(repo))}\n'
+    installed = run_installer_functions(tmp_path, select_repo + 'install_vim_files')
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    target.unlink()
     target.symlink_to(os.path.relpath(source, home))
-    result = run_installer_functions(tmp_path, f'DOTFILES_DIR={shlex.quote(str(repo))}\nuninstall_vim_files')
+    result = run_installer_functions(tmp_path, select_repo + 'uninstall_vim_files')
     assert result.returncode == 0, result.stdout + result.stderr
     assert not target.is_symlink()
 
@@ -139,12 +145,10 @@ def test_run_owns_temp_resources_with_space_in_tmpdir(tmp_path: Path, interprete
     repo = tmp_path / "repo"
     copy_installer(repo)
     shutil.copytree(ROOT / "config/shell", repo / "config/shell")
-    backend = repo / "scripts/stow-install.sh"
+    backend = repo / "scripts/install/links.py"
     if backend_fails:
         backend.write_text("#!/bin/sh\nexit 17\n")
         backend.chmod(0o755)
-    else:
-        shutil.copy2(ROOT / "scripts/stow-install.sh", backend)
     sentinel = tmp_path / "cache"
     sentinel.write_text("keep\n")
     temporary = tmp_path / "cache area"
@@ -176,12 +180,54 @@ def test_vendor_uninstall_does_not_consume_an_unowned_backup(tmp_path: Path) -> 
     assert backup.read_text() == "user backup\n"
 
 
-def test_stale_directory_cleanup_preserves_hidden_user_files(tmp_path: Path) -> None:
+def test_uninstall_preserves_hidden_user_files_next_to_recorded_links(tmp_path: Path) -> None:
+    result = run_installer_functions(tmp_path, '''
+        apply_link_package claude "$HOME" install emit_link_spec config/vim/.vimrc .claude/skills/mixed/config
+    ''')
+    assert result.returncode == 0, result.stdout + result.stderr
     directory = tmp_path / "home/.claude/skills/mixed"
-    directory.mkdir(parents=True)
     hidden = directory / ".user-notes"
     hidden.write_text("keep\n")
-    (directory / "stale.md").symlink_to(ROOT / "common/skills/removed-example/SKILL.md")
-    result = run_installer_functions(tmp_path, 'cleanup_stale_links_in Claude "$HOME/.claude" skills')
+
+    result = run_installer_functions(tmp_path, 'uninstall_claude_config')
+
     assert result.returncode == 0, result.stdout + result.stderr
+    assert not os.path.lexists(directory / "config")
     assert hidden.read_text() == "keep\n"
+
+
+def test_uninstall_preserves_an_unrecorded_direct_link(tmp_path: Path) -> None:
+    """原本を指す直接リンクでも、配置記録がなければ解除の対象外とする。"""
+    home = tmp_path / "home"
+    home.mkdir()
+    vimrc = home / ".vimrc"
+    source = ROOT / "config/vim/.vimrc"
+    vimrc.symlink_to(source)
+
+    result = run_installer_functions(tmp_path, 'uninstall_vim_files')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert vimrc.readlink() == source
+
+
+def test_generated_gitconfig_preserves_a_conflicting_link(tmp_path: Path) -> None:
+    """既存の設定リンクを退避し、生成ファイルの解除後に元のリンクを復元する。"""
+    repo = git_sources(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    external = tmp_path / "external.gitconfig"
+    external.write_text("user settings\n")
+    target = home / ".gitconfig"
+    target.symlink_to(external)
+    select_repo = f'DOTFILES_DIR={shlex.quote(str(repo))}\n'
+
+    result = run_installer_functions(tmp_path, select_repo + 'GITCONFIG_VARIANT=work\ninstall_gitconfig')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not target.is_symlink()
+    assert target.read_text() == "shared\nwork\n"
+    assert (home / ".gitconfig.bak").readlink() == external
+
+    result = run_installer_functions(tmp_path, select_repo + 'uninstall_git_settings')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert target.readlink() == external
+    assert external.read_text() == "user settings\n"

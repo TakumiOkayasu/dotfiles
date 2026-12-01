@@ -14,8 +14,8 @@ def repository(tmp_path: Path, *, backend: bool = True) -> Path:
     (repo / "config").mkdir(parents=True)
     (repo / "config/value").write_text("shared settings\n")
     if backend:
-        (repo / "scripts").mkdir()
-        shutil.copy2(ROOT / "scripts/stow-install.sh", repo / "scripts/stow-install.sh")
+        (repo / "scripts/install").mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts/install/links.py", repo / "scripts/install/links.py")
     return repo
 
 
@@ -73,10 +73,10 @@ def test_destination_is_explicit_and_independent_of_producer_scratch(tmp_path: P
     destination.mkdir()
     result = run_installer_functions(tmp_path, f'''
         DOTFILES_DIR={shlex.quote(str(repo))}
-        STOW_TARGET_DIR=caller-value
+        LINK_TARGET_DIR=caller-value
         declarations() {{ _package=other; _spec_file=/missing; emit_link_spec config/value .value; }}
         apply_link_package sample {shlex.quote(str(destination))} install declarations
-        [ "$STOW_TARGET_DIR" = caller-value ]
+        [ "$LINK_TARGET_DIR" = caller-value ]
     ''', interpreter=interpreter)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (destination / ".value").readlink() == repo / "config/value"
@@ -116,20 +116,22 @@ def test_category_propagates_failed_deployment_to_checked_caller(tmp_path: Path,
 
 def test_uninstall_manifest_uses_the_same_preflight_as_declarations(tmp_path: Path) -> None:
     repo = repository(tmp_path)
-    marker = tmp_path / "backend-called"
-    backend = repo / "scripts/stow-install.sh"
-    backend.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
-    manifest = repo / ".stow-work/.manifests/sample.links"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text("config/value:../outside\n")
-    result = run_installer_functions(tmp_path, f'''
-        DOTFILES_DIR={shlex.quote(str(repo))}
-        empty_specs() {{ :; }}
-        if apply_link_package sample "$HOME" uninstall empty_specs; then exit 99
+    initialize = f'DOTFILES_DIR={shlex.quote(str(repo))}\n'
+    installed = run_installer_functions(
+        tmp_path, initialize + 'apply_link_package sample "$HOME" install emit_link_spec config/value .value',
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    (manifest,) = (repo / ".generated/link-manifests").rglob("sample.links")
+    invalid = manifest.read_text() + "config/value:../outside\n"
+    manifest.write_text(invalid)
+    result = run_installer_functions(tmp_path, initialize + '''
+        if apply_link_package sample "$HOME" uninstall; then exit 99
         else [ "$?" -eq 2 ]; fi
     ''')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert not marker.exists()
+    assert "invalid link specification" in result.stderr
+    assert (tmp_path / "home/.value").readlink() == repo / "config/value"
+    assert manifest.read_text() == invalid
 
 
 @pytest.mark.parametrize("interpreter", ["sh", "bash"])
@@ -153,16 +155,6 @@ def test_append_failure_propagates_through_a_checked_category(
     assert result.returncode == 0, result.stdout + result.stderr
     assert rc.read_text() == "# unterminated"
     assert other_rc.read_text() == "# untouched\n"
-
-
-@pytest.mark.parametrize("runtime", ["claude", "codex"])
-def test_legacy_link_removal_propagates_failure_under_checked_caller(tmp_path: Path, runtime: str) -> None:
-    result = run_installer_functions(tmp_path, f'''
-        remove_link() {{ return 41; }}
-        if _{runtime}_unlink_managed_files; then exit 99
-        else [ "$?" -eq 41 ]; fi
-    ''')
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_vendor_setup_stops_at_first_failed_link(tmp_path: Path) -> None:

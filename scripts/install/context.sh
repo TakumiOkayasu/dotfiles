@@ -54,7 +54,6 @@ initialize_installer() {
     UNINSTALL_CODEX=false
 
     VENDOR_SKILLS="composition-patterns react-best-practices web-design-guidelines"
-    COMMON_HOOKS="common/hooks"
     AI_ASSET_GENERATOR_REL="scripts/generate-ai-assets.py"
     AI_ASSET_ROOT_REL=".generated/ai-assets"
     AI_ASSET_ROOT="${DOTFILES_DIR}/${AI_ASSET_ROOT_REL}"

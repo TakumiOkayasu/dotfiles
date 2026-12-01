@@ -24,7 +24,7 @@ latestはrun内で1回解決、公式SHA照合、各phase前のbinary SHA再照�
 - passed: Python 3.14.8 + PYTHONWARNINGS=errorで関連126テスト。追加した6件は修正前の失敗を確認した。
 - passed: 資産生成、py_compile、diff --check。旧Pythonで実際に副作用前のupgrade案内を確認。
 - passed: Python 3.14.8で実latest取得・公式SHA照合・環境なしephemeral/read-only/network無効/承認never・MCP canary disabled/未起動・子process回収を再確認。記録は `tdd-codex-smoke-20261027.json`、adapter SHAは最終コードと一致。
-- failed/baseline: installerを含む拡張実行は204 passed / 60 failed。変更前PRではinstaller単独78 passed / 同じ60 failure IDs。新規failure IDなし。GNU stow不在などの環境制約があり、installer成功とは報告しない。
+- failed/baseline: installerを含む拡張実行は204 passed / 60 failed。変更前PRではinstaller単独78 passed / 同じ60 failure IDs。新規failure IDなし。当時の実行環境でinstallerの成功は確認できなかった。
 - skipped: Dockerサービス、実モデルでの10 phaseと能動的I/O拒否・実turn中kill。認証を渡さずモデルturnは0。
 
 ## 人間ゲート

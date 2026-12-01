@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""install.sh テスト — uninstall 時の stale リンク削除・空ディレクトリ集約
-
-テスト構成:
-    - TestIntegration*: 実リポジトリ (/workspace) で install.sh を実際に実行
-    - TestUninstallStaleLinks, TestEmptyDir*, TestNested*, TestRoundTrip: 疑似リポジトリで個別機能をテスト
-"""
+"""Installer readback and round-trip tests with isolated HOME directories."""
 
 import json
 import os
@@ -18,7 +13,7 @@ from typing import ClassVar
 
 import pytest
 
-from tests.install_helpers import copy_installer, run_installer_functions
+from tests.install_helpers import copy_installer, run_installer_functions, run_link_backend
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
 BASHRC = INSTALL_SH.parent / "config" / "shell" / "bash" / "bashrc"
@@ -33,7 +28,6 @@ REPO_ROOT = INSTALL_SH.parent
 GENERATED_CLAUDE = REPO_ROOT / ".generated" / "ai-assets" / "claude"
 GENERATED_CODEX = REPO_ROOT / ".generated" / "ai-assets" / "codex"
 GENERATED_PLUGINS = REPO_ROOT / ".generated" / "ai-assets" / "plugins"
-STOW_INSTALL_SH = REPO_ROOT / "scripts" / "stow-install.sh"
 RULES_ENFORCE_PY = REPO_ROOT / "codex" / "hooks" / "rules-enforce.py"
 PERFORMANCE_PROFILE_SCRIPT = (
     REPO_ROOT / "scripts" / "apply-codex-performance-profile.py"
@@ -688,9 +682,8 @@ class TestScopedConfiguration:
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
-        _assert_generated_stow_link(
+        _assert_direct_link(
             home / ".zsh" / "macos.zprofile",
-            REPO_ROOT / ".stow-work" / "shell" / ".zsh" / "macos.zprofile",
             MACOS_ZPROFILE,
         )
 
@@ -757,43 +750,6 @@ def _create_tracked_paths_index_env(
     return {"GIT_INDEX_FILE": str(git_index)}
 
 
-def _create_fake_stow(tmp_path: Path) -> tuple[Path, Path]:
-    fake_bin = tmp_path / "bin"
-    log = tmp_path / "stow-args.log"
-    fake_bin.mkdir()
-    fake_stow = fake_bin / "stow"
-    fake_stow.write_text(
-        '#!/bin/sh\nprintf \'%s\\n\' "$*" > "$STOW_LOG"\n',
-        encoding="utf-8",
-    )
-    fake_stow.chmod(0o755)
-    return fake_bin, log
-
-
-def _run_stow_install_script(
-    repo: Path, home: Path, package_name: str, env: dict[str, str], *extra_args: str
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            "/bin/sh",
-            str(STOW_INSTALL_SH),
-            "--repo",
-            str(repo),
-            "--target",
-            str(home),
-            "--package",
-            package_name,
-            *extra_args,
-        ],
-        check=False,
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-
-
 def _symlink_target_path(link: Path) -> Path:
     target = link.readlink()
     if target.is_absolute():
@@ -801,86 +757,35 @@ def _symlink_target_path(link: Path) -> Path:
     return Path(os.path.abspath(link.parent / target))
 
 
-def _has_generated_stow_ancestor(link: Path, generated: Path) -> bool:
-    candidate = link
-    while True:
-        if candidate.is_symlink():
-            tail = link.relative_to(candidate)
-            expected = generated
-            for _ in tail.parts:
-                expected = expected.parent
-            if _symlink_target_path(candidate).resolve() == expected.resolve():
-                return True
-
-        if candidate.parent == candidate:
-            return False
-        candidate = candidate.parent
-
-
-def _assert_generated_stow_link(link: Path, generated: Path, source: Path) -> None:
-    resolved_source = source.resolve()
-    assert generated.is_symlink()
-    assert generated.resolve() == resolved_source
+def _assert_direct_link(link: Path, source: Path) -> None:
     assert link.is_symlink()
-    assert link.resolve() == resolved_source
     assert _symlink_target_path(link) == source.absolute()
+    assert link.resolve(strict=True) == source.resolve(strict=True)
 
 
-def _assert_qa_nightmare_checklists(
-    runtime_dir: Path,
-    generated_dir: Path,
-    source_dir: Path | None = None,
-    manifest_source: Path = QA_NIGHTMARE_MANIFEST,
-) -> None:
-    source_dir = source_dir or REPO_ROOT / "common" / "qa-nightmare" / "checklists"
+def _assert_qa_nightmare_checklists(runtime_dir: Path, generated_dir: Path) -> None:
     manifest = json.loads(QA_NIGHTMARE_MANIFEST.read_text(encoding="utf-8"))
-    manifest_names = [entry["file"] for entry in manifest["checklists"]]
-    source_files = {name: source_dir / name for name in manifest_names}
-    runtime_files = {path.name: path for path in runtime_dir.glob("*.md")}
-    generated_files = {path.name: path for path in generated_dir.glob("*.md")}
-    source_names = {path.name for path in source_dir.glob("*.md")}
-
-    assert list(source_files) == manifest_names
-    assert source_names == set(manifest_names), (
-        "canonical checklist filenames must match manifest"
-    )
-    assert set(runtime_files) == set(manifest_names), (
-        "runtime checklist filenames must match manifest"
-    )
-    assert set(generated_files) == set(manifest_names), (
+    manifest_names = {entry["file"] for entry in manifest["checklists"]}
+    assert {path.name for path in runtime_dir.glob("*.md")} == manifest_names
+    assert {path.name for path in generated_dir.glob("*.md")} == manifest_names, (
         "generated checklist filenames must match manifest"
     )
-
-    _assert_generated_stow_link(
-        runtime_dir.parent / "manifest.json",
-        generated_dir.parent / "manifest.json",
-        manifest_source,
-    )
-
+    _assert_direct_link(runtime_dir.parent / "manifest.json", generated_dir.parent / "manifest.json")
     for name in manifest_names:
-        source = source_files[name]
-        runtime = runtime_files[name]
-        generated = generated_files[name]
-        _assert_generated_stow_link(runtime, generated, source)
+        _assert_direct_link(runtime_dir / name, generated_dir / name)
 
 
 def _create_qa_nightmare_checklist_links(tmp_path: Path) -> tuple[Path, Path]:
     source_dir = REPO_ROOT / "common" / "qa-nightmare" / "checklists"
     generated_dir = tmp_path / "generated" / "checklists"
     runtime_dir = tmp_path / "runtime" / "checklists"
-    generated_dir.mkdir(parents=True)
+    shutil.copytree(source_dir, generated_dir)
     runtime_dir.mkdir(parents=True)
     generated_manifest = generated_dir.parent / "manifest.json"
-    generated_manifest.symlink_to(QA_NIGHTMARE_MANIFEST)
+    shutil.copy2(QA_NIGHTMARE_MANIFEST, generated_manifest)
     (runtime_dir.parent / "manifest.json").symlink_to(generated_manifest)
-
-    manifest = json.loads(QA_NIGHTMARE_MANIFEST.read_text(encoding="utf-8"))
-    for entry in manifest["checklists"]:
-        source = source_dir / entry["file"]
-        generated = generated_dir / source.name
-        generated.symlink_to(source)
-        (runtime_dir / source.name).symlink_to(generated)
-
+    for generated in generated_dir.glob("*.md"):
+        (runtime_dir / generated.name).symlink_to(generated)
     return runtime_dir, generated_dir
 
 
@@ -898,22 +803,20 @@ class TestQaNightmareChecklistAssertions:
         self, tmp_path: Path
     ) -> None:
         runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        extra_source = tmp_path / "extra.md"
-        extra_source.write_text("unexpected", encoding="utf-8")
-        (generated_dir / extra_source.name).symlink_to(extra_source)
+        (generated_dir / "extra.md").write_text("unexpected", encoding="utf-8")
 
         with pytest.raises(AssertionError, match="generated checklist filenames"):
             _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
 
-    def test_should_reject_generated_checklist_when_link_targets_stale_source(
+    def test_should_reject_runtime_checklist_when_link_targets_stale_source(
         self, tmp_path: Path
     ) -> None:
         runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        generated = next(generated_dir.glob("*.md"))
-        stale_source = tmp_path / generated.name
+        runtime = next(runtime_dir.glob("*.md"))
+        stale_source = tmp_path / runtime.name
         stale_source.write_text("stale", encoding="utf-8")
-        generated.unlink()
-        generated.symlink_to(stale_source)
+        runtime.unlink()
+        runtime.symlink_to(stale_source)
 
         with pytest.raises(AssertionError):
             _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
@@ -938,15 +841,7 @@ def _assert_codex_bin_links(codex_dir: Path) -> None:
 def _assert_codex_common_links(codex_dir: Path) -> None:
     _assert_qa_nightmare_checklists(
         codex_dir / "agents" / "qa-nightmare" / "checklists",
-        REPO_ROOT
-        / ".stow-work"
-        / "codex"
-        / ".codex"
-        / "agents"
-        / "qa-nightmare"
-        / "checklists",
         GENERATED_CODEX / "agents" / "qa-nightmare" / "checklists",
-        GENERATED_CODEX / "agents" / "qa-nightmare" / "manifest.json",
     )
     assert (codex_dir / "hooks").is_dir()
     destructive_hook = codex_dir / "hooks" / "destructive-command-block.sh"
@@ -955,9 +850,8 @@ def _assert_codex_common_links(codex_dir: Path) -> None:
         destructive_hook.resolve()
         == (GENERATED_CODEX / "hooks" / "destructive-command-block.sh").resolve()
     )
-    _assert_generated_stow_link(
+    _assert_direct_link(
         codex_dir / "hooks" / "rules-enforce.py",
-        REPO_ROOT / ".stow-work" / "codex" / ".codex" / "hooks" / "rules-enforce.py",
         GENERATED_CODEX / "hooks" / "rules-enforce.py",
     )
 
@@ -978,9 +872,8 @@ def _assert_claude_core_links(claude_dir: Path) -> None:
     assert _symlink_target_path(claude_dir / "CLAUDE.md") == (
         GENERATED_CLAUDE / "global_CLAUDE.md"
     )
-    _assert_generated_stow_link(
+    _assert_direct_link(
         claude_dir / "statusline.json",
-        REPO_ROOT / ".stow-work" / "claude" / ".claude" / "statusline.json",
         GENERATED_CLAUDE / "statusline.settings.json",
     )
     assert not (claude_dir / "statusline.settings.json").is_symlink()
@@ -993,42 +886,24 @@ def _assert_claude_common_links(claude_dir: Path) -> None:
 
 
 def _assert_claude_common_command_links(claude_dir: Path) -> None:
-    _assert_generated_stow_link(
+    _assert_direct_link(
         claude_dir / "commands" / "feat.md",
-        REPO_ROOT / ".stow-work" / "claude" / ".claude" / "commands" / "feat.md",
         GENERATED_CLAUDE / "commands" / "feat.md",
     )
 
 
 def _assert_claude_common_skill_links(claude_dir: Path) -> None:
-    _assert_generated_stow_link(
+    _assert_direct_link(
         claude_dir / "skills" / "tdd" / "SKILL.md",
-        REPO_ROOT / ".stow-work" / "claude" / ".claude" / "skills" / "tdd" / "SKILL.md",
         GENERATED_CLAUDE / "skills" / "tdd" / "SKILL.md",
     )
-    _assert_generated_stow_link(
+    _assert_direct_link(
         claude_dir / "skills" / "bug-hunt" / "references" / "review-lenses.md",
-        REPO_ROOT
-        / ".stow-work"
-        / "claude"
-        / ".claude"
-        / "skills"
-        / "bug-hunt"
-        / "references"
-        / "review-lenses.md",
         GENERATED_CLAUDE / "skills" / "bug-hunt" / "references" / "review-lenses.md",
     )
     _assert_qa_nightmare_checklists(
         claude_dir / "skills" / "qa-nightmare" / "checklists",
-        REPO_ROOT
-        / ".stow-work"
-        / "claude"
-        / ".claude"
-        / "skills"
-        / "qa-nightmare"
-        / "checklists",
         GENERATED_CLAUDE / "skills" / "qa-nightmare" / "checklists",
-        GENERATED_CLAUDE / "skills" / "qa-nightmare" / "manifest.json",
     )
 
 
@@ -1713,7 +1588,7 @@ class TestRulesEnforceScanner:
         assert violations[0].line_no == 1
 
 
-class TestStowAncestorMigration:
+class TestInstallPathConflicts:
     @pytest.fixture
     def installation(self, tmp_path: Path) -> tuple[Path, Path, Path]:
         repo = tmp_path / "repo"
@@ -1721,7 +1596,6 @@ class TestStowAncestorMigration:
         home.mkdir()
         (repo / "scripts").mkdir(parents=True)
         copy_installer(repo)
-        shutil.copy2(STOW_INSTALL_SH, repo / "scripts" / "stow-install.sh")
         # Exercise the real installation boundary without unrelated categories.
         runner = repo / "run-install-boundary.sh"
         runner.write_text(
@@ -1768,13 +1642,13 @@ class TestStowAncestorMigration:
             ".codex/agents",
         ],
     )
-    def test_migrates_directory_link_without_modifying_source(
+    def test_backs_up_directory_link_without_modifying_source(
         self,
         installation,
         parent: str,
     ) -> None:
         repo, home, _ = installation
-        original = repo / "legacy"
+        original = repo / "user-settings"
         original.mkdir()
         (original / "entry.md").write_text("original asset\n", encoding="utf-8")
         (original / "personal.md").write_text("personal notes\n", encoding="utf-8")
@@ -1786,6 +1660,7 @@ class TestStowAncestorMigration:
             result = self.run_install(installation, parent)
             assert result.returncode == 0, result.stdout + result.stderr
             assert (target / "entry.md").read_text() == "generated asset\n"
+            assert target.with_name(target.name + ".bak").resolve() == original
             assert (original / "entry.md").read_text() == "original asset\n"
             assert (original / "personal.md").read_text() == "personal notes\n"
             assert sorted(p.name for p in original.iterdir()) == [
@@ -1793,7 +1668,7 @@ class TestStowAncestorMigration:
                 "personal.md",
             ]
 
-    def test_interactive_claude_codex_migration_and_uninstall(
+    def test_interactive_runtime_install_preserves_user_directories(
         self, tmp_path: Path
     ) -> None:
         home = tmp_path / "home"
@@ -1865,7 +1740,7 @@ class TestStowAncestorMigration:
         self, installation, kind: str
     ) -> None:
         repo, home, _ = installation
-        original = repo / "legacy"
+        original = repo / "user-settings"
         original.mkdir()
         (original / "entry.md").write_text("original\n", encoding="utf-8")
         target = home / ".claude" / "commands"
@@ -1880,7 +1755,7 @@ class TestStowAncestorMigration:
         result = self.run_install(installation, ".claude/commands", dry_run=True)
 
         assert result.returncode == 0, result.stdout + result.stderr
-        assert not (repo / ".stow-work").exists()
+        assert not (repo / ".generated").exists()
         assert (original / "entry.md").read_text() == "original\n"
         assert not target.with_name("commands.bak").exists()
         if kind == "file":
@@ -1889,7 +1764,7 @@ class TestStowAncestorMigration:
             assert target.is_symlink()
 
     @pytest.mark.parametrize("kind", ["broken-link", "file"])
-    def test_migrates_obstructing_ancestor(self, installation, kind: str) -> None:
+    def test_backs_up_obstructing_ancestor(self, installation, kind: str) -> None:
         repo, home, _ = installation
         target = home / ".claude" / "commands"
         target.parent.mkdir()
@@ -1910,41 +1785,9 @@ class TestStowAncestorMigration:
             assert target.with_name("commands.bak.1").read_text() == "local file\n"
 
 
-class TestStowInstallScript:
-    """GNU stow 移行用の薄い入口を検証するテスト"""
-
-    def test_script_is_executable(self) -> None:
-        """stow install script は直接実行できる"""
-        assert os.access(STOW_INSTALL_SH, os.X_OK)
-
-    def test_install_does_not_invoke_stow(self, tmp_path: Path) -> None:
-        """The compatibility entry point creates direct links without Stow."""
-        repo = tmp_path / "repo"
-        home = tmp_path / "home"
-        source = repo / "config/vim/.vimrc"
-        source.parent.mkdir(parents=True)
-        source.write_text("set number\n")
-        home.mkdir()
-        fake_bin, log = _create_fake_stow(tmp_path)
-        env = {**os.environ, "PATH": f"{fake_bin}:/usr/bin:/bin", "STOW_LOG": str(log)}
-        result = _run_stow_install_script(
-            repo, home, "vim", env, "--link", "config/vim/.vimrc:.vimrc",
-        )
-        assert result.returncode == 0, result.stderr
-        assert (home / ".vimrc").readlink() == source
-        assert not log.exists()
-
-    def test_dry_run_leaves_legacy_package_unchanged(self, tmp_path: Path) -> None:
-        repo = tmp_path / "repo"
-        home = tmp_path / "home"
-        (repo / "stow/claude/.claude").mkdir(parents=True)
-        home.mkdir()
-        result = _run_stow_install_script(repo, home, "claude", os.environ.copy(), "--dry-run")
-        assert result.returncode == 0, result.stderr
-        assert list(home.iterdir()) == []
-
-    def test_link_restows_existing_generated_package(self, tmp_path: Path) -> None:
-        """生成 package の内容変更時は外部 symlink に触れず旧リンクを張り直す"""
+class TestLinkInstallBackend:
+    def test_reinstall_removes_previous_links(self, tmp_path: Path) -> None:
+        """再インストールは配置対象から外れたリンクを解除し、配置先外のリンクを保持する。"""
         repo = tmp_path / "repo"
         home = tmp_path / "home"
         external = tmp_path / "external"
@@ -1956,35 +1799,29 @@ class TestStowInstallScript:
         home.mkdir()
         external.mkdir()
         (home / ".aws").symlink_to(external)
-        env = os.environ.copy()
-
-        first = _run_stow_install_script(
+        first = run_link_backend(
             repo,
             home,
             "demo",
-            env,
-            "--link",
             "config/old.conf:.old-conf",
         )
-        second = _run_stow_install_script(
+        second = run_link_backend(
             repo,
             home,
             "demo",
-            env,
-            "--link",
             "config/new.conf:.new-conf",
         )
 
         assert first.returncode == 0, first.stderr
         assert second.returncode == 0, second.stderr
-        assert "BUG in find_stowed_path" not in second.stderr
-        assert not (home / ".old-conf").is_symlink()
-        assert (home / ".new-conf").is_symlink()
+        assert not os.path.lexists(home / ".old-conf")
+        assert (home / ".new-conf").readlink() == new_source
+        assert (home / ".aws").readlink() == external
 
-    def test_uninstall_removes_link_only_present_in_previous_manifest(
+    def test_uninstall_removes_links_after_a_source_disappears(
         self, tmp_path: Path
     ) -> None:
-        """source削除後の直接uninstallも旧manifestのlinkを除去する"""
+        """原本が消えたリンクも、配置時の記録から解除する。"""
         repo = tmp_path / "repo"
         home = tmp_path / "home"
         old_source = repo / "config" / "old.conf"
@@ -1993,214 +1830,52 @@ class TestStowInstallScript:
         old_source.write_text("old\n", encoding="utf-8")
         keep_source.write_text("keep\n", encoding="utf-8")
         home.mkdir()
-        env = os.environ.copy()
-
-        install_result = _run_stow_install_script(
+        install_result = run_link_backend(
             repo,
             home,
             "demo",
-            env,
-            "--link",
-            "config/old.conf:.legacy/value.conf",
-            "--link",
+            "config/old.conf:.removed/value.conf",
             "config/keep.conf:.active/value.conf",
         )
-        old_source.unlink()
-        uninstall_result = _run_stow_install_script(
-            repo,
-            home,
-            "demo",
-            env,
-            "--uninstall",
-            "--link",
-            "config/keep.conf:.active/value.conf",
-        )
-
         assert install_result.returncode == 0, install_result.stderr
+        old_source.unlink()
+        uninstall_result = run_link_backend(repo, home, "demo", uninstall=True)
+
         assert uninstall_result.returncode == 0, uninstall_result.stderr
-        assert not (home / ".legacy").is_symlink()
-        assert not (home / ".active").is_symlink()
+        assert not (home / ".removed").exists()
+        assert not (home / ".active").exists()
 
-    def test_link_restows_existing_folded_generated_package(
-        self, tmp_path: Path
-    ) -> None:
-        """stow が折りたたんだ directory symlink も package 再生成時に外す"""
+    @pytest.mark.parametrize("dest", ("../.vimrc", ".config/..", ".config/./vimrc"))
+    def test_rejects_invalid_destination_before_install(self, tmp_path: Path, dest: str) -> None:
+        """2件目が不正なとき、1件目も作成せずに終了する。"""
         repo = tmp_path / "repo"
-        home = tmp_path / "home"
-        attrs_source = repo / "config" / "git" / ".gitattributes"
-        prompt_source = repo / "config" / "git" / ".git-prompt.sh"
-        attrs_source.parent.mkdir(parents=True)
-        attrs_source.write_text("*.sh text eol=lf\n", encoding="utf-8")
-        prompt_source.write_text("__git_ps1\n", encoding="utf-8")
-        home.mkdir()
-        env = os.environ.copy()
-
-        first = _run_stow_install_script(
-            repo,
-            home,
-            "git",
-            env,
-            "--link",
-            "config/git/.gitattributes:.config/git/attributes",
-        )
-        second = _run_stow_install_script(
-            repo,
-            home,
-            "git",
-            env,
-            "--link",
-            "config/git/.git-prompt.sh:.git-prompt.sh",
-        )
-
-        assert first.returncode == 0, first.stderr
-        assert second.returncode == 0, second.stderr
-        assert "BUG in find_stowed_path" not in second.stderr
-        assert not (home / ".config").is_symlink()
-        assert not (home / ".config" / "git" / "attributes").exists()
-        assert (home / ".git-prompt.sh").is_symlink()
-
-    def test_link_regenerates_package_when_manifest_matches_but_entries_are_stale(
-        self, tmp_path: Path
-    ) -> None:
-        """manifest 一致でも package に古い entry が残れば再生成する"""
-        repo = tmp_path / "repo"
-        home = tmp_path / "home"
-        git_dir = repo / "config" / "git"
-        package_dir = repo / ".stow-work" / "git"
-        manifest = repo / ".stow-work" / ".manifests" / "git.links"
-        git_dir.mkdir(parents=True)
-        home_git = home / ".config" / "git"
-        home_git.mkdir(parents=True)
-
-        sources = {
-            "config/git/.git-completion.bash": git_dir / ".git-completion.bash",
-            "config/git/.git-prompt.sh": git_dir / ".git-prompt.sh",
-            "config/git/.gitattributes": git_dir / ".gitattributes",
-            "config/git/.gitignore.common": git_dir / ".gitignore.common",
-        }
-        for source in sources.values():
-            source.write_text(f"{source.name}\n", encoding="utf-8")
-
-        link_specs = (
-            "config/git/.git-completion.bash:.git-completion.bash",
-            "config/git/.git-prompt.sh:.git-prompt.sh",
-            "config/git/.git-prompt.sh:.config/git/.git-prompt.sh",
-            "config/git/.gitattributes:.config/git/attributes",
-        )
-
-        def write_package_link(source: Path, dest: str) -> None:
-            entry = package_dir / dest
-            entry.parent.mkdir(parents=True, exist_ok=True)
-            entry.symlink_to(os.path.relpath(source, start=entry.parent))
-
-        for spec in link_specs:
-            source_name, dest = spec.split(":", 1)
-            write_package_link(sources[source_name], dest)
-        write_package_link(
-            sources["config/git/.gitignore.common"], ".config/git/ignore"
-        )
-        write_package_link(
-            sources["config/git/.gitignore.common"], ".config/git/ignore.bak"
-        )
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text("\n".join(link_specs) + "\n", encoding="utf-8")
-        (home_git / "ignore").write_text("local ignore\n", encoding="utf-8")
-        (home_git / "ignore.bak").write_text("local backup\n", encoding="utf-8")
-
-        args = []
-        for spec in link_specs:
-            args.extend(("--link", spec))
-        result = _run_stow_install_script(repo, home, "git", os.environ.copy(), *args)
-
-        assert result.returncode == 0, result.stderr
-        assert "would cause conflicts" not in result.stderr
-        assert not (package_dir / ".config" / "git" / "ignore").exists()
-        assert not (package_dir / ".config" / "git" / "ignore").is_symlink()
-        assert not (package_dir / ".config" / "git" / "ignore.bak").exists()
-        assert not (package_dir / ".config" / "git" / "ignore.bak").is_symlink()
-        assert (home_git / "ignore").is_file()
-        assert not (home_git / "ignore").is_symlink()
-        assert (home_git / "ignore.bak").is_file()
-        assert not (home_git / "ignore.bak").is_symlink()
-        _assert_generated_stow_link(
-            home / ".config" / "git" / "attributes",
-            package_dir / ".config" / "git" / "attributes",
-            sources["config/git/.gitattributes"],
-        )
-
-    def test_link_adopts_legacy_direct_symlink_before_stow(
-        self, tmp_path: Path
-    ) -> None:
-        """旧方式の直接リンクは stow 実行前に外し、GNU stow の BUG 表示を避ける"""
-        repo = tmp_path / "repo"
-        home = tmp_path / "home"
-        source = repo / "config" / "git" / ".gitconfig.common"
-        source.parent.mkdir(parents=True)
-        source.write_text("[include]\n", encoding="utf-8")
-        home.mkdir()
-        legacy_link = home / ".gitconfig.common"
-        legacy_link.symlink_to(source)
-        env = os.environ.copy()
-
-        result = _run_stow_install_script(
-            repo,
-            home,
-            "gitconfig",
-            env,
-            "--link",
-            "config/git/.gitconfig.common:.gitconfig.common",
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert "BUG in find_stowed_path" not in result.stderr
-        _assert_generated_stow_link(
-            legacy_link,
-            repo / ".stow-work" / "gitconfig" / ".gitconfig.common",
-            source,
-        )
-
-    def test_rejects_generated_link_path_traversal(self, tmp_path: Path) -> None:
-        """生成 package の link dest は repo 外へ抜けられない"""
-        repo = tmp_path / "repo"
-        home = tmp_path / "home"
-        source = repo / "config" / "vim" / ".vimrc"
+        source = repo / "config/vim/.vimrc"
         source.parent.mkdir(parents=True)
         source.write_text("set number\n", encoding="utf-8")
+        home = tmp_path / "home"
         home.mkdir()
-        fake_bin, log = _create_fake_stow(tmp_path)
-        env = os.environ.copy()
-        env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
-        env["STOW_LOG"] = str(log)
 
-        result = _run_stow_install_script(
-            repo,
-            home,
-            "vim",
-            env,
-            "--link",
-            "config/vim/.vimrc:../.vimrc",
+        result = run_link_backend(
+            repo, home, "vim", "config/vim/.vimrc:.vimrc", f"config/vim/.vimrc:{dest}",
         )
 
         assert result.returncode == 2
-        assert "invalid generated link dest" in result.stderr
-        assert not log.exists()
+        assert "invalid link specification" in result.stderr
+        assert list(home.iterdir()) == []
+        assert not (repo / ".generated").exists()
 
     def test_rejects_package_path_traversal(self, tmp_path: Path) -> None:
-        """package 名は stow/ 配下の名前だけを受け取り、パス横断を拒否する"""
+        """package 名による配置記録のパス横断を拒否する。"""
         repo = tmp_path / "repo"
+        repo.mkdir()
         home = tmp_path / "home"
-        (repo / "claude").mkdir(parents=True)
         home.mkdir()
-        fake_bin, log = _create_fake_stow(tmp_path)
-        env = os.environ.copy()
-        env["PATH"] = str(fake_bin)
-        env["STOW_LOG"] = str(log)
 
-        result = _run_stow_install_script(repo, home, "../claude", env, "--dry-run")
+        result = run_link_backend(repo, home, "../claude", dry_run=True)
 
         assert result.returncode == 2
-        assert "invalid stow package" in result.stderr
-        assert not log.exists()
+        assert "invalid link package" in result.stderr
+        assert not (repo / ".generated").exists()
 
 
 @pytest.fixture(scope="class")
@@ -2214,37 +1889,33 @@ def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 class TestFreshInstallationReadback:
-    def test_install_creates_shell_symlinks_from_generated_stow_package(
+    def test_install_creates_direct_shell_symlinks(
         self, installed_home: Path
     ) -> None:
-        """Shell フルセットは install 時生成 package 経由で配置される"""
+        """Shell フルセットを原本へ直接リンクする。"""
         home = installed_home
 
-        _assert_generated_stow_link(
+        _assert_direct_link(
             home / ".bashrc",
-            REPO_ROOT / ".stow-work" / "shell" / ".bashrc",
             REPO_ROOT / "config" / "shell" / "bash" / "bashrc",
         )
-        _assert_generated_stow_link(
+        _assert_direct_link(
             home / ".bash_profile",
-            REPO_ROOT / ".stow-work" / "shell" / ".bash_profile",
             REPO_ROOT / "config" / "shell" / "bash" / "bash_profile",
         )
 
-    def test_install_creates_git_symlinks_from_generated_stow_package(
+    def test_install_creates_direct_git_symlinks(
         self, installed_home: Path
     ) -> None:
-        """Git の単純 symlink は install 時生成 package 経由で配置される"""
+        """Git の設定と補完を原本へ直接リンクする。"""
         home = installed_home
 
-        _assert_generated_stow_link(
+        _assert_direct_link(
             home / ".git-completion.bash",
-            REPO_ROOT / ".stow-work" / "git" / ".git-completion.bash",
             REPO_ROOT / "config" / "git" / ".git-completion.bash",
         )
-        _assert_generated_stow_link(
+        _assert_direct_link(
             home / ".config" / "git" / "attributes",
-            REPO_ROOT / ".stow-work" / "git" / ".config" / "git" / "attributes",
             REPO_ROOT / "config" / "git" / ".gitattributes",
         )
 
@@ -2276,38 +1947,27 @@ class TestFreshInstallationReadback:
         assert git_get("alias.s") == "status"
         assert git_get("user.email") == "t.okayasu@twb.jp"
 
-    def test_install_creates_vim_symlink_from_stow_package(
+    def test_install_creates_direct_vim_symlink(
         self, installed_home: Path
     ) -> None:
-        """Vim 設定は install 時生成 package 経由で ~/.vimrc に配置される"""
+        """Vim の設定を原本へ直接リンクする。"""
         home = installed_home
         vimrc = home / ".vimrc"
 
-        generated = REPO_ROOT / ".stow-work" / "vim" / ".vimrc"
-        assert generated.is_symlink()
-        assert generated.resolve() == REPO_ROOT / "config" / "vim" / ".vimrc"
-        assert vimrc.is_symlink()
-        assert _symlink_target_path(vimrc) == REPO_ROOT / "config/vim/.vimrc"
+        _assert_direct_link(vimrc, REPO_ROOT / "config/vim/.vimrc")
 
-    def test_install_creates_bin_symlinks_from_generated_stow_package(
+    def test_install_creates_direct_bin_symlinks(
         self, installed_home: Path
     ) -> None:
-        """bin/ 配下の CLI は install 時生成 package 経由で配置される"""
+        """bin/ 配下の CLI を原本へ直接リンクする。"""
         home = installed_home
 
-        _assert_generated_stow_link(
+        _assert_direct_link(
             home / ".local" / "bin" / "git-new-feature",
-            REPO_ROOT / ".stow-work" / "bin" / ".local" / "bin" / "git-new-feature",
             REPO_ROOT / "bin" / "git-new-feature",
         )
-        _assert_generated_stow_link(
+        _assert_direct_link(
             home / ".local" / "bin" / "qa-nightmare-preflight",
-            REPO_ROOT
-            / ".stow-work"
-            / "bin"
-            / ".local"
-            / "bin"
-            / "qa-nightmare-preflight",
             REPO_ROOT / "bin" / "qa-nightmare-preflight",
         )
         assert os.access(REPO_ROOT / "bin" / "qa-nightmare-preflight", os.X_OK)
@@ -2323,7 +1983,7 @@ class TestFreshInstallationReadback:
         _assert_claude_common_links(claude_dir)
 
     def test_install_creates_codex_symlinks(self, installed_home: Path) -> None:
-        """install 後に ~/.codex/ 配下に stow 管理リンクが作られる"""
+        """Codex の設定を生成資産へ直接リンクする。"""
         home = installed_home
 
         codex_dir = home / ".codex"
@@ -2365,17 +2025,9 @@ class TestFreshInstallationReadback:
                 GENERATED_PLUGINS / "dotfile-work-codex" / "skills" / "tdd" / "SKILL.md"
             ).resolve()
         )
-        assert _has_generated_stow_ancestor(
+        _assert_direct_link(
             core_skill,
-            REPO_ROOT
-            / ".stow-work"
-            / "codex"
-            / ".codex"
-            / "plugins"
-            / "dotfile-work-codex"
-            / "skills"
-            / "tdd"
-            / "SKILL.md",
+            GENERATED_PLUGINS / "dotfile-work-codex" / "skills" / "tdd" / "SKILL.md",
         )
         assert marketplace.is_symlink()
         assert (
@@ -2528,7 +2180,6 @@ class TestIntegrationInstallUninstall:
             timeout=30,
         )
         copy_installer(repo)
-        _write_executable(repo / "scripts" / "stow-install.sh", "#!/bin/sh\nexit 0\n")
 
         sentinel = tmp_path / "dotfiles"
         sentinel.mkdir()
@@ -2570,10 +2221,10 @@ class TestIntegrationInstallUninstall:
         assert not (home / ".gitconfig").exists()
         assert not (home / ".gitconfig").is_symlink()
 
-    def test_install_adopts_legacy_vim_symlink_to_stow_package(
+    def test_install_adopts_existing_direct_vim_symlink(
         self, tmp_path: Path
     ) -> None:
-        """旧 Vim 直リンクは install 時生成 package のリンクへ張り替える"""
+        """既存の Vim 直接リンクを維持する。"""
         home = tmp_path / "home"
         home.mkdir()
         vimrc = home / ".vimrc"
@@ -2804,77 +2455,6 @@ class TestIntegrationInstallUninstall:
         assert not core_plugin.is_symlink()
         assert not os.path.lexists(home / ".agents/plugins/marketplace.json")
 
-    def test_uninstall_removes_legacy_common_hooks(self, tmp_path: Path) -> None:
-        """common化前の hook リンクが uninstall で削除される"""
-        home = tmp_path / "home"
-        claude_hooks = home / ".claude" / "hooks"
-        codex_hooks = home / ".codex" / "hooks"
-        claude_hooks.mkdir(parents=True)
-        codex_hooks.mkdir(parents=True)
-
-        claude_legacy = claude_hooks / "destructive-command-block.sh"
-        codex_legacy = codex_hooks / "destructive-command-block.sh"
-        claude_legacy.symlink_to(
-            REPO_ROOT / "claude" / "hooks" / "destructive-command-block.sh"
-        )
-        codex_legacy.symlink_to(
-            REPO_ROOT / "codex" / "hooks" / "destructive-command-block.sh"
-        )
-
-        _run_install_sh(REPO_ROOT, home, uninstall=True)
-
-        assert not claude_legacy.is_symlink()
-        assert not codex_legacy.is_symlink()
-
-    def test_uninstall_removes_legacy_qa_nightmare_checklists(
-        self, tmp_path: Path
-    ) -> None:
-        """common化前の qa-nightmare checklist リンクが uninstall で削除される"""
-        home = tmp_path / "home"
-        claude_checklists = home / ".claude" / "skills" / "qa-nightmare" / "checklists"
-        codex_checklists = home / ".codex" / "agents" / "qa-nightmare" / "checklists"
-        claude_checklists.mkdir(parents=True)
-        codex_checklists.mkdir(parents=True)
-
-        claude_legacy = claude_checklists / "auth-bypass.md"
-        codex_legacy = codex_checklists / "auth-bypass.md"
-        claude_legacy.symlink_to(
-            REPO_ROOT
-            / "claude"
-            / "skills"
-            / "qa-nightmare"
-            / "checklists"
-            / "auth-bypass.md"
-        )
-        codex_legacy.symlink_to(
-            REPO_ROOT
-            / "codex"
-            / "agents"
-            / "qa-nightmare"
-            / "checklists"
-            / "auth-bypass.md"
-        )
-
-        _run_install_sh(REPO_ROOT, home, uninstall=True)
-
-        assert not claude_legacy.is_symlink()
-        assert not codex_legacy.is_symlink()
-
-    def test_uninstall_empty_dir_summary(self, tmp_path: Path) -> None:
-        """uninstall の空ディレクトリ削除メッセージがカテゴリごとの1行サマリー形式"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _run_install_sh(REPO_ROOT, home)
-        result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-
-        summary_lines = [
-            l for l in result.stdout.splitlines() if "空ディレクトリ削除" in l
-        ]
-        claude_lines = [l for l in summary_lines if ".claude/ 配下" in l]
-        codex_lines = [l for l in summary_lines if ".codex/ 配下" in l]
-        assert len(claude_lines) == 1, f"Claudeサマリーは1行であるべき: {summary_lines}"
-        assert len(codex_lines) == 1, f"Codexサマリーは1行であるべき: {summary_lines}"
-
     def test_uninstall_without_prior_install(self, tmp_path: Path) -> None:
         """install していない状態で uninstall しても正常終了する"""
         home = tmp_path / "home"
@@ -2886,118 +2466,39 @@ class TestIntegrationInstallUninstall:
         assert "エラー" not in result.stdout
         assert result.stderr == ""
 
-    def test_uninstall_stale_then_reinstall_clean(self, tmp_path: Path) -> None:
-        """install → stale作成 → uninstall → install で stale メッセージなし"""
+    def test_uninstall_and_reinstall_preserve_unrecorded_paths(self, tmp_path: Path) -> None:
+        """記録済みリンクを更新しても、利用者のリンクと空ディレクトリを保持する。"""
         home = tmp_path / "home"
         home.mkdir()
         _run_install_sh(REPO_ROOT, home)
+        owned = home / ".claude/settings.json"
+        assert owned.is_symlink()
+        unmanaged = home / ".claude/hooks/custom.sh"
+        missing_source = REPO_ROOT / "claude/hooks/custom.sh"
+        unmanaged.symlink_to(missing_source)
+        empty = home / ".claude/personal"
+        empty.mkdir()
 
-        # stale リンクを作成
-        hooks_dir = home / ".claude" / "hooks"
-        stale = hooks_dir / "old-hook-from-past.sh"
-        stale.symlink_to(REPO_ROOT / "claude" / "hooks" / "nonexistent.sh")
-
-        # uninstall で stale が消える
         _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert not stale.is_symlink(), "stale link should be cleaned on uninstall"
+        assert not os.path.lexists(owned)
+        assert unmanaged.readlink() == missing_source
+        assert empty.is_dir()
 
-        # reinstall で stale メッセージが出ない
-        result = _run_install_sh(REPO_ROOT, home)
-        assert result.returncode == 0
-        assert "古い" not in result.stdout
-
-    @pytest.mark.parametrize(
-        "target_root",
-        ("claude", ".generated/ai-assets/claude", ".stow-work/claude/.claude"),
-    )
-    def test_install_removes_retired_commit_checkpoint_link(
-        self, tmp_path: Path, target_root: str
-    ) -> None:
-        home = tmp_path / "home"
-        hook = home / ".claude/hooks/commit-checkpoint.sh"
-        hook.parent.mkdir(parents=True)
-        hook.symlink_to(REPO_ROOT / target_root / "hooks/commit-checkpoint.sh")
-        checkpoint = home / ".claude/checkpoints/latest.md"
-        checkpoint.parent.mkdir()
-        checkpoint.write_text("saved checkpoint\n", encoding="utf-8")
-
-        for _ in range(2):
-            result = _run_install_sh(REPO_ROOT, home)
-            assert result.returncode == 0, result.stdout + result.stderr
-            assert not hook.is_symlink()
-            assert not hook.exists()
-            assert checkpoint.read_text(encoding="utf-8") == "saved checkpoint\n"
-            settings = json.loads((home / ".claude/settings.json").read_text())
-            assert "commit-checkpoint.sh" not in json.dumps(settings["hooks"])
-
-    @pytest.mark.parametrize("external_link", (False, True))
-    def test_install_preserves_unmanaged_commit_checkpoint(
-        self, tmp_path: Path, external_link: bool
-    ) -> None:
-        home = tmp_path / "home"
-        hook = home / ".claude/hooks/commit-checkpoint.sh"
-        hook.parent.mkdir(parents=True)
-        if external_link:
-            target = tmp_path / "user-hook.sh"
-            target.write_text("user hook\n", encoding="utf-8")
-            hook.symlink_to(target)
-        else:
-            hook.write_text("user hook\n", encoding="utf-8")
-
-        result = _run_install_sh(REPO_ROOT, home)
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert hook.read_text(encoding="utf-8") == "user hook\n"
-        assert hook.is_symlink() == external_link
-
-    def test_install_removes_stale_generated_links(self, tmp_path: Path) -> None:
-        """installは削除・rename済みの旧stowリンクを除去する"""
-        home = tmp_path / "home"
-        claude_stale = home / ".claude" / "statusline.settings.json"
-        claude_bin_stale = home / ".claude" / "bin" / "statusline-command.sh"
-        codex_stale = home / ".codex" / "hooks" / "context-monitor.sh"
-        claude_stale.parent.mkdir(parents=True)
-        claude_bin_stale.parent.mkdir(parents=True)
-        codex_stale.parent.mkdir(parents=True)
-        claude_target = (
-            REPO_ROOT / ".stow-work" / "claude" / ".claude" / "statusline.settings.json"
-        )
-        codex_target = (
-            REPO_ROOT
-            / ".stow-work"
-            / "codex"
-            / ".codex"
-            / "hooks"
-            / "context-monitor.sh"
-        )
-        claude_target.parent.mkdir(parents=True, exist_ok=True)
-        codex_target.parent.mkdir(parents=True, exist_ok=True)
-        claude_stale.symlink_to(
-            os.path.relpath(claude_target, start=claude_stale.parent)
-        )
-        claude_bin_stale.symlink_to(
-            REPO_ROOT / "claude" / "bin" / "statusline-command.sh"
-        )
-        codex_stale.symlink_to(os.path.relpath(codex_target, start=codex_stale.parent))
-
-        result = _run_install_sh(REPO_ROOT, home)
-
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
-        )
-        assert not claude_stale.is_symlink()
-        assert not claude_bin_stale.is_symlink()
-        assert not codex_stale.is_symlink()
+        _run_install_sh(REPO_ROOT, home)
+        assert owned.is_symlink()
+        assert unmanaged.readlink() == missing_source
+        assert empty.is_dir()
 
     def test_upgrade_removes_deleted_shared_skill_and_keeps_current_skills(
         self, tmp_path: Path
     ) -> None:
-        """削除済みshared skillだけをupgrade時にunstowし、残るskillを維持する。"""
+        """更新時に削除済みの共有スキルのリンクを解除し、現行スキルを維持する。"""
         repo = tmp_path / "repo"
         shutil.copytree(
             REPO_ROOT,
             repo,
             ignore=shutil.ignore_patterns(
-                ".generated", ".stow-work", ".pytest_cache", "__pycache__"
+                ".generated", ".pytest_cache", "__pycache__"
             ),
         )
         source = repo / "common" / "skills" / "empirical-prompt-tuning" / "SKILL.md"
@@ -3228,279 +2729,6 @@ class TestGitCredentialPolicy:
         assert github.stdout.splitlines() == ["!gh auth git-credential"]
         assert gist.returncode == 0, gist.stderr
         assert gist.stdout.splitlines() == ["!gh auth git-credential"]
-
-
-# ---------------------------------------------------------------------------
-# ヘルパー (疑似リポジトリ用)
-# ---------------------------------------------------------------------------
-
-
-def _setup_dotfiles_repo(tmp_path: Path) -> Path:
-    """git管理された疑似 dotfiles リポジトリを作成"""
-    dotfiles = tmp_path / "dotfiles"
-    claude = dotfiles / "claude"
-
-    # claude/ 配下のファイル構造
-    files = {
-        "hooks/hook-a.sh": "#!/bin/sh\n# hook-a",
-        "hooks/hook-b.sh": "#!/bin/sh\n# hook-b",
-        "skills/my-skill/SKILL.md": "# my-skill",
-        "rules/my-rule.md": "# my-rule",
-        "settings.json": "{}",
-    }
-    for rel, content in files.items():
-        p = claude / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content)
-
-    # install.sh をコピー (DOTFILES_DIR がここを指すように)
-    import shutil
-
-    copy_installer(dotfiles)
-    scripts_dir = dotfiles / "scripts"
-    scripts_dir.mkdir(exist_ok=True)
-    shutil.copy2(STOW_INSTALL_SH, scripts_dir / "stow-install.sh")
-
-    # git 初期化 + コミット
-    subprocess.run(["git", "init", str(dotfiles)], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(dotfiles), "add", "."], check=True, capture_output=True
-    )
-    subprocess.run(
-        ["git", "-C", str(dotfiles), "commit", "-m", "init"],
-        check=True,
-        capture_output=True,
-    )
-    return dotfiles
-
-
-def _simulate_install(dotfiles: Path, home: Path) -> None:
-    """install.sh が作る claude 用シンボリックリンク構造を再現"""
-    claude_home = home / ".claude"
-
-    # git ls-files でソースファイルを取得
-    result = subprocess.run(
-        ["git", "-C", str(dotfiles), "ls-files", "claude/"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    for line in result.stdout.strip().splitlines():
-        if not line:
-            continue
-        relative = line.removeprefix("claude/")
-        src = dotfiles / line
-        dest = claude_home / relative
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() or dest.is_symlink():
-            dest.unlink()
-        dest.symlink_to(src)
-
-
-def _run_uninstall(dotfiles: Path, home: Path) -> subprocess.CompletedProcess[str]:
-    """install.sh -u -f を実行 (Claude設定のuninstallのみテスト対象)"""
-    env = {
-        key: value for key, value in os.environ.items()
-        if key not in {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
-    }
-    env["HOME"] = str(home)
-
-    return subprocess.run(
-        ["sh", str(dotfiles / "install.sh"), "-u", "-f"],
-        check=False,
-        cwd=str(dotfiles),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-
-
-# ---------------------------------------------------------------------------
-# テスト: stale リンクの uninstall 時クリーンアップ
-# ---------------------------------------------------------------------------
-
-
-class TestUninstallStaleLinks:
-    """uninstall 時に git 管理外の旧リンクがクリーンアップされること"""
-
-    def test_stale_hook_removed_on_uninstall(self, tmp_path: Path) -> None:
-        """git 管理外の旧 hook リンクが uninstall で削除される"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        hooks_dir = home / ".claude" / "hooks"
-        assert hooks_dir.is_dir()
-
-        # git 管理外の stale リンク (dotfiles 内の存在しないファイルを指す)
-        stale = hooks_dir / "old-removed-hook.sh"
-        stale.symlink_to(dotfiles / "claude" / "hooks" / "old-removed-hook.sh")
-        assert stale.is_symlink()
-        assert not stale.exists()  # dangling
-
-        _run_uninstall(dotfiles, home)
-        # uninstall は config/shell 等がなくてもエラー終了しないことを確認しないが
-        # stale リンクが消えることだけ検証
-        assert not stale.is_symlink(), "stale symlink should be removed on uninstall"
-
-    def test_stale_skill_dir_removed_on_uninstall(self, tmp_path: Path) -> None:
-        """git 管理外の旧 skill ディレクトリが uninstall で削除される"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        skills_dir = home / ".claude" / "skills"
-        old_skill = skills_dir / "old-skill"
-        old_skill.mkdir(exist_ok=True)
-        # dotfiles 内の存在しないファイルへの dangling リンク
-        (old_skill / "SKILL.md").symlink_to(
-            dotfiles / "claude" / "skills" / "old-skill" / "SKILL.md"
-        )
-
-        _run_uninstall(dotfiles, home)
-        assert not old_skill.exists(), "stale skill dir should be removed on uninstall"
-
-    def test_non_stale_link_preserved_on_uninstall(self, tmp_path: Path) -> None:
-        """dotfiles 由来でないリンクは uninstall で削除されない"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        hooks_dir = home / ".claude" / "hooks"
-        # dotfiles 外を指すリンク (ユーザーが手動追加した想定)
-        external_target = tmp_path / "external-hook.sh"
-        external_target.write_text("#!/bin/sh\n")
-        user_hook = hooks_dir / "user-custom-hook.sh"
-        user_hook.symlink_to(external_target)
-
-        _run_uninstall(dotfiles, home)
-        assert user_hook.is_symlink(), "non-dotfiles link should be preserved"
-
-
-# ---------------------------------------------------------------------------
-# テスト: 空ディレクトリ削除のサマリー表示
-# ---------------------------------------------------------------------------
-
-
-class TestEmptyDirSummary:
-    """空ディレクトリ削除が1行サマリーで表示されること"""
-
-    def test_summary_message_format(self, tmp_path: Path) -> None:
-        """削除メッセージが '空ディレクトリ削除: .claude/ 配下 N 件' 形式"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        result = _run_uninstall(dotfiles, home)
-        output = result.stdout
-
-        assert "空ディレクトリ削除: .claude/ 配下" in output
-        assert "件" in output
-
-    def test_no_per_directory_message(self, tmp_path: Path) -> None:
-        """個別ディレクトリパスのメッセージが出ないこと (旧形式の排除)"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        result = _run_uninstall(dotfiles, home)
-        for line in result.stdout.splitlines():
-            if "空ディレクトリ削除" in line:
-                assert ".claude/ 配下" in line, (
-                    f"個別パス表示の旧形式が残っている: {line}"
-                )
-
-    def test_no_message_when_dirs_not_empty(self, tmp_path: Path) -> None:
-        """空でないディレクトリのみの場合、サマリーメッセージが出ないこと"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        # 全サブディレクトリにファイルを残す
-        claude_dir = home / ".claude"
-        for d in claude_dir.rglob("*"):
-            if d.is_dir():
-                keep = d / ".keep"
-                if not keep.exists():
-                    keep.write_text("")
-
-        result = _run_uninstall(dotfiles, home)
-        assert "空ディレクトリ削除" not in result.stdout
-
-
-# ---------------------------------------------------------------------------
-# テスト: ネストした空ディレクトリの正しい削除
-# ---------------------------------------------------------------------------
-
-
-class TestNestedEmptyDirs:
-    """ネストした空ディレクトリが全て削除されること"""
-
-    def test_nested_empty_dirs_all_removed(self, tmp_path: Path) -> None:
-        """skills/my-skill/ → skills/ のように連鎖的に空ディレクトリが削除される"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        skills_dir = home / ".claude" / "skills"
-        assert skills_dir.is_dir()
-
-        _run_uninstall(dotfiles, home)
-
-        # skills/my-skill/ 内のリンクが消え、my-skill/ も skills/ も空になり削除
-        assert not skills_dir.exists(), "empty skills dir should be removed"
-
-    def test_mixed_empty_and_nonempty_sibling(self, tmp_path: Path) -> None:
-        """空の兄弟ディレクトリのみ削除され、非空は保持"""
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-        _simulate_install(dotfiles, home)
-
-        skills_dir = home / ".claude" / "skills"
-        # ユーザーが手動追加したスキル (非 dotfiles)
-        user_skill = skills_dir / "user-skill"
-        user_skill.mkdir(parents=True, exist_ok=True)
-        (user_skill / "README.md").write_text("user content")
-
-        _run_uninstall(dotfiles, home)
-
-        assert user_skill.is_dir(), "user skill dir should be preserved"
-        assert (user_skill / "README.md").exists()
-
-
-# ---------------------------------------------------------------------------
-# テスト: install → uninstall → install のラウンドトリップ
-# ---------------------------------------------------------------------------
-
-
-class TestRoundTrip:
-    """simulate_install → uninstall → simulate_install で stale が出ないこと"""
-
-    def test_no_stale_message_on_reinstall(self, tmp_path: Path) -> None:
-        dotfiles = _setup_dotfiles_repo(tmp_path)
-        home = tmp_path / "home"
-        home.mkdir()
-
-        # install → uninstall → install
-        _simulate_install(dotfiles, home)
-        _run_uninstall(dotfiles, home)
-        _simulate_install(dotfiles, home)
-
-        # 2回目の uninstall で古いリンクメッセージが出ないこと
-        result = _run_uninstall(dotfiles, home)
-        assert "古い" not in result.stdout, (
-            "再 install 後に stale リンクメッセージが出るべきでない"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -3842,24 +3070,3 @@ class TestGitInstall:
         attributes = home / ".config" / "git" / "attributes"
         assert not attributes.exists()
         assert not attributes.is_symlink()
-
-    def test_install_removes_legacy_git_artifacts(self, tmp_path: Path) -> None:
-        """install 時に旧配置 (ドット付き attributes / gitignore_global) の残骸リンクが除去される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        cfg_git = home / ".config" / "git"
-        cfg_git.mkdir(parents=True)
-
-        # 旧 dotfiles 由来リンク (DOTFILES_DIR=REPO_ROOT 配下を指す) を事前作成
-        legacy_attr = cfg_git / ".gitattributes"
-        legacy_attr.symlink_to(REPO_ROOT / "config" / "git" / ".gitattributes")
-        legacy_global = home / ".gitignore_global"
-        legacy_global.symlink_to(REPO_ROOT / "config" / "git" / ".gitignore.common")
-        legacy_common = home / ".gitignore.common"
-        legacy_common.symlink_to(REPO_ROOT / "config" / "git" / ".gitignore.common")
-
-        _run_install_sh(REPO_ROOT, home)
-
-        assert not legacy_attr.is_symlink(), "ドット付き旧 gitattributes リンクが残存"
-        assert not legacy_global.is_symlink(), "旧 gitignore_global リンクが残存"
-        assert not legacy_common.is_symlink(), "旧 gitignore.common リンクが残存"

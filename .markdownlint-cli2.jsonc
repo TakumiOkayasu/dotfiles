@@ -7,7 +7,6 @@
   },
   "ignores": [
     ".codex/**",
-    ".stow-work/**",
     "**/.claude/**",
     "claude_tmp/**",
     "codex/rules/RULES_BUNDLE.md",

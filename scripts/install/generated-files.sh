@@ -27,17 +27,14 @@ commit_generated_file() {
 }
 
 backup_generated_file() {
-    if [ -L "$1" ]; then
-        rm "$1"
-    elif [ -f "$1" ]; then
-        set -- "$1" "$(next_backup_path "$1")"
-        mv "$1" "$2" || return 1
-        printf '%s[BACKUP]%s %s -> %s\n' "$COLOR_YELLOW" "$COLOR_RESET" "$1" "$2"
-    fi
+    [ -f "$1" ] || [ -L "$1" ] || return 0
+    set -- "$1" "$(next_backup_path "$1")"
+    mv "$1" "$2" || return 1
+    printf '%s[BACKUP]%s %s -> %s\n' "$COLOR_YELLOW" "$COLOR_RESET" "$1" "$2"
 }
 
 remove_generated_file() {
-    case "$2" in uninstall|retire) ;; *) return 2 ;; esac
+    if has_symlink_parent "$1"; then return 0; fi
     [ -f "$1" ] && [ ! -L "$1" ] || return 0
     ensure_installer_workspace || return 1
     if generated_file_is_owned "$@"; then
@@ -47,7 +44,7 @@ remove_generated_file() {
         fi
         rm "$1" || return 1
         printf '%s[REMOVE]%s %s\n' "$COLOR_RED" "$COLOR_RESET" "$1"
-        if [ "$2" = uninstall ]; then restore_generated_backup "$1"; fi
+        restore_generated_backup "$1"
     else
         print_info "$1 は生成後に変更されているため残します。不要なら手動削除してください"
     fi
@@ -56,16 +53,12 @@ remove_generated_file() {
 # The read-only ownership predicate receives its arguments and then the target.
 generated_file_is_owned() {
     set -- "$@" "$1"
-    shift 2
+    shift
     "$@"
 }
 
 restore_generated_backup() {
-    [ -f "$1.bak" ] || return 0
+    [ -f "$1.bak" ] || [ -L "$1.bak" ] || return 0
     mv "$1.bak" "$1" || return 1
     printf '%s[RESTORE]%s %s.bak -> %s\n' "$COLOR_GREEN" "$COLOR_RESET" "$1" "$1"
-}
-
-source_content_matches() {
-    cmp -s "$1" "$2"
 }

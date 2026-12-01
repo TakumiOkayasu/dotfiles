@@ -68,9 +68,8 @@ def test_append_all_preserves_fish_config(tmp_path):
 
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
-@pytest.mark.parametrize("legacy", [False, True])
 def test_append_does_not_write_through_managed_shell_links(
-    tmp_path: Path, shell: str, legacy: bool,
+    tmp_path: Path, shell: str,
 ) -> None:
     checkout = tmp_path / "checkout"
     source = checkout / "config/shell" / shell / f"{shell}rc"
@@ -79,12 +78,7 @@ def test_append_does_not_write_through_managed_shell_links(
     home = tmp_path / "home"
     home.mkdir()
     rc = home / f".{shell}rc"
-    target = source
-    if legacy:
-        target = checkout / ".stow-work/shell" / rc.name
-        target.parent.mkdir(parents=True)
-        target.symlink_to(Path("../../config/shell") / shell / source.name)
-    rc.symlink_to(target)
+    rc.symlink_to(source)
 
     result = run_installer_functions(tmp_path, f'''
         DOTFILES_DIR="$HOME/../checkout"
@@ -94,7 +88,7 @@ def test_append_does_not_write_through_managed_shell_links(
     ''')
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert rc.readlink() == target
+    assert rc.readlink() == source
     assert source.read_text() == "# managed config\n"
 
 
@@ -154,7 +148,6 @@ def test_interactive_append_continues_to_git_and_cli_install(tmp_path: Path) -> 
     home.mkdir()
     (repo / "scripts").mkdir(parents=True)
     copy_installer(repo)
-    shutil.copy2(ROOT / "scripts/stow-install.sh", repo / "scripts/stow-install.sh")
     shutil.copytree(ROOT / "config", repo / "config")
     (repo / "bin").mkdir()
     shutil.copy2(ROOT / "bin/git-new-feature", repo / "bin/git-new-feature")
@@ -180,22 +173,3 @@ def test_interactive_append_continues_to_git_and_cli_install(tmp_path: Path) -> 
         assert (home / ".local/bin/git-new-feature").resolve() == (
             repo / "bin/git-new-feature"
         )
-
-
-@pytest.mark.parametrize("legacy", ["link", "source_block"])
-def test_uninstall_still_cleans_legacy_fish_config(tmp_path, legacy):
-    fish = tmp_path / "home/.config/fish/config.fish"
-    fish.parent.mkdir(parents=True)
-    if legacy == "link":
-        fish.symlink_to(ROOT / "config/shell/fish/config.fish")
-    else:
-        fish.write_text('# user config\n# === dotfile-work: BEGIN ===\nbass source "$HOME/.shell_common"\n# === dotfile-work: END ===\n')
-    result = run_installer_functions(tmp_path, '''
-        apply_link_package() { :; }
-        uninstall_shell_config
-    ''')
-    assert result.returncode == 0, result.stderr
-    if legacy == "link":
-        assert not fish.is_symlink()
-    else:
-        assert fish.read_text() == "# user config\n"
