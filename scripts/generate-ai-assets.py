@@ -35,6 +35,7 @@ PIPELINE = (
     ("verify-codex-plugin.py",),
 )
 MANAGED_MARKER = b"codex-port: managed"
+WRITING_POLICY_MARKER = "<!-- writing-output-policy -->"
 
 
 def parse_args() -> argparse.Namespace:
@@ -166,6 +167,7 @@ def render_claude_runtime_paths(stage: Path) -> None:
 def build_codex_shared_runtime(stage: Path) -> None:
     common = stage / "common"
     codex = stage / "codex"
+    render_codex_writing_policy(codex / "global_AGENTS.md", common / "rules/writing-output.md")
     overlay_tree(common / "hooks", codex / "hooks")
     overlay_tree(
         common / "qa-nightmare" / "checklists",
@@ -174,6 +176,16 @@ def build_codex_shared_runtime(stage: Path) -> None:
     manifest = common / "qa-nightmare" / "manifest.json"
     if manifest.is_file():
         copy_file(manifest, codex / "agents" / "qa-nightmare" / "manifest.json")
+
+
+def render_codex_writing_policy(instructions: Path, policy: Path) -> None:
+    source = instructions.read_text(encoding="utf-8")
+    if source.count(WRITING_POLICY_MARKER) != 1:
+        raise RuntimeError(f"expected one writing policy marker in {instructions}")
+    section = policy.read_text(encoding="utf-8").strip()
+    if not section.startswith("# "):
+        raise RuntimeError(f"expected a writing policy heading in {policy}")
+    instructions.write_text(source.replace(WRITING_POLICY_MARKER, f"#{section}"), encoding="utf-8")
 
 
 def run_pipeline(stage: Path) -> None:

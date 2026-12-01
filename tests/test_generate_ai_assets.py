@@ -74,6 +74,27 @@ def tree_digest(root: Path) -> str:
 
 
 class TestGenerateAiAssets(unittest.TestCase):
+    def test_should_apply_the_same_output_review_to_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            generated = repo / ".generated/ai-assets"
+            relative = Path("rules/writing-output.md")
+            policy = (repo / "common" / relative).read_text(encoding="utf-8")
+            self.assertNotIn("paths:", policy)
+            self.assertEqual((generated / "claude" / relative).read_text(encoding="utf-8"), policy)
+            codex_instructions = (generated / "codex/global_AGENTS.md").read_text(encoding="utf-8")
+            self.assertEqual(codex_instructions.count(policy.partition("\n")[2].strip()), 1)
+            self.assertNotIn("<!-- writing-output-policy -->", codex_instructions)
+
+            manifest = json.loads((generated / "manifest.json").read_text(encoding="utf-8"))
+            for runtime, destination in (
+                ("claude", ".claude/rules/writing-output.md"), ("codex", ".codex/AGENTS.md"),
+            ):
+                self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
+
     def test_should_distribute_grilling_with_provenance_as_an_explicit_extra_skill(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))

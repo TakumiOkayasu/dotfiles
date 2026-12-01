@@ -39,6 +39,7 @@ def run_shell(
     system_bin = tmp_path / "system-bin"
     system_bin.mkdir(exist_ok=True)
     for name in (
+        "awk",
         "basename",
         "cat",
         "chmod",

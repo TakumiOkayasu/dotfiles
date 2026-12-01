@@ -20,6 +20,7 @@ install_files() {
     run_selected_operation "$BIN_SELECTED" install_bin_files || return $?
     run_selected_operation "$CLAUDE_SELECTED" install_claude_config || return $?
     run_selected_operation "$CODEX_SELECTED" install_codex_config || return $?
+    deploy_external_skills install "$CLAUDE_SELECTED" "$CODEX_SELECTED"
 }
 
 uninstall_files() {
@@ -30,6 +31,7 @@ uninstall_files() {
     run_selected_operation "$UNINSTALL_BIN" uninstall_bin_files || return $?
     run_selected_operation "$UNINSTALL_CLAUDE" uninstall_claude_config || return $?
     run_selected_operation "$UNINSTALL_CODEX" uninstall_codex_config || return $?
+    deploy_external_skills uninstall "$UNINSTALL_CLAUDE" "$UNINSTALL_CODEX"
 }
 
 parse_args() {

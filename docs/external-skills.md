@@ -1,17 +1,63 @@
-# Claude の資産を Codex / ChatGPT で使う
+# 外部スキルの配置と監査
+
+## Codex と Claude Code に共通配置する
+
+通常の `install.sh` で選択したランタイムに、次のスキルを自動配置する。Claude Code の配置先は `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/`、Codex は `$HOME/.agents/skills/`。
+
+| スキル名 | 配置する内容 |
+| --- | --- |
+| `yomiyasu` | 上流のスキル本体と日本語校正用の参照文書・スクリプト |
+| `textlint-ai-writing` | すべての出力で文章の癖を見直す。信頼済みの textlint と AI Writing プリセットがあれば標準入力からも検査 |
+| `ponytail` | 上流の主要スキル。モード切り替えなどのライフサイクルフックはプラグインで提供 |
+| `humanizer` | 上流の `SKILL.md` とライセンス |
+| `unslop` | Damir Sokolovsky（@heydamir）の上流スキルと同梱リソース。動画生成などの追加機能はプロジェクト側で必要なツールを用意 |
+| `i-have-adhd` | 上流のスキル本体と Codex 用メタデータ |
+| `security-audit` | Cloudflare の手順を参照した防御目的の静的レビュー。両ランタイムで明示的に呼び出す |
+
+リポジトリの `common/vendor/` に共通アダプターを置き、取得先、対象ディレクトリ、固定コミットは同じ場所の [`manifest.json`](../common/vendor/manifest.json) で管理する。初回または固定コミットの変更時に GitHub から取得し、`~/.local/share/dotfiles/external-skills/` の版別キャッシュを両ランタイムで共有する。外部プラグイン、フック、MCP、npm 依存の導入は各ランタイムや利用プロジェクトで扱う。
+
+- `./install.sh -n` はネットワークに接続せず、選択したランタイムの配置候補を表示する。
+- `DOTFILES_EXTERNAL_SKILLS_OFFLINE=1 ./install.sh` はキャッシュと共通アダプターで配置する。固定版を取得できない項目は警告し、既に配置した版を保持する。
+- 同名の手動配置がある場合は保持する。既に公式プラグインで同じスキルを有効化している場合は、それぞれのスキル一覧で重複を確認する。
+- `./install.sh -u` は選択したランタイムの管理リンクを解除する。キャッシュを残すため、再インストールでも固定版を再利用できる。固定版を戻す場合は manifest を戻して `install.sh` を再実行する。
+
+## 文章を出す前に確認する
+
+進捗、質問、回答、文書、PR、コードコメント、画面の文言は、出力のたびに6件の文章上の基準で校正する。
+ユーザー側のスキル呼び出しは不要。
+Codex は生成された `AGENTS.md` から、Claude Code はユーザールールから同じ [校正方針](../common/rules/writing-output.md) を読む。
+`security-audit` は依頼されたセキュリティレビューで起動する。
+
+信頼済みのローカル textlint があれば、言語を問わず [標準入力の検査](../common/vendor/textlint-ai-writing/SKILL.md) を行い、指摘をその言語の慣習に照らして判断する。
+校正は両ランタイムの常時指示で行う。
+CLI の実行可否は環境に依存し、個々のストリームを出力前に強制検査する共通フックはない。
+
+## 定期監査の案
+
+共通の入力は manifest、`common/skills/`、`common/commands/`、生成・配置結果。月次の指示面の棚卸しは既存の [`instruction-surface-audit`](../common/skills/instruction-surface-audit/SKILL.md) の `skills` 範囲で始める。
+
+| タイミング（JST） | 確認内容 |
+| --- | --- |
+| 毎週月曜 09:00 | 外部ソースの固定コミットと更新候補を比較する。対象ファイル、ライセンス、削除・移管・公開停止、スクリプト、依存、通信先、権限、起動条件の変更を確認する。候補 SHA と直接の差分リンクを記録する。 |
+| 毎月第1月曜 09:30 | 隔離ホームで Codex と Claude Code の検出名、参照ファイル、名前の衝突、起動条件を確認する。文章は明示指定なしの短い進捗と成果物で校正を確認し、引用・コード・事実が保持されるかを見る。通常の文章出力で `security-audit` が起動しないことも確認する。自作スキルは利用実績と用途の重複から維持・整理・統合・廃止候補を判断する。 |
+| 固定版の更新前、ランタイム更新時、重大な上流変更の通知時 | 影響するスキルに絞って同じ確認を行う。権限や通信先が増える場合は内容を確認してから固定版を更新する。 |
+
+監査結果は既存の `audits/skills/` に、対象 SHA、確認した差分、両ランタイムでの結果、未確認箇所、更新・保留・停止の判断と根拠を残す。定期実行を設定する場合、成果物は監査レポートとし、固定版の変更はレビューを経て行う。スケジュールは提案段階。
+
+## 既存プラグインとの対応
 
 Issue [#521](https://github.com/TakumiOkayasu/dotfiles/issues/521) の利用中一覧を対象にする。
 `@synced` は配布方法を示し、同名の公開スキルと同じ内容とは限らない。
 下表の公開元は marketplace 名と版の一致から特定した候補であり、手元の synced ファイルとの一致は未確認。
 
-## Codex へ導入する
+### Codex でプラグイン機能を使う
 
 `install.sh` が配置する `dotfile-work-local` marketplace には、公式の Codex 対応を持つ
 `yomiyasu`、`ponytail`、`i-have-adhd` と、Codex の Claude 互換loaderで読める
 Anthropic 公式の `design`、`data`、`pdf-viewer` を追加した。
 hook型の `security-guidance` も公式のportable対応版を選択できる。ただし下記の機能差がある。
 取得元と commit は `scripts/sync-codex-plugin.py` を正本とする。
-`AVAILABLE` として一覧に出し、通常の dotfiles install では外部コードを取得・有効化しない。
+外部プラグインは `AVAILABLE` として一覧に出す。プラグインの取得・有効化は任意で、上の単体スキルの配置とは独立している。
 
 dotfiles の更新を配置した後、Codex の `/plugins` から選ぶか、次を個別に実行する。
 
@@ -27,7 +73,7 @@ codex plugin add security-guidance@dotfile-work-local
 
 Ponytail の lifecycle hook は `/hooks` で内容を確認して許可する。
 有効化後の新しいセッションで、実際に一覧へ現れた名前を使って起動する。
-`i-have-adhd` の明示起動方針など、上流の metadata は変更しない。
+`i-have-adhd` の上流プラグインを呼び出す場合は、その metadata に従う。文章の校正時は共通ルールに含まれる基準を適用する。
 
 Kuu の4種は `dotfile-work-codex-extra` に Codex 向けの手順を同梱する。
 Claude の専用 tool 名は現在の tool contract に従う操作へ置き換え、元の反復と終了条件を維持する。

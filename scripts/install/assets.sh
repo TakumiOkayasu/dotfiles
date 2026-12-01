@@ -82,3 +82,14 @@ runtime_link_specs() (
         emit_link_spec "$_runtime_source" "$_runtime_dest" || return 1
     done < "$3"
 )
+
+deploy_external_skills() (
+    [ "$2" = true ] || [ "$3" = true ] || return 0
+    _external_claude=$2
+    _external_codex=$3
+    set -- "$1" --home "$HOME"
+    [ "$_external_claude" = false ] || set -- "$@" --claude-skills "$CLAUDE_CONFIG_ROOT/skills"
+    [ "$_external_codex" = false ] || set -- "$@" --codex
+    [ "$MODE_DRY_RUN" = false ] || set -- "$@" --dry-run
+    PYTHONDONTWRITEBYTECODE=1 python3 "$DOTFILES_DIR/scripts/external-skills.py" "$@"
+)
