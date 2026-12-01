@@ -50,7 +50,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--list-target",
         choices=("claude", "codex"),
-        help="print stow SRC:DEST entries from an existing generated tree",
+        help="print SRC:DEST link entries from an existing generated tree",
     )
     return parser.parse_args()
 
@@ -361,7 +361,7 @@ def validate_output(repo: Path, output: Path) -> None:
     try:
         output.relative_to(repo)
     except ValueError as error:  # codex-rule-ignore: add CLI context to path failure
-        raise RuntimeError("--output must be inside --repo for stow installation") from error
+        raise RuntimeError("--output must be inside --repo for link installation") from error
 
 
 def list_target(repo: Path, output: Path, target: str) -> None:

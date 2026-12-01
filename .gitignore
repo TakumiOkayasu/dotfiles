@@ -24,9 +24,6 @@ codex/progress.md
 codex/checkpoints/
 codex/agents-tmp/
 
-# Generated GNU stow packages
-.stow-work/
-
 # Install-time AI-specific views
 .generated/
 

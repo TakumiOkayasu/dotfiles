@@ -1,0 +1,4 @@
+filekinds:
+  directory:
+    foreground: '#91ACD1'
+    is_bold: true

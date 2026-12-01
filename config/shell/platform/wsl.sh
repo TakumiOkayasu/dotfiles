@@ -3,6 +3,34 @@
 #
 # 読み込み元: common.sh (プラットフォーム検出後)
 
+# Bash/Zsh の Oh My Posh 初期化で使う既定テーマ。
+# shellcheck disable=SC2034
+_dotfiles_default_posh_theme='wsl.omp.json'
+
+# フォールバックプロンプトの色を Bash と Zsh でそろえる。
+# Git の情報は各シェルがプロンプトを表示するときに展開する。
+# shellcheck disable=SC2034,SC2016
+{
+    _dotfiles_wsl_bash_prompt_start='\n\[\033[38;2;138;159;195m\]\w'
+    _dotfiles_wsl_bash_git_prompt='\[\033[38;2;108;108;108m\]$(__git_ps1 " %s")'
+    _dotfiles_wsl_user_prompt_sgr='38;2;160;147;199'
+    _dotfiles_wsl_root_prompt_sgr='38;2;192;108;117'
+    _dotfiles_wsl_zsh_git_format=' %b'
+    _dotfiles_wsl_zsh_prompt='
+%F{#8A9FC3}%~%f%F{#6C6C6C}${vcs_info_msg_0_}%f
+%(!.%F{#C06C75}#.%F{#A093C7}$)%f '
+}
+
+# GNU ls で使うディレクトリの既定色。eza の設定と同じ色を指定する。
+# shellcheck disable=SC2034
+_dotfiles_wsl_ls_colors='di=1;38;2;145;172;209'
+
+# 利用者がテーマを指定していない場合は、macOS と同じディレクトリ色を使う。
+if [ -z "${EZA_CONFIG_DIR+x}" ] &&
+    [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/eza/theme.yml" ]; then
+    export EZA_CONFIG_DIR="$DOTFILES_DIR/config/eza"
+fi
+
 # ============================================================================
 # Windows連携
 # ============================================================================

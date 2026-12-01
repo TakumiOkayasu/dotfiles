@@ -50,7 +50,7 @@ shell_link_specs() {
 
 append_shell_common_to_rc() {
     _target_rc="$HOME/.${1}rc"
-    # 旧 Stow を含む管理済みリンクは、原本がすでに共通設定を読み込む。
+    # 管理済みリンクの原本は、すでに共通設定を読み込む。
     if link_targets_source "$_target_rc" "$DOTFILES_DIR/config/shell/$1/${1}rc"; then
         print_skip "スキップ: $_target_rc (管理済みのrcファイル)"
         COUNT_SKIPPED=$((COUNT_SKIPPED + 1))
@@ -95,7 +95,8 @@ _ensure_trailing_newline() {
 
 remove_source_block() {
     _target_rc="$1"
-    [ -f "$_target_rc" ] || return 0
+    if has_symlink_parent "$_target_rc"; then return 0; fi
+    [ -f "$_target_rc" ] && [ ! -L "$_target_rc" ] || return 0
     grep -qF "$DOTWORK_MARKER_BEGIN" "$_target_rc" 2>/dev/null || return 0
 
     if [ "$MODE_DRY_RUN" = "true" ]; then
@@ -134,18 +135,9 @@ install_shell_append() {
 uninstall_shell_config() {
     print_header "シェル設定をアンインストール"
 
-    apply_link_package shell "$HOME" uninstall shell_link_specs all || return $?
-    apply_link_package shell-common "$HOME" uninstall emit_link_spec config/shell/common.sh .shell_common || return $?
+    apply_link_package shell "$HOME" uninstall || return $?
+    apply_link_package shell-common "$HOME" uninstall || return $?
 
-    remove_link "config/shell/bash/bashrc"       "${HOME}/.bashrc" || return $?
-    remove_link "config/shell/bash/bash_profile" "${HOME}/.bash_profile" || return $?
-    remove_link "config/shell/zsh/zshrc"         "${HOME}/.zshrc" || return $?
-    remove_link "config/shell/zsh/zprofile"      "${HOME}/.zprofile" || return $?
-    remove_link "config/shell/zsh/macos.zprofile" "${HOME}/.zsh/macos.zprofile" || return $?
-    remove_link "config/shell/fish/config.fish"  "${HOME}/.config/fish/config.fish" || return $?
-
-    remove_link "config/shell/common.sh"         "${HOME}/.shell_common" || return $?
     remove_source_block "${HOME}/.bashrc" || return $?
-    remove_source_block "${HOME}/.zshrc" || return $?
-    remove_source_block "${HOME}/.config/fish/config.fish" || return $?
+    remove_source_block "${HOME}/.zshrc"
 }

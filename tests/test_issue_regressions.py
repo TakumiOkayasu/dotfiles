@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.install_helpers import run_link_backend
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GENERATED_CODEX = REPO_ROOT / ".generated" / "ai-assets" / "codex"
 INSTALL_SH = REPO_ROOT / "install.sh"
@@ -124,21 +126,23 @@ def test_uninstall_before_install_returns_zero(tmp_path: Path) -> None:
 def test_uninstall_preserves_unmanaged_symlinks(tmp_path: Path) -> None:
     """Uninstall may remove dotfiles-owned links, never unrelated HOME links."""
     home = tmp_path / "home"
-    tier = home / ".claude" / "skills" / "1-core"
-    tier.mkdir(parents=True)
+    home.mkdir()
+    source = "common/skills/tdd/SKILL.md"
+    destination = ".claude/skills/tdd/SKILL.md"
+    installed = run_link_backend(REPO_ROOT, home, "claude", f"{source}:{destination}")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    managed_link = home / destination
+    assert managed_link.readlink() == REPO_ROOT / source
 
     external_target = tmp_path / "external-skill"
     external_target.mkdir()
     unrelated_home_link = home / "unrelated-home-link"
-    unrelated_tier_link = tier / "unrelated-tier-link"
+    unrelated_skill_link = managed_link.parent / "unrelated-skill-link"
     unrelated_home_link.symlink_to(external_target, target_is_directory=True)
-    unrelated_tier_link.symlink_to(external_target, target_is_directory=True)
+    unrelated_skill_link.symlink_to(external_target, target_is_directory=True)
 
-    managed_target = REPO_ROOT / "common" / "skills" / "tdd"
-    managed_tier_link = tier / "managed-tier-link"
-    managed_tier_link.symlink_to(managed_target, target_is_directory=True)
-
-    env = {**os.environ, "HOME": str(home)}
+    env = {key: value for key, value in os.environ.items() if key not in {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}}
+    env["HOME"] = str(home)
     result = subprocess.run(
         ["sh", str(INSTALL_SH), "-u", "-f"],
         check=False,
@@ -150,12 +154,9 @@ def test_uninstall_preserves_unmanaged_symlinks(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert unrelated_home_link.is_symlink()
-    assert unrelated_tier_link.is_symlink()
-    assert unrelated_home_link.resolve() == external_target.resolve()
-    assert unrelated_tier_link.resolve() == external_target.resolve()
-    assert not managed_tier_link.exists()
-    assert not managed_tier_link.is_symlink()
+    assert unrelated_home_link.readlink() == external_target
+    assert unrelated_skill_link.readlink() == external_target
+    assert not os.path.lexists(managed_link)
 
 
 def test_repository_setup_is_explicit_not_a_post_tool_side_effect() -> None:
