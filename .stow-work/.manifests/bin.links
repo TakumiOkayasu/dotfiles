@@ -1,0 +1,11 @@
+bin/ai-init-project:.local/bin/ai-init-project
+bin/ai-knowledge-keygen:.local/bin/ai-knowledge-keygen
+bin/ai-knowledge-search:.local/bin/ai-knowledge-search
+bin/ai-knowledge-sync:.local/bin/ai-knowledge-sync
+bin/ai-qcd:.local/bin/ai-qcd
+bin/claude-init-project:.local/bin/claude-init-project
+bin/gh-setup-repo:.local/bin/gh-setup-repo
+bin/git-cleanup-branch:.local/bin/git-cleanup-branch
+bin/git-new-feature:.local/bin/git-new-feature
+bin/qa-nightmare-preflight:.local/bin/qa-nightmare-preflight
+bin/tdd-review-check:.local/bin/tdd-review-check
