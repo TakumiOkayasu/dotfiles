@@ -114,7 +114,7 @@ def test_installer_round_trip_keeps_runtime_overrides_outside_home(tmp_path: Pat
     from tests.test_install import _run_install_sh
 
     repo = tmp_path / "repo"
-    shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", ".generated", ".stow-work", ".pytest_cache", "__pycache__", ".venv"))
+    shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", ".generated", ".pytest_cache", "__pycache__", ".venv"))
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     home = tmp_path / "home"
@@ -158,9 +158,15 @@ def test_installer_round_trip_keeps_runtime_overrides_outside_home(tmp_path: Pat
         assert path.read_bytes() == content, path
     (claude / "personal.txt").write_text("retain\n")
     original_config = (codex / "config.toml").read_text()
+    published_view = (claude / "settings.json").readlink().parents[1]
+    published_view.unlink()
+    assert not (claude / "settings.json").exists()
     _run_install_sh(repo, home, uninstall=True, env_overrides=overrides, use_fake_vendor=False)
     assert (claude / "personal.txt").read_text() == "retain\n"
     assert (codex / "config.toml").read_text() == original_config
+    assert (second_claude / "settings.json").is_file()
+    assert (second_codex / "agents/code_reviewer.toml").is_file()
+    assert not os.path.lexists(claude / "settings.json")
     for path in (claude / "rules/coding-conventions.md", claude / "hooks/destructive-command-block.sh", codex / "agents/code_reviewer.toml", codex / "plugins/dotfile-work-codex/skills/tdd/SKILL.md", home / ".agents/plugins/marketplace.json"):
         assert not os.path.lexists(path)
 
@@ -245,7 +251,7 @@ def test_marketplace_root_rewrite_preserves_remote_subdirectory(tmp_path: Path, 
 
 def test_default_install_helpers_ignore_outer_runtime_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tests.test_generate_ai_assets import copy_repository
-    from tests.test_install import _run_install_sh, _run_uninstall
+    from tests.test_install import _run_install_sh
     from tests.install_helpers import run_installer_functions
 
     repo = copy_repository(tmp_path)
@@ -263,7 +269,7 @@ def test_default_install_helpers_ignore_outer_runtime_roots(tmp_path: Path, monk
     _run_install_sh(repo, home)
     assert (home / ".claude/settings.json").is_file()
     assert (home / ".codex/agents/code_reviewer.toml").is_file()
-    removed = _run_uninstall(repo, home)
+    removed = _run_install_sh(repo, home, uninstall=True)
     assert removed.returncode == 0, removed.stdout + removed.stderr
     assert not os.path.lexists(home / ".claude/settings.json")
     assert not os.path.lexists(home / ".codex/agents/code_reviewer.toml")

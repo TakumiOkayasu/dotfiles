@@ -5,9 +5,7 @@ install_vim_files() {
 }
 
 uninstall_vim_files() {
-    apply_link_package vim "$HOME" uninstall emit_link_spec config/vim/.vimrc .vimrc || return $?
-    remove_link config/vim/.vimrc "$HOME/.vimrc"
-    remove_link stow/vim/.vimrc "$HOME/.vimrc"
+    apply_link_package vim "$HOME" uninstall
 }
 
 bin_link_specs() (
@@ -26,5 +24,5 @@ install_bin_files() {
 }
 
 uninstall_bin_files() {
-    apply_link_package bin "$HOME" uninstall bin_link_specs
+    apply_link_package bin "$HOME" uninstall
 }

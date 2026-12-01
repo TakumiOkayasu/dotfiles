@@ -6,7 +6,7 @@
 `config/` は通常の dotfiles、`bin/` は `~/.local/bin/` 向け CLI、`claude/` と `codex/` は各ランタイム固有資産を置く。
 共有する command/rule/skill は `common/` を正本とし、`scripts/` で Codex 向け生成物と plugin bundle に変換する。
 `tests/` には shell テスト、pytest、Docker 定義がある。
-`.stow-work/` と `.generated/ai-assets/` は生成物なので直接編集しない。
+`.generated/ai-assets/` と `.generated/link-manifests/` はインストーラーが管理するため直接編集しない。
 
 ## 開発と検証のコマンド
 

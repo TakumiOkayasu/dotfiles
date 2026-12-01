@@ -23,7 +23,6 @@ def copy_repository(destination: Path) -> Path:
         ignore=shutil.ignore_patterns(
             ".git",
             ".generated",
-            ".stow-work",
             "plugins",
             "__pycache__",
             ".venv",
@@ -386,7 +385,7 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(list(home.iterdir()), [])
 
-    def test_generated_manifest_lists_stow_sources_for_ai_targets(self) -> None:
+    def test_generated_manifest_lists_link_sources_for_ai_targets(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
             result = run_generator(repo)

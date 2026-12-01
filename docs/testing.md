@@ -24,7 +24,7 @@ uvx pip-audit --requirement tests/requirements.txt
 | --- | --- |
 | Bash/Zsh の起動・履歴・プロンプト・補完・locale | `docker compose -f tests/compose.yml run --build --rm shell-test` |
 | Shell の構文・書き方 | `docker compose -f tests/compose.yml run --rm shell-lint-test` |
-| installer の配置・削除・移行 | `docker compose -f tests/compose.yml run --build --rm install-test` |
+| installer の配置・再実行・削除 | `docker compose -f tests/compose.yml run --build --rm install-test` |
 | 共有 AI 資産・生成処理 | `python3 scripts/generate-ai-assets.py --repo .` と `python3 tests/test_generate_ai_assets.py` |
 
 `Dockerfile.install` は source を build 時に取り込むため、変更後は `--build` を省略しない。`shell-test` はシェルのテストだけを実行し、無関係な AI 資産生成や全項目インストールを行わない。CI の `install-test` はシェルを含む全回帰 suite を引き続き実行する。
@@ -47,9 +47,9 @@ docker compose -f tests/compose.yml run --build --rm --entrypoint python install
 - 初期化テストは「失敗出力を実行しなかった」だけでなく、コマンドを期待する引数で実際に呼んだことも確認する。
 - locale 単体テストは `common.sh` を直接読み、補完・プロンプトを初期化しない。
 - 生成物を読むテストだけが session-scoped の生成 fixture を要求する。全テストに autouse しない。
-- 配置済み HOME を読むだけのテストは 1 回の実インストールを共有する。移行・再実行・削除のテストは独立した HOME と実処理を使う。
+- 配置済み HOME を読むだけのテストは 1 回の実インストールを共有する。再実行・削除のテストは独立した HOME と実処理を使う。
 - installer helper は全呼び出しの成功を検証する。削除確認は dangling symlink も残っていないことを検証する。
-- 機能固有の検証を関数単位へ絞る場合も、実 CLI の再インストール・移行テストを残す。速度のために production の検証や承認経路を省略しない。
+- 機能固有の検証を関数単位へ絞る場合も、実 CLI の再インストール・アンインストールのテストを残す。速度のために production の検証や承認経路を省略しない。
 
 ## 時間の計測
 

@@ -48,44 +48,37 @@ generate_ai_assets() {
 deploy_runtime_assets() {
     configure_ai_asset_profile || return $?
     if [ "$2" = "$HOME/.$1" ]; then
-        apply_link_package "$1$AI_PROFILE_SUFFIX" "$HOME" "$3" generated_link_specs "$1" "$1$AI_PROFILE_SUFFIX" "$3"
+        apply_link_package "$1$AI_PROFILE_SUFFIX" "$HOME" "$3" generated_link_specs "$1"
     else
-        apply_link_package "$1-runtime$AI_PROFILE_SUFFIX" "$2" "$3" runtime_link_specs "$1" "$1-runtime$AI_PROFILE_SUFFIX" "$3" runtime || return $?
+        if [ -L "$2" ]; then
+            print_error "runtime配置先がシンボリックリンクです: $2"
+            return 1
+        fi
+        apply_link_package "$1-runtime$AI_PROFILE_SUFFIX" "$2" "$3" runtime_link_specs "$1" runtime || return $?
         if [ "$1" = codex ]; then
-            apply_link_package "$1-shared$AI_PROFILE_SUFFIX" "$HOME" "$3" runtime_link_specs "$1" "$1-shared$AI_PROFILE_SUFFIX" "$3" shared || return $?
+            apply_link_package "$1-shared$AI_PROFILE_SUFFIX" "$HOME" "$3" runtime_link_specs "$1" shared || return $?
         fi
     fi
 }
 
 generated_link_specs() {
-    if [ "$3" = uninstall ]; then
-        if [ -s "$DOTFILES_DIR/.stow-work/.manifests/$2.links" ]; then
-            cat "$DOTFILES_DIR/.stow-work/.manifests/$2.links" || return $?
-        fi
-        return 0
-    fi
-    [ -f "$AI_ASSET_ROOT/manifest.json" ] || return 0
     PYTHONDONTWRITEBYTECODE=1 python3 "$DOTFILES_DIR/$AI_ASSET_GENERATOR_REL" \
         --repo "$DOTFILES_DIR" --output "$AI_ASSET_ROOT" --list-target "$1"
 }
 
 runtime_link_specs() (
     set -- "$@" "$(installer_temp_file)"
-    generated_link_specs "$1" "$2" "$3" > "$5" || return $?
-    if [ "$3" = uninstall ]; then
-        cat "$5"
-        return
-    fi
+    generated_link_specs "$1" > "$3" || return $?
     while IFS= read -r _runtime_spec; do
         _runtime_source=${_runtime_spec%%:*}
         _runtime_dest=${_runtime_spec#*:}
         case "$_runtime_dest" in
             ".$1/"*)
-                [ "$4" = runtime ] || continue
+                [ "$2" = runtime ] || continue
                 _runtime_dest=${_runtime_dest#*/}
                 ;;
-            *) [ "$4" = shared ] || continue ;;
+            *) [ "$2" = shared ] || continue ;;
         esac
         emit_link_spec "$_runtime_source" "$_runtime_dest" || return 1
-    done < "$5"
+    done < "$3"
 )
