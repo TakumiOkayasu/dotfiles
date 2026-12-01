@@ -10,6 +10,8 @@
 source ~/.bashrc          # 設定反映
 ```
 
+Windowsは [`installer.ps1` または `installer.cmd`](docs/shell-configuration.md#windows-powershellプロファイル) を使う。
+
 ## 構成
 
 | ディレクトリ | 配置先 | 内容 |
