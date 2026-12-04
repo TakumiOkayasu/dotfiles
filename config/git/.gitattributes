@@ -6,9 +6,9 @@
 * text=auto eol=lf
 
 # Windows ネイティブスクリプトは CRLF 維持
-*.ps1 text eol=crlf
-*.bat text eol=crlf
-*.cmd text eol=crlf
+*.ps1 text=auto eol=crlf
+*.bat text=auto eol=crlf
+*.cmd text=auto eol=crlf
 
 # Binary (改行変換対象外を明示)
 *.png binary
@@ -17,3 +17,4 @@
 *.gif binary
 *.ico binary
 *.pdf binary
+*.exe binary
