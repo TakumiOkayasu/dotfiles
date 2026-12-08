@@ -40,6 +40,8 @@ description: 振る舞いをテストで定義し、RED-GREEN-REFACTORで実装�
 
 網羅性を装うため、無関係なnull/empty/max等を機械的に追加しない。
 
+既存テストの保証範囲や、複数の境界をまたぐ検証の分担に判断が要る場合は、[テスト分析](../test-analysis/SKILL.md) で整理してから RED に進む。
+
 ### Independent test design review (explicit opt-in)
 
 ユーザーが独立した複数観点の設計審査を明示要求した時、または今回この mode を明示選択した時だけ、RED の前に [独立したテスト設計と審査](references/test-design-review.md) を行う。通常の TDD は上の Test list から RED へ進む従来の流れを維持し、この runner を必須にしない。選択済みの mode が実行できない場合は basic TDD へ黙って降格しない。
