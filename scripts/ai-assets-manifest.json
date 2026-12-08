@@ -65,6 +65,7 @@
     "security-review",
     "systematic-debugging",
     "tdd",
-    "test"
+    "test",
+    "test-analysis"
   ]
 }

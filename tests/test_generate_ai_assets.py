@@ -148,6 +148,29 @@ class TestGenerateAiAssets(unittest.TestCase):
                     output = (generated / runtime / relative).read_text(encoding="utf-8")
                     self.assertTrue(output.endswith(contract), runtime)
 
+    def test_should_ship_test_analysis_alongside_tdd(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            generated = repo / ".generated/ai-assets"
+            for runtime in ("claude", "plugins/dotfile-work-codex"):
+                with self.subTest(runtime=runtime):
+                    skills = generated / runtime / "skills"
+                    tdd = (skills / "tdd/SKILL.md").read_text(encoding="utf-8")
+                    reference = "../test-analysis/SKILL.md"
+                    self.assertIn(f"]({reference})", tdd)
+                    linked_skill = (skills / "tdd" / reference).read_text(encoding="utf-8")
+                    self.assertIn("\nname: test-analysis\n", linked_skill)
+
+            manifest = json.loads((generated / "manifest.json").read_text(encoding="utf-8"))
+            for runtime, destination in (
+                ("claude", ".claude/skills/test-analysis/SKILL.md"),
+                ("codex", ".codex/plugins/dotfile-work-codex/skills/test-analysis/SKILL.md"),
+            ):
+                self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
+
     def test_renamed_asset_manifest_preserves_default_pipeline_contract(self) -> None:
         """default生成は正本manifestのcommandとtier分類に従う。"""
 
