@@ -10,12 +10,14 @@
     "allow": ["Bash", "Read", "WebFetch", "Write"],
     "defaultMode": "auto",
     "deny": [
-      "Read(.env)",
+      "Read(**/*.env)",
       "Read(.env.local)",
       "Read(.env.development)",
       "Read(.env.production)",
       "Read(.env.staging)",
       "Read(.env.test)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
       "Read(~/.ssh/id_rsa)",
       "Read(~/.ssh/id_ed25519)",
       "Read(~/.ssh/id_ecdsa)",
@@ -37,7 +39,9 @@
       "Read(~/.pgpass)",
       "Read(~/.my.cnf)",
       "Read(~/.zsh_history)",
-      "Read(~/.bash_history)"
+      "Read(~/.bash_history)",
+      "Bash(git commit *)",
+      "Bash(git push *)"
     ]
   },
   "hooks": {
@@ -256,7 +260,7 @@
         "~/.bash_history"
       ],
       "allowRead": ["~/.claude"],
-      "allowWrite": ["~/.claude"]
+      "allowWrite": ["~/.claude/plugins/data"]
     }
   },
   "defaultMode": "auto",

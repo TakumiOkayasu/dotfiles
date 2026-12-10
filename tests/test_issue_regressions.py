@@ -308,6 +308,15 @@ def test_test_coverage_guard_delegations_resolve_in_shared_and_codex_catalogs() 
     assert "→ `tdd`" in codex
 
 
+@pytest.mark.usefixtures("generate_install_time_ai_assets")
+@pytest.mark.parametrize("extension", ("env", "pem", "key"))
+def test_claude_denies_project_credential_globs(extension: str) -> None:
+    for root in (REPO_ROOT / "claude", REPO_ROOT / ".generated/ai-assets/claude"):
+        settings = json.loads((root / "settings.json").read_text(encoding="utf-8"))
+        assert f"Read(**/*.{extension})" in settings["permissions"]["deny"], root
+
+
+@pytest.mark.usefixtures("generate_install_time_ai_assets")
 def test_commit_policy_has_no_unreachable_checkpoint_hook() -> None:
     """Denied commits must not leave a parser on every successful Bash call."""
     for root in (REPO_ROOT / "claude", REPO_ROOT / ".generated/ai-assets/claude"):
