@@ -302,6 +302,7 @@ class TestGenerateAiAssets(unittest.TestCase):
             },
         )
 
+    @unittest.skipUnless(os.name == "posix", "Requires POSIX directory symlink replacement")
     def test_generates_claude_codex_and_plugin_views_from_tracked_common(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
@@ -333,6 +334,7 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(repeated.returncode, 0, repeated.stderr)
             self.assertEqual(tree_digest(generated), first_digest)
 
+    @unittest.skipUnless(os.name == "posix", "Requires POSIX directory symlink replacement")
     def test_dads_rule_reaches_both_runtimes_and_core_plugin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
@@ -383,6 +385,7 @@ class TestGenerateAiAssets(unittest.TestCase):
             first = run_generator(repo)
             self.assertEqual(first.returncode, 0, first.stderr)
             generated = repo / ".generated" / "ai-assets"
+            previous_target = generated.readlink()
             before = tree_digest(generated)
 
             invalid_resource = repo / "common" / "skills" / "tdd" / "invalid.bin"
@@ -396,8 +399,11 @@ class TestGenerateAiAssets(unittest.TestCase):
             failed = run_generator(repo)
 
             self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("unsupported Claude skill resource: tdd/invalid.bin", failed.stderr)
+            self.assertEqual(generated.readlink(), previous_target)
             self.assertEqual(tree_digest(generated), before)
 
+    @unittest.skipUnless(os.name == "posix", "install.sh requires POSIX (use WSL on Windows)")
     def test_installer_stops_before_home_changes_when_generation_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -427,6 +433,7 @@ class TestGenerateAiAssets(unittest.TestCase):
             )
 
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unsupported Claude skill resource: tdd/invalid.bin", result.stderr)
             self.assertEqual(list(home.iterdir()), [])
 
     def test_generated_manifest_lists_link_sources_for_ai_targets(self) -> None:
