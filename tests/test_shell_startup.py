@@ -106,6 +106,20 @@ class TestShellPathMigration:
 
 
 class TestShellStartup:
+    @pytest.mark.parametrize("entry", ["missing", "directory", "script"])
+    def test_zsh_loads_optional_bin_env(self, tmp_path: Path, entry: str) -> None:
+        script = tmp_path / "home/.local/bin/env"
+        if entry == "directory":
+            script.mkdir(parents=True)
+        elif entry == "script":
+            script.parent.mkdir(parents=True)
+            script.write_text("export BIN_ENV_LOADED=yes\n")
+
+        result = run_shell(
+            tmp_path, "zsh", 'print -r -- "${BIN_ENV_LOADED:-no}"', source_count=2,
+        )
+        assert result.stdout == ("yes\n" if entry == "script" else "no\n")
+
     def test_zsh_loads_shell_common_once(self, tmp_path: Path) -> None:
         result = run_shell(
             tmp_path,

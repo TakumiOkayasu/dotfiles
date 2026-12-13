@@ -248,5 +248,9 @@ fi
 unset _lm_studio_bin
 unset -f __zshrc_eval_output
 
+if [[ -f "$HOME/.local/bin/env" && -r "$HOME/.local/bin/env" ]]; then
+    source "$HOME/.local/bin/env"
+fi
+
 # ローカル設定で追加したコマンドも優先するため、最後に読み込む。
 source "${${(%):-%x}:A:h}/path.zsh"
