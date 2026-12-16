@@ -54,6 +54,20 @@ python3 scripts/generate-ai-assets.py --repo .
 
 Codexを選択したinstallでは `~/.codex/plugins/` と `~/.agents/plugins/marketplace.json` も同時に配置する。`/plugins` で `dotfile-work-codex` を有効化し、`dotfile-work-codex-extra` は必要な時だけ有効化する。
 
+## TDD の独立審査
+
+`common/hooks/tdd-review.py` を両 CLI の hooks に配布する。Claude Code は settings.json、Codex は hook-dispatcher.sh から起動する。macOS / Linux / WSL で Python 3、審査用の Python 3.14 以降、`~/.local/bin/tdd-review-check` と利用する CLI が必要。
+
+1. 依頼の表現にかかわらず、最初の編集時に [独立審査](../common/skills/tdd/references/test-design-review.md) が始まる。読み取りだけの依頼では呼び出さない。
+2. 最初の編集を一度止めて、反例と期待結果を親に返す。親が編集案を見直して再発行する。利用者が審査コマンドを実行する必要はない。新しい依頼や途中の訂正があれば以前の審査を使い回さない。
+3. 編集後はコミット・プッシュ・PR 作成前または終了時に、別の担当が差分を確認する。同じ差分への指摘は再利用する。最後の編集後にテストや差分確認がなければ終了時に一度だけ注意する。
+
+標準の設計審査は 10 回、変更後のレビューは差分ごとに 1 回モデルを呼ぶ。軽微な編集でも時間と利用枠を使う。モデルとエフォートは各 CLI の設定を引き継ぐ。審査の実行失敗や仕様の未確定を成功扱いしない。
+
+対象は Edit、Write、MultiEdit、apply_patch、Claude Code の NotebookEdit と、出力先が分かる一部のシェル操作 (リダイレクト、tee、sed -i)。任意のスクリプトや MCP 経由の編集、別端末での変更は網羅できない。テスト実行の判定にも対応コマンドの制限がある。
+
+依頼文と対象ファイルの変更前の内容を CLI・セッション・作業ツリー別に `~/.cache/dotfiles/tdd-review/` へ一時保存する。終了処理で内容を消す。強制終了時は残る場合がある。審査先には依頼文、独立したテスト案、対象ファイルの差分を渡す。秘密情報を含む可能性のあるパスや一部の認証情報は拒否するが、機密を完全には識別できない。秘密値を含む依頼やファイルは扱わない。ファイル単体と審査入力はそれぞれ 256 KiB 以下に収める。作業ツリー外やリンク先は対象から外し、編集を止める。
+
 ## 設定ディレクトリを指定する
 
 `CLAUDE_CONFIG_DIR` と `CODEX_HOME` を指定すると、installer、hook、設定参照CLIはそのディレクトリを優先する。未指定または空文字なら `~/.claude` と `~/.codex` を使う。設定先には実ディレクトリの絶対パスを指定し、起動時・install時・uninstall時に同じ値を渡す。

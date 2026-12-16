@@ -62,11 +62,14 @@ case "$EVENT" in
                 run_hook secret-leak-check.sh
                 ;;
         esac
+        run_hook tdd-review.py
         ;;
     post-tool-use)
+        run_hook tdd-review.py
         run_hook rules-enforce.sh
         ;;
     user-prompt-submit)
+        run_hook tdd-review.py
         CODEX_RULES_CONTEXT_MODE=simple-engineering
         export CODEX_RULES_CONTEXT_MODE
         run_hook rules-inject.sh
@@ -81,6 +84,7 @@ case "$EVENT" in
         ;;
     stop)
         run_hook rules-enforce.sh
+        run_hook tdd-review.py
         ;;
     session-start)
         run_hook rules-inject.sh

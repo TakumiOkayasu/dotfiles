@@ -49,6 +49,10 @@ class Worker:
             result['items'] = [case(prefix + ':1', ['requirements'])]
             result['dispositions'] = [{'ref': x['id'], 'status': 'accepted', 'reason': 'Covered by selected case',
                                        'test_ids': [prefix + ':1']} for x in request['all_items']]
+        if request.get('task') == 'counterexample':
+            result['items'][0]['failure'] = 'loses the event when both identifiers change'
+        if request.get('task') == 'final' and 'DEFECT' not in request['snapshot']['sources'][0]['content']:
+            result['items'] = []
         return result
 
 
@@ -113,6 +117,7 @@ def codex_requests(calls):
 def assert_restricted_app_server(args):
     assert '--strict-config' in args
     assert '--ignore-user-config' not in args
+    assert not any(arg.startswith(('model_reasoning_effort=', 'model=')) for arg in args)
     assert '--ignore-rules' not in args
     assert '--disable-hooks' not in args
     assert 'features.hooks=false' not in args
@@ -131,6 +136,9 @@ def assert_blind_turn(turn, index):
     assert params['environments'] == []
     request = json.loads(params['input'][0]['text'].rsplit('\n', 1)[-1])
     assert params['outputSchema'] == review.codex_response_schema(request)
+    if request['phase'] == 'expectations':
+        assert request['snapshot']['sources'] == []
+        assert 'source.py' not in params['input'][0]['text']
     if index < 6:
         assert 'candidates' not in request and 'all_items' not in request
         assert 'expectations' not in request
@@ -193,6 +201,8 @@ class TestCodexCliAdapter:
         starts = [entry['request'] for entry in requests if entry['request']['method'] == 'thread/start']
         turns = [entry['request'] for entry in requests if entry['request']['method'] == 'turn/start']
         assert len(starts) == len(turns) == 10
+        # Each runtime keeps its own model and effort settings for every role.
+        assert all({'model', 'effort', 'reasoningEffort'}.isdisjoint(r['params']) for r in starts + turns)
         assert all(start['params']['ephemeral'] is True for start in starts)
         assert all(start['params']['environments'] == [] for start in starts)
         assert all(start['params']['approvalPolicy'] == 'never' for start in starts)
@@ -434,6 +444,67 @@ class TestCodexResponseSchema:
 
 
 class TestReviewPipeline:
+    def test_diagnostic_oracle_is_independent_of_existing_filter(self, tmp_path):
+        # In mozkey-diagnostics #26 both reported codes could be unexpected.
+        # A reviewer primed with the old allowlist could endorse losing the event.
+        requirement = 'Report the actual virtual key and scan code of the manual operation.'
+        bad_source = 'if vk == 0x12 or scan == 0x38: report(vk, scan)'
+        (tmp_path / 'collector.py').write_text(bad_source)
+        bundle = tmp_path / 'bundle.json'
+        bundle.write_text(json.dumps({'requirements': requirement, 'sources': ['collector.py']}))
+        worker = Worker()
+        # Mark the counterexample so dropping, replacing or sharing it is observable.
+        counterexample = {'given': 'manual switch; both codes remapped', 'when': 'vk=0xAB, scan=0xCD',
+                          'then': 'report (0xAB, 0xCD)', 'failure': 'allowlist drops the event'}
+
+        def analyze(request):
+            report = worker(request)
+            if request.get('task') == 'counterexample':
+                report['items'][0].update(counterexample)
+            return report
+
+        result = review.run(bundle, tmp_path / 'out', analyze, views=['api', 'state', 'errors'])
+        assert review.verify(bundle, tmp_path / 'out') == result
+        assert len(worker.inputs) == 10
+        independent = [r for r in worker.inputs if r['phase'] == 'expectations']
+        assert {r['view'] for r in independent} == {'api', 'state', 'errors'}
+        for request in independent:
+            assert request['snapshot'] == {'requirements': requirement, 'sources': []}
+            assert 'candidates' not in request and 'all_items' not in request
+        assert {r['task'] for r in independent} >= {'specification', 'counterexample'}
+        challenge, = [r for r in independent if r['task'] == 'counterexample']
+        reviews = [r for r in worker.inputs if r['phase'] == 'review']
+        recipients = [r['view'] for r in reviews if r['expectations'][0]['failure'] == counterexample['failure']]
+        assert recipients == [challenge['view']]
+        integrated = [i for i in worker.inputs[-1]['all_items'] if i.get('failure') == counterexample['failure']]
+        assert len(integrated) == 1
+        assert integrated[0]['id'] in {d['ref'] for d in result['dispositions']}
+        for request in worker.inputs:
+            if request['phase'] != 'expectations':
+                assert request['snapshot']['sources'][0]['content'] == bad_source
+
+    def test_hidden_source_cannot_be_cited_or_added_during_replay(self, tmp_path):
+        bundle = setup(tmp_path)
+        worker = Worker()
+
+        def cite_hidden_source(request):
+            result = worker(request)
+            if request['phase'] == 'expectations':
+                result['items'][0]['evidence'] = ['source.py']
+            return result
+
+        with pytest.raises(ValueError, match='evidence'):
+            review.run(bundle, tmp_path / 'bad', cite_hidden_source)
+        assert not (tmp_path / 'bad/ready.json').exists()
+        out = tmp_path / 'good'
+        review.run(bundle, out, Worker())
+        recorded = out / 'expectations-contract.input.json'
+        request = json.loads(recorded.read_text())
+        request['snapshot'] = review.snapshot(bundle)
+        recorded.write_text(json.dumps(request))
+        with pytest.raises(ValueError, match='disclosure'):
+            review.verify(bundle, out)
+
     def test_blind_phases_then_complete_integration(self, tmp_path):
         worker = Worker()
         result = review.run(setup(tmp_path), tmp_path / 'out', worker)
@@ -519,7 +590,12 @@ class TestCliBoundary:
             return Result()
         monkeypatch.setattr(review.subprocess, 'run', fake)
         review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('claude'))
-        for command, _ in calls:
+        for command, kwargs in calls:
+            request = json.loads(kwargs['input'].splitlines()[-1])
+            if request['phase'] == 'expectations':
+                assert request['snapshot']['sources'] == []
+                assert 'source.py' not in kwargs['input']
+            assert not any(arg.split('=', 1)[0] in {'--model', '--effort'} for arg in command)
             assert command[command.index('--tools') + 1] == ''
             assert command[command.index('--disallowedTools') + 1] == 'mcp__*'
             assert '--no-session-persistence' in command
@@ -835,3 +911,193 @@ class TestReleaseLifecycle:
             review.release_download('https://example.com/synthetic', tmp_path / 'archive', 10)
         assert len(reads) == 2
         assert (tmp_path / 'archive').read_bytes() == b'x'
+
+
+def install_runner(tmp_path, home, cli):
+    runner = home / '.local/bin/tdd-review-check'
+    runner.parent.mkdir(parents=True)
+    log = tmp_path / 'requests'
+    runner.write_text(
+        f'#!{sys.executable}\n'
+        'import hashlib,json,sys\nfrom pathlib import Path\n'
+        f'sys.path.insert(0,{str(ROOT)!r})\n'
+        'from tests.test_tdd_review_check import review\n'
+        f'cli=Path({str(cli)!r})\n'
+        'review.latest_codex=lambda directory: (str(cli),{"executable_sha256":hashlib.sha256(cli.read_bytes()).hexdigest()})\n'
+        'original=review.validate\n'
+        'def record(response,req):\n'
+        f'    with Path({str(log)!r}).open("a") as f: f.write(json.dumps(req)+"\\n")\n'
+        '    return original(response,req)\n'
+        'review.validate=record\n'
+        'sys.exit(review.main())\n')
+    runner.chmod(0o755)
+    return runner, log
+
+
+def install_hooks(runtime, config):
+    import shutil
+    import tomllib
+
+    hooks = config / 'hooks'
+    hooks.mkdir(parents=True)
+    shutil.copy2(ROOT / 'common/hooks/tdd-review.py', hooks)
+    if runtime == 'codex':
+        shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
+        return tomllib.loads((ROOT / 'codex/config.toml.template').read_text())
+    return json.loads((ROOT / 'claude/settings.json').read_text())
+
+
+@pytest.fixture(params=['claude', 'codex'])
+def workflow(tmp_path, request, monkeypatch):
+    """Exercise installed commands. Only the model and the release download are replaced."""
+    runtime = request.param
+    home = tmp_path / 'home'
+    project = tmp_path / 'repo'
+    project.mkdir()
+    config = tmp_path / (runtime + ' account')
+    settings = install_hooks(runtime, config)
+    cli, _ = request.getfixturevalue(runtime + '_cli')
+    runner, log = install_runner(tmp_path, home, cli)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(config))
+    monkeypatch.setenv('CODEX_HOME', str(config))
+
+    def send(event, tool='', *, session='s', code=0, cwd=project, **fields):
+        handlers = [h for group in settings['hooks'][event] if re.fullmatch(group.get('matcher', '.*'), tool)
+                    for h in group['hooks'] if 'tdd-review.py' in h['command'] or 'hook-dispatcher.sh' in h['command']]
+        assert len(handlers) == 1
+        payload = dict(hook_event_name=event, session_id=session, cwd=str(cwd), tool_name=tool, **fields)
+        result = subprocess.run(['sh', '-c', handlers[0]['command']], cwd=cwd, input=json.dumps(payload),
+                                text=True, capture_output=True, timeout=45)
+        assert result.returncode == code, (event, result.stderr, result.stdout)
+        return result.stderr + result.stdout
+
+    def records():
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    path = project / 'example.py'
+    path.write_text('old\n')
+    if runtime == 'codex':
+        edit = dict(tool='apply_patch', tool_input={'command': '*** Begin Patch\n*** Update File: example.py\n*** End Patch'})
+    else:
+        edit = dict(tool='Edit', tool_input={'file_path': str(path)})
+    return send, records, edit, path, runner
+
+
+class TestReviewHooks:
+    def test_plain_request_runs_review_and_checks_the_actual_change(self, workflow):
+        # No trigger phrase, manual command, prepared bundle, or simulated success message.
+        send, records, edit, path, _ = workflow
+        prompt = 'PR #26 を直して'
+        send('UserPromptSubmit', prompt=prompt)
+        send('PreToolUse', 'Bash', tool_input={'command': 'git diff'})
+        send('PreToolUse', 'Bash', tool_input={'command': 'grep "x > 0" example.py 2>/dev/null'})
+        assert not records()
+        message = send('PreToolUse', **edit, code=2)
+        assert 'one item exists' in message
+        assert 'loses the event when both identifiers change' in message
+        assert 'Covered by selected case' in message
+        assert all((f.stat().st_mode & 0o077) == 0 for f in (Path.home() / '.cache').rglob('*'))
+        before = records()
+        assert len({r['input_digest'] for r in before}) == 10
+        assert any(r.get('task') == 'counterexample' for r in before)
+        assert all(r['snapshot'] == {'requirements': prompt, 'sources': []} for r in before)
+        send('PreToolUse', **edit)
+        path.write_text('new\n')
+        send('PostToolUse', **edit)
+        for cmd in ('sh tests/test_hooks.sh', 'git diff HEAD'):
+            send('PostToolUse', 'Bash', tool_input={'command': cmd}, tool_response={'exit_code': 0})
+        send('Stop')
+        after = records()[len(before):]
+        assert len(after) == 1 and after[0]['task'] == 'final'
+        diff = after[0]['snapshot']['sources'][0]['content']
+        assert '-old' in diff and '+new' in diff
+        assert not any(prompt in p.read_text() for p in (Path.home()).rglob('*') if p.is_file())
+        send('UserPromptSubmit', prompt='バグ修正とTDDの意味を教えて')
+        send('Stop')
+        assert records() == before + after
+
+    def test_new_prompt_rechecks_even_without_challenge_words(self, workflow):
+        send, records, edit, path, runner = workflow
+        send('UserPromptSubmit', prompt='変更お願い')
+        send('PreToolUse', **edit, code=2)
+        first = records()
+        send('UserPromptSubmit', prompt='x と y は同じ値になるよ')
+        # Output from another tool is never authority to grant access.
+        send('PostToolUse', 'Bash', tool_input={'command': 'tdd-review-check verify --bundle b --output o'},
+             tool_response={'stdout': '{"procedural_status":"ready","run_id":"old"}'})
+        send('PreToolUse', **edit, code=2)
+        again = records()[len(first):]
+        assert again and 'x と y' in again[0]['snapshot']['requirements']
+        assert '変更お願い' in again[0]['snapshot']['requirements']
+        assert again[0]['run_id'] != first[0]['run_id']
+        send('PreToolUse', **edit)
+        send('UserPromptSubmit', session='two', prompt='...')
+        runner.unlink()
+        assert 'tdd-review-check' in send('PreToolUse', session='two', code=2, **edit)
+        send('PreToolUse', **edit)
+
+    def test_failed_review_never_grants_edits_or_repeats_model_calls(self, workflow):
+        send, records, edit, path, runner = workflow
+        send('UserPromptSubmit', prompt='please')
+        runner.write_text('from pathlib import Path\nPath("failed").open("a").write("x")\nraise SystemExit(2)\n')
+        cmd = {'command': 'sed -i s/x/y/ example.py'}
+        send('PreToolUse', 'Bash', tool_input=cmd, code=2)
+        assert (path.parent / 'failed').exists()
+        send('PreToolUse', **edit, code=2)
+        assert (path.parent / 'failed').read_text() == 'x'
+        assert not records()
+
+    def test_review_is_repeated_for_changed_diff_and_blocks_publication(self, workflow):
+        send, records, edit, path, _ = workflow
+        send('UserPromptSubmit', prompt='直して')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('DEFECT\n')
+        send('PostToolUse', **edit)
+        publish = dict(tool='Bash', tool_input={'command': 'git push'})
+        message = send('PreToolUse', **publish, code=2)
+        assert 'Check quantity independently' in message
+        send('PreToolUse', 'Bash', tool_input={'command': 'sed -i s/x/y/ example.py && git push'}, code=2)
+        send('PreToolUse', **publish, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('corrected\n')
+        send('PostToolUse', **edit)
+        send('PreToolUse', **publish)
+        assert 'テスト' in send('Stop', code=2)
+        send('Stop', stop_hook_active=True)
+        assert len([r for r in records() if r.get('task') == 'final']) == 2
+
+    def test_does_not_recurse_or_open_unrelated_files(self, workflow, tmp_path):
+        send, records, edit, path, _ = workflow
+        private = tmp_path / 'tdd-review-worker-fixture'
+        private.mkdir()
+        send('UserPromptSubmit', cwd=private, prompt=review.GUIDANCE + '\n{}')
+        send('Stop', cwd=private)
+        send('UserPromptSubmit', prompt='これお願い')
+        send('PreToolUse', 'Write', tool_input={'file_path': str(path.parent / '.env')}, code=2)
+        assert not records()
+
+    def test_failure_at_stop_reports_once_and_discards_private_state(self, workflow):
+        send, records, edit, path, runner = workflow
+        send('UserPromptSubmit', prompt='sample request')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('changed')
+        runner.unlink()
+        assert '未完了' in send('Stop', code=2)
+        send('Stop', stop_hook_active=True)
+        assert not any(f.stat().st_size for f in (Path.home() / '.cache').rglob('*') if f.is_file())
+
+    def test_no_secret_sent_to_worker_for_fresh_edits(self, workflow):
+        send, records, edit, path, _ = workflow
+        token = '-----BEGIN ' + 'PRIVATE KEY-----'
+        send('UserPromptSubmit', prompt=token)
+        send('PreToolUse', **edit, code=2)
+        assert not records()
+        assert all(token not in f.read_text() for f in (Path.home() / '.cache').rglob('*') if f.is_file())
+
+    def test_missing_prompt_cannot_skip_the_pre_edit_review(self, workflow):
+        send, records, edit, _, _ = workflow
+        send('PreToolUse', **edit, code=2)
+        assert not records()
