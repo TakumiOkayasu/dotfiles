@@ -1,6 +1,6 @@
 # 独立したテスト設計と審査
 
-この段階式審査は explicit opt-in。通常の basic TDD を置き換えない。mode を選択済みなら失敗時の省略や basic TDD / 別 provider への自動降格は禁止する。選択した CLI が実行境界に未対応であっても、一般の basic TDD 自体を停止させない。
+hook が審査 ID を発行した場合、または独立審査を明示選択した場合に行う。通常の basic TDD を置き換えない。mode を選択済みなら失敗時の省略や basic TDD / 別 provider への自動降格は禁止する。選択した CLI が実行境界に未対応であっても、一般の basic TDD 自体を停止させない。
 
 ## 共通契約と runtime 固有形式
 
@@ -13,7 +13,8 @@ skill の共有正本は `common/skills/tdd/` に置き、`scripts/generate-ai-a
 
 ## 入力の準備
 
-親は今回の要件、仕様、対象実装、実際の呼び出し元を source bundle に収める。
+`requirements` は期待事項を考える担当が読める唯一の資料。利用者の操作、必要な観測結果、合意済みの仕様と訂正、未決事項を記す。親の解決案や現行実装から推測した制約を混ぜない。
+対象実装、実際の呼び出し元、参照資料は `sources` に分ける。
 根拠を追跡できる source ID を付け、秘密値や無関係な履歴を渡さない。
 既存テストは接続や規約の参考にはなるが、期待値の唯一の根拠にはしない。
 親のテスト候補やレビュー結論を source bundle に混ぜない。
@@ -24,7 +25,7 @@ skill の共有正本は `common/skills/tdd/` に置き、`scripts/generate-ai-a
 | 段階 | 新規 worker に渡すもの | 成果物 |
 | --- | --- | --- |
 | derive | source bundle と担当観点 | 独立したテスト候補 |
-| expectations | source bundle と担当観点だけ | 候補を見ない状態での期待事項 |
+| expectations | requirements、担当観点と役割だけ | 実装と候補を読む前に定めた期待事項と反例 |
 | review | source bundle、担当観点、自分の期待事項、全候補 | 漏れ/oracle/faulty-pass/correct-fail の指摘 |
 | integrate | source bundle、全候補、全期待事項、全指摘 | 全項目の処遇と実装順序 |
 
@@ -33,7 +34,8 @@ skill の共有正本は `common/skills/tdd/` に置き、`scripts/generate-ai-a
 同じ担当者の言い換えや persona の数を観点数に数えない。
 `--views contract state-and-boundaries dependencies-and-failures` で 3〜5 の異なる観点名を指定できる。標準は 3 観点、逐次実行なので並列上限 3 を越えない。観点名だけで独立した意味が保証されるわけではない。
 
-全 expectations が記録されるまで、reviewer に候補を開示しない。
+2 番目の観点は反例を探す (`counterexample`)。他は要求から期待結果を決める (`specification`)。全員が記録を終えるまで実装、ファイル名、候補を開示しない。
+例えば手動の入力切替を診断する場合、仮想キーコードとスキャンコードの両方が想定と違う操作を考える。どちらかが一致したときだけ記録すると、原因の特定に必要な値が両方とも失われる。前提にした判定を外した場合も比較する。
 review は各 reviewer 自身の記録と全候補を使い、他 reviewer の指摘や親の統合案を渡さない。
 各段階を新しい subprocess に分け、前段の会話履歴を再利用しない。
 
@@ -59,10 +61,13 @@ bundle は以下の JSON。source path は bundle 自身のディレクトリを
 {"requirements":"追加する振る舞いと未決事項", "sources":["src/cart.py","src/checkout.py","docs/cart-contract.md"]}
 ```
 
+審査 ID がある場合は作業ツリー外の専用ディレクトリに必要な資料だけを相対パスを保ってコピーし、Write または apply_patch でその直下に `bundle.json` を作る。再検証時はコピー元に変更がないことも確かめる。
 source snapshot と run ID、schema version、snapshot/input digest を各出力へ結び付ける。新規 output directory だけを許可し、過去の成功結果を再使用しない。input/output/snapshot/error は追跡用に保存する。これらは対象 source を含むため repository に commit せず、適切な私的保存先を使う。
 
+hook の案内にある ID を `REVIEW_ID` に入れる。手動で ID なしのときだけ `--review-id REVIEW_ID` を省く。run と verify は別のコマンドとして実行する。古い開示形式の記録は再利用できない。
+
 ```sh
-tdd-review-check run --bundle FILE --runtime RUNTIME --output DIR
+tdd-review-check run --bundle FILE --runtime RUNTIME --output DIR --review-id REVIEW_ID
 tdd-review-check verify --bundle FILE --output DIR
 ```
 

@@ -42,10 +42,10 @@ description: 振る舞いをテストで定義し、RED-GREEN-REFACTORで実装�
 
 既存テストの保証範囲や、複数の境界をまたぐ検証の分担に判断が要る場合は、[テスト分析](../test-analysis/SKILL.md) で整理してから RED に進む。
 
-### Independent test design review (explicit opt-in)
+### Independent test design review (review ID or explicit opt-in)
 
-ユーザーが独立した複数観点の設計審査を明示要求した時、または今回この mode を明示選択した時だけ、RED の前に [独立したテスト設計と審査](references/test-design-review.md) を行う。通常の TDD は上の Test list から RED へ進む従来の流れを維持し、この runner を必須にしない。選択済みの mode が実行できない場合は basic TDD へ黙って降格しない。
-対象実装/呼び出し元/仕様/要件から 3〜5 観点で候補を独立に導き、別の reviewer が候補開示前に期待事項を記録する。
+hook が審査 ID を発行した場合、またはユーザーか親が独立審査を明示選択した場合は、RED の前に [独立したテスト設計と審査](references/test-design-review.md) を行う。通常の TDD は上の Test list から RED へ進む従来の流れを維持し、この runner を必須にしない。選択済みの mode が実行できない場合は basic TDD へ黙って降格しない。
+候補の作成とは別に、要件だけを読んだ担当が期待事項と反例を記録する。調査対象の値を収集条件に使うなど、前提が同時に崩れると観測できない事例を探す。ユーザーが前提を訂正したら要件に反映して審査をやり直す。
 標準 runner は contract/state/dependencies の 3 観点で derive → expectations → review → integrate を実行する。
 段階、入力開示、出力契約はモデルと runtime に依存させない。model/effort の選択と CLI 形式は実行 adapter の責務とし、共有手順の都合で別 runtime を選ばない。
 runtime は明示選択し、[実行 adapter](references/test-design-review.md#実行-adapter) の対応状況と起動形式を確認する。実行後は `tdd-review-check verify --bundle FILE --output DIR` で snapshot/全段階/結果を再検証する。親は `ready.json` の実行境界と全候補/全指摘の処遇・根拠を読んでから RED へ進む。未対応 runtime は停止し、別 runtime へ自動代替しない。

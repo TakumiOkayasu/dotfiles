@@ -113,6 +113,7 @@ def codex_requests(calls):
 def assert_restricted_app_server(args):
     assert '--strict-config' in args
     assert '--ignore-user-config' not in args
+    assert not any(arg.startswith(('model_reasoning_effort=', 'model=')) for arg in args)
     assert '--ignore-rules' not in args
     assert '--disable-hooks' not in args
     assert 'features.hooks=false' not in args
@@ -131,6 +132,9 @@ def assert_blind_turn(turn, index):
     assert params['environments'] == []
     request = json.loads(params['input'][0]['text'].rsplit('\n', 1)[-1])
     assert params['outputSchema'] == review.codex_response_schema(request)
+    if request['phase'] == 'expectations':
+        assert request['snapshot']['sources'] == []
+        assert 'source.py' not in params['input'][0]['text']
     if index < 6:
         assert 'candidates' not in request and 'all_items' not in request
         assert 'expectations' not in request
@@ -193,6 +197,8 @@ class TestCodexCliAdapter:
         starts = [entry['request'] for entry in requests if entry['request']['method'] == 'thread/start']
         turns = [entry['request'] for entry in requests if entry['request']['method'] == 'turn/start']
         assert len(starts) == len(turns) == 10
+        # Each runtime keeps its own model and effort settings for every role.
+        assert all({'model', 'effort', 'reasoningEffort'}.isdisjoint(r['params']) for r in starts + turns)
         assert all(start['params']['ephemeral'] is True for start in starts)
         assert all(start['params']['environments'] == [] for start in starts)
         assert all(start['params']['approvalPolicy'] == 'never' for start in starts)
@@ -434,6 +440,67 @@ class TestCodexResponseSchema:
 
 
 class TestReviewPipeline:
+    def test_diagnostic_oracle_is_independent_of_existing_filter(self, tmp_path):
+        # In mozkey-diagnostics #26 both reported codes could be unexpected.
+        # A reviewer primed with the old allowlist could endorse losing the event.
+        requirement = 'Report the actual virtual key and scan code of the manual operation.'
+        bad_source = 'if vk == 0x12 or scan == 0x38: report(vk, scan)'
+        (tmp_path / 'collector.py').write_text(bad_source)
+        bundle = tmp_path / 'bundle.json'
+        bundle.write_text(json.dumps({'requirements': requirement, 'sources': ['collector.py']}))
+        worker = Worker()
+        # Mark the counterexample so dropping, replacing or sharing it is observable.
+        counterexample = {'given': 'manual switch; both codes remapped', 'when': 'vk=0xAB, scan=0xCD',
+                          'then': 'report (0xAB, 0xCD)', 'failure': 'allowlist drops the event'}
+
+        def analyze(request):
+            report = worker(request)
+            if request.get('task') == 'counterexample':
+                report['items'][0].update(counterexample)
+            return report
+
+        result = review.run(bundle, tmp_path / 'out', analyze, views=['api', 'state', 'errors'])
+        assert review.verify(bundle, tmp_path / 'out') == result
+        assert len(worker.inputs) == 10
+        independent = [r for r in worker.inputs if r['phase'] == 'expectations']
+        assert {r['view'] for r in independent} == {'api', 'state', 'errors'}
+        for request in independent:
+            assert request['snapshot'] == {'requirements': requirement, 'sources': []}
+            assert 'candidates' not in request and 'all_items' not in request
+        assert {r['task'] for r in independent} >= {'specification', 'counterexample'}
+        challenge, = [r for r in independent if r['task'] == 'counterexample']
+        reviews = [r for r in worker.inputs if r['phase'] == 'review']
+        recipients = [r['view'] for r in reviews if r['expectations'][0]['failure'] == counterexample['failure']]
+        assert recipients == [challenge['view']]
+        integrated = [i for i in worker.inputs[-1]['all_items'] if i.get('failure') == counterexample['failure']]
+        assert len(integrated) == 1
+        assert integrated[0]['id'] in {d['ref'] for d in result['dispositions']}
+        for request in worker.inputs:
+            if request['phase'] != 'expectations':
+                assert request['snapshot']['sources'][0]['content'] == bad_source
+
+    def test_hidden_source_cannot_be_cited_or_added_during_replay(self, tmp_path):
+        bundle = setup(tmp_path)
+        worker = Worker()
+
+        def cite_hidden_source(request):
+            result = worker(request)
+            if request['phase'] == 'expectations':
+                result['items'][0]['evidence'] = ['source.py']
+            return result
+
+        with pytest.raises(ValueError, match='evidence'):
+            review.run(bundle, tmp_path / 'bad', cite_hidden_source)
+        assert not (tmp_path / 'bad/ready.json').exists()
+        out = tmp_path / 'good'
+        review.run(bundle, out, Worker())
+        recorded = out / 'expectations-contract.input.json'
+        request = json.loads(recorded.read_text())
+        request['snapshot'] = review.snapshot(bundle)
+        recorded.write_text(json.dumps(request))
+        with pytest.raises(ValueError, match='disclosure'):
+            review.verify(bundle, out)
+
     def test_blind_phases_then_complete_integration(self, tmp_path):
         worker = Worker()
         result = review.run(setup(tmp_path), tmp_path / 'out', worker)
@@ -519,7 +586,12 @@ class TestCliBoundary:
             return Result()
         monkeypatch.setattr(review.subprocess, 'run', fake)
         review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('claude'))
-        for command, _ in calls:
+        for command, kwargs in calls:
+            request = json.loads(kwargs['input'].splitlines()[-1])
+            if request['phase'] == 'expectations':
+                assert request['snapshot']['sources'] == []
+                assert 'source.py' not in kwargs['input']
+            assert not any(arg.split('=', 1)[0] in {'--model', '--effort'} for arg in command)
             assert command[command.index('--tools') + 1] == ''
             assert command[command.index('--disallowedTools') + 1] == 'mcp__*'
             assert '--no-session-persistence' in command
@@ -612,6 +684,25 @@ class TestCliCommands:
             assert call['args'][call['args'].index('--tools') + 1] == ''
             assert call['args'][call['args'].index('--disallowedTools') + 1] == 'mcp__*'
             assert '--no-session-persistence' in call['args']
+
+    def test_only_verified_current_review_can_release_hook(self, tmp_path, claude_cli):
+        bundle = setup(tmp_path)
+        output = tmp_path / 'review'
+        review_id = 'a' * 32
+        args = ['--bundle', str(bundle), '--output', str(output)]
+        cli = [str(ROOT / 'bin/tdd-review-check')]
+        started = subprocess.run(cli + ['run', '--runtime', 'claude', '--review-id', review_id, *args],
+                                 capture_output=True, text=True)
+        assert started.returncode == 0, started.stderr
+        assert 'verified' not in json.loads(started.stdout)
+        verified = subprocess.run(cli + ['verify', *args], capture_output=True, text=True, check=True)
+        assert json.loads(verified.stdout)['verified'] == f'claude:{review_id}'
+        manifest = output / 'run.json'
+        record = json.loads(manifest.read_text())
+        record['review_id'] = 'b' * 32
+        manifest.write_text(json.dumps(record))
+        changed = subprocess.run(cli + ['verify', *args], capture_output=True, text=True)
+        assert changed.returncode == 2 and not changed.stdout
 
     def test_rejects_secret_alias_before_starting_cli(self, tmp_path, claude_cli):
         _, calls = claude_cli
@@ -835,3 +926,185 @@ class TestReleaseLifecycle:
             review.release_download('https://example.com/synthetic', tmp_path / 'archive', 10)
         assert len(reads) == 2
         assert (tmp_path / 'archive').read_bytes() == b'x'
+
+
+@pytest.mark.parametrize('runtime', ['codex', 'claude'])
+class TestReviewHooks:
+    def event(self, root, runtime, name, **fields):
+        payload = {'session_id': 'one', 'cwd': str(root), 'hook_event_name': name, **fields}
+        return subprocess.run([sys.executable, '-I', str(ROOT / 'common/hooks/tdd-review.py'), runtime],
+                              input=json.dumps(payload), text=True, capture_output=True, cwd=root,
+                              env={**os.environ, 'HOME': str(root / 'home')}, timeout=10)
+
+    def start(self, root, runtime, prompt):
+        result = self.event(root, runtime, 'UserPromptSubmit', prompt=prompt)
+        assert result.returncode == 0, result.stderr
+        match = re.search(r'--review-id ([0-9a-f]{32})', result.stdout)
+        assert match, result.stdout
+        return match[1]
+
+    def verify(self, root, runtime, ticket, *, tool='tdd-review-check verify', failed=False):
+        summary = {'procedural_status': 'ready', 'run_id': 'run', 'verified': ticket}
+        response = {'stdout': json.dumps(summary), 'exit_code': int(failed)}
+        return self.event(root, runtime, 'PostToolUse', tool_name='Bash',
+                          tool_input={'command': tool + ' --bundle tmp/bundle.json --output tmp/out'},
+                          tool_response=response)
+
+    def test_only_current_verified_review_releases_edits(self, tmp_path, runtime):
+        edit = {'tool_name': 'apply_patch' if runtime == 'codex' else 'Write',
+                'tool_input': {'file_path': 'capture.cs', 'command': '*** Update File: capture.cs'}}
+        def allowed(**extra):
+            result = self.event(tmp_path, runtime, 'PreToolUse', **edit, **extra)
+            assert result.returncode in (0, 2)
+            if result.returncode == 2:
+                assert '--review-id' in result.stderr
+            return result.returncode == 0
+
+        self.event(tmp_path, runtime, 'UserPromptSubmit', prompt='README の誤字を直して')
+        assert allowed()
+        first = self.start(tmp_path, runtime, 'バグ調査と修正をして。秘密の入力例')
+        assert not allowed() and allowed(session_id='other')
+        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Read').returncode == 0
+        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Bash',
+                          tool_input={'command': 'git diff'}).returncode == 0
+        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Bash',
+                          tool_input={'command': 'sed -i s/a/b/ src.py'}).returncode == 2
+        ticket = f'{runtime}:{first}'
+        for wrong, options in [('other:' + first, {}), (ticket, {'failed': True}),
+                               (ticket, {'tool': 'echo tdd-review-check verify'})]:
+            self.verify(tmp_path, runtime, wrong, **options)
+            assert not allowed()
+        assert self.verify(tmp_path, runtime, ticket).returncode == 0
+        assert allowed()
+        second = self.start(tmp_path, runtime, '両方のキーコードが想定と違っていたら？')
+        assert first != second
+        self.verify(tmp_path, runtime, ticket)
+        assert not allowed()
+        self.verify(tmp_path, runtime, f'{runtime}:{second}')
+        assert allowed()
+        assert all('秘密の入力例' not in file.read_text() for file in tmp_path.rglob('*') if file.is_file())
+
+    def test_stop_checks_only_the_last_edit_and_does_not_loop(self, tmp_path, runtime):
+        token = self.start(tmp_path, runtime, '設計変更をお願いします')
+        self.verify(tmp_path, runtime, f'{runtime}:{token}')
+        def post(command):
+            self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash',
+                       tool_input={'command': command}, tool_response={'exit_code': 0})
+        post('pytest')
+        post('git diff HEAD')
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Edit', tool_input={'file_path': 'src.py'})
+        result = self.event(tmp_path, runtime, 'Stop')
+        assert result.returncode == 2 and 'テスト' in result.stderr
+        post('python -m pytest')
+        post('git diff HEAD')
+        assert self.event(tmp_path, runtime, 'Stop').returncode == 0
+        assert self.event(tmp_path, runtime, 'Stop', stop_hook_active=True).returncode == 0
+
+    def test_failures_and_test_filenames_do_not_count_as_a_test_run(self, tmp_path, runtime):
+        token = self.start(tmp_path, runtime, 'バグを修正して')
+        self.verify(tmp_path, runtime, f'{runtime}:{token}')
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Write', tool_input={'file_path': 'src.py'})
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash', tool_input={'command': 'pytest'},
+                   tool_response={'exit_code': 1})
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash', tool_input={'command': 'git diff HEAD'},
+                   tool_response={'exit_code': 0})
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash', tool_input={'command': 'cat tests/test_it.py'})
+        assert self.event(tmp_path, runtime, 'Stop').returncode == 2
+        assert self.event(tmp_path, runtime, 'Stop', stop_hook_active=True).returncode == 0
+
+    def test_preparation_is_possible_before_the_first_edit(self, tmp_path, runtime):
+        self.start(tmp_path, runtime, '仕様変更を実装して')
+        bundle = str(tmp_path.parent / 'private' / 'bundle.json')
+        for tool, args in [('Write', {'file_path': bundle}),
+                           ('apply_patch', {'command': '*** Begin Patch\n*** Add File: ' + bundle + '\n+{}\n*** End Patch'})]:
+            assert self.event(tmp_path, runtime, 'PreToolUse', tool_name=tool, tool_input=args).returncode == 0
+        # A mixed patch still modifies the application.
+        args['command'] = args['command'].replace('*** End Patch', '*** Update File: src.py\n*** End Patch')
+        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name=tool, tool_input=args).returncode == 2
+
+    def test_runtime_routes_prompt_pre_post_and_stop(self, tmp_path, runtime):
+        import shutil
+        import tomllib
+
+        home = tmp_path / 'home'
+        app = tmp_path / (runtime + ' account')
+        hooks = app / 'hooks'
+        hooks.mkdir(parents=True)
+        shared = ROOT / 'common/hooks/tdd-review.py'
+        shutil.copy2(shared, hooks / shared.name)
+        env = {**os.environ, 'HOME': str(home), 'CODEX_HOME': str(app), 'CLAUDE_CONFIG_DIR': str(app)}
+        if runtime == 'codex':
+            config = tomllib.loads((ROOT / 'codex/config.toml.template').read_text())
+            shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
+        else:
+            config = json.loads((ROOT / 'claude/settings.json').read_text())
+
+        def invoke(event, tool='', **kwargs):
+            commands = [hook['command'] for group in config['hooks'][event]
+                        if re.search(group.get('matcher', ''), tool) for hook in group['hooks']
+                        if 'tdd-review.py' in hook['command'] or 'hook-dispatcher.sh' in hook['command']]
+            assert len(commands) == 1
+            payload = {'session_id': 'routed', 'cwd': str(tmp_path), 'hook_event_name': event,
+                       'tool_name': tool, **kwargs}
+            return subprocess.run(['sh', '-c', commands[0]], env=env, cwd=tmp_path, input=json.dumps(payload),
+                                  text=True, capture_output=True, timeout=10)
+
+        prompted = invoke('UserPromptSubmit', prompt='不具合の修正をお願いします')
+        assert '--review-id' in prompted.stdout, prompted.stderr
+        token = prompted.stdout.split('--review-id ')[1].split()[0]
+        edit = 'apply_patch' if runtime == 'codex' else 'Edit'
+        assert invoke('PreToolUse', edit).returncode == 2
+        report = json.dumps({'run_id': 'run', 'procedural_status': 'ready', 'verified': f'{runtime}:{token}'})
+        result = invoke('PostToolUse', 'Bash', tool_input={'command': 'tdd-review-check verify --bundle b --output o'},
+                        tool_response=report if runtime == 'codex' else {'stdout': report})
+        assert result.returncode == 0
+        assert invoke('PreToolUse', edit).returncode == 0
+        assert invoke('PostToolUse', edit).returncode == 0
+        assert invoke('Stop').returncode == 2
+
+    def test_confirmation_and_new_work_do_not_reuse_old_evidence(self, tmp_path, runtime):
+        token = self.start(tmp_path, runtime, 'TDDで修正してdeep-reviewまで')
+        self.verify(tmp_path, runtime, f'{runtime}:{token}')
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Edit', tool_input={'file_path': 'src.py'})
+        for command in ('pytest', 'git diff -- tests'):
+            self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash',
+                       tool_input={'command': command}, tool_response={'exit_code': 0})
+        assert self.event(tmp_path, runtime, 'Stop').returncode == 0
+        self.event(tmp_path, runtime, 'UserPromptSubmit', prompt='typo を直して')
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Edit', tool_input={'file_path': 'README.md'})
+        assert self.event(tmp_path, runtime, 'Stop').returncode == 0
+
+    def test_failed_rerun_invalidates_prior_verification(self, tmp_path, runtime):
+        token = self.start(tmp_path, runtime, '不具合を調査して直して')
+        self.verify(tmp_path, runtime, f'{runtime}:{token}')
+        self.verify(tmp_path, runtime, f'{runtime}:{token}', failed=True)
+        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Edit').returncode == 2
+
+    def test_compound_commands_cannot_release_a_review(self, tmp_path, runtime):
+        token = self.start(tmp_path, runtime, 'バグ修正')
+        command = 'tdd-review-check verify --bundle b --output o && sed -i s/a/b/ main.py'
+        result = self.event(tmp_path, runtime, 'PreToolUse', tool_name='Bash', tool_input={'command': command})
+        assert result.returncode == 2
+        self.verify(tmp_path, runtime, f'{runtime}:{token}', tool='tdd-review-check verify && echo')
+        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Write').returncode == 2
+
+    def test_private_worker_does_not_trigger_recursive_reviews(self, tmp_path, runtime):
+        # Tool-less analysis subprocesses receive user prompts containing the same task text.
+        directory = tmp_path / 'tdd-review-worker-fixture'
+        directory.mkdir()
+        result = self.event(directory, runtime, 'UserPromptSubmit',
+                            prompt=review.GUIDANCE + '\n' + json.dumps({'phase': 'derive',
+                            'snapshot': {'requirements': 'バグ修正'}}, ensure_ascii=False))
+        assert result.returncode == 0 and result.stdout == ''
+
+    def test_documented_uv_invocation_and_shell_regression_suite(self, tmp_path, runtime):
+        # The host interpreter can be too old for the runner. Both CLIs support this fallback.
+        token = self.start(tmp_path, runtime, '/fix')
+        self.verify(tmp_path, runtime, f'{runtime}:{token}',
+                    tool='uv run --python 3.14 python ~/.local/bin/tdd-review-check verify')
+        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Write').returncode == 0
+        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Write', tool_input={'file_path': 'src.py'})
+        for cmd in ('sh tests/test_hooks.sh', 'git diff'):
+            self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash',
+                       tool_input={'command': cmd}, tool_response={'exit_code': 0})
+        assert self.event(tmp_path, runtime, 'Stop').returncode == 0

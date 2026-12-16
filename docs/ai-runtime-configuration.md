@@ -54,6 +54,19 @@ python3 scripts/generate-ai-assets.py --repo .
 
 Codexを選択したinstallでは `~/.codex/plugins/` と `~/.agents/plugins/marketplace.json` も同時に配置する。`/plugins` で `dotfile-work-codex` を有効化し、`dotfile-work-codex-extra` は必要な時だけ有効化する。
 
+## TDD の独立審査
+
+`common/hooks/tdd-review.py` を両 CLI の hooks に配布する。Claude Code は settings.json から、Codex は hook-dispatcher.sh から起動する。対象は Python 3 とファイルロックを使える macOS / Linux / WSL で、審査コマンドには Python 3.14 以降が必要。
+
+1. `UserPromptSubmit` は `/fix`、`$fix`、バグ調査・修正、仕様変更、設計変更、TDD と deep-review の併記などを検出して審査 ID を発行する。明示するには「独立審査」、前提の訂正を確実に反映するには「再審査」と書く。
+2. `PreToolUse` は対応する編集ツールと一部のシェル操作を検証まで止める。調査は続けられる。審査用の `bundle.json` は作業ツリー外に単独で作る。
+3. [独立審査の手順](../common/skills/tdd/references/test-design-review.md) に従って親が run と verify を別々に実行する。`PostToolUse` は現在の CLI と ID に対応する検証結果を確認する。前提の訂正を検出したら前回の結果は使えない。
+4. `Stop` は最後の編集以降にテストと `git diff` の両方を確認できないときに一度だけ再確認を求める。最終差分のレビューは親が別途行う。
+
+hook 自体はモデルを呼び出さない。審査コマンドはモデルとエフォートを指定せず、各 CLI の設定を引き継ぐ。独立審査を実行すると標準 3 観点で計 10 回の呼び出しがある。通常の軽微な作業では不要。語句とツールの実行記録で判定するため、誤検出や複雑なシェル構文・外部ツールでの操作の見落としがある。レビュー内容とテストの妥当性は親が確認する。
+
+`~/.local/state/dotfiles/tdd-review/` に CLI、セッション、作業ツリー別の審査 ID と進捗フラグを保存する。プロンプトやソースはこの状態ファイルに保存しない。別途、審査コマンドの出力にはソースが含まれるので共有先に注意する。
+
 ## 設定ディレクトリを指定する
 
 `CLAUDE_CONFIG_DIR` と `CODEX_HOME` を指定すると、installer、hook、設定参照CLIはそのディレクトリを優先する。未指定または空文字なら `~/.claude` と `~/.codex` を使う。設定先には実ディレクトリの絶対パスを指定し、起動時・install時・uninstall時に同じ値を渡す。

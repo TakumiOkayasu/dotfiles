@@ -21,7 +21,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Never
 
-VERSION = 1
+VERSION = 2
 VIEWS = ('contract', 'state-and-boundaries', 'dependencies-and-failures')
 LIMIT = 256 * 1024
 PHASE_TIMEOUT = 300
@@ -159,6 +159,13 @@ blockers: do not list them in unknowns or turn them into new requirements. Retur
 in-scope blocker remains. Do not suppress a genuinely unresolved in-scope oracle to obtain readiness.
 Use the assigned view to cover meaningful behavior, failure paths and boundaries, not arbitrary case counts.
 For derive and expectations, independently derive concrete Given/When/Then/Failure contracts.
+For task specification, work only from requirements and the supplied public specification. State
+what must remain observable without assuming the current implementation or the parent's solution.
+For task counterexample, challenge the premise in the assigned view. Break multiple assumptions
+together when relevant. For diagnostics, can the observation be lost when all expected values differ?
+Use a concrete counterexample within scope. Never assume the proposed filter is required.
+In review, compare these independent expectations with the source and candidates. Trace the
+counterexample through the proposed checks and identify any loss of required observations.
 Every contract field must contain nonblank, concrete text. Put the expected observable result in then;
 failure describes the implementation fault that this contract detects, not an invented extra requirement.
 For review, compare your own prior expectations with each candidate: find omissions, wrong oracles,
@@ -533,11 +540,23 @@ def cli_worker(runtime: str):
     return ClaudeWorker()
 
 
+def phase_request(base: dict, frozen: dict, phase: str, view: str, **extra) -> dict:
+    # Apply the same disclosure policy before dispatch and during offline replay.
+    visible = frozen
+    if phase == 'expectations':
+        visible = {'requirements': frozen['requirements'], 'sources': []}
+    request = {**base, 'phase': phase, 'view': view, 'snapshot': visible, **extra}
+    request['input_digest'] = digest(request)
+    return request
+
+
 def design(ask, views: list) -> dict:
     # Sequential dispatch is intentionally bounded below the repo's three-worker limit.
     # Neither blind phase receives another worker's reports or candidate tests.
     derived = [ask('derive', view) for view in views]
-    expectations = [ask('expectations', view) for view in views]
+    # Assign by position so custom view names cannot remove the challenge.
+    expectations = [ask('expectations', view, task='counterexample' if index == 1 else 'specification')
+                    for index, view in enumerate(views)]
     candidates = [item for report in derived for item in report['items']]
     reviewed = [ask('review', view, candidates=candidates, expectations=expectation['items'])
                 for view, expectation in zip(views, expectations)]
@@ -552,7 +571,9 @@ def ready_result(base: dict, integrated: dict) -> dict:
             'tests': integrated['items'], 'dispositions': integrated['dispositions']}
 
 
-def run(bundle: Path, output: Path, worker, views=None) -> dict:
+def run(bundle: Path, output: Path, worker, views=None, *, review_id: str | None = None) -> dict:
+    if review_id is not None:
+        require(re.fullmatch(r'[a-f0-9]{32}', review_id), 'invalid review id')
     views = list(VIEWS if views is None else views)
     require(3 <= len(views) <= 5 and all(isinstance(v, str) for v in views)
             and len(set(views)) == len(views), 'use 3 to 5 distinct views')
@@ -572,12 +593,13 @@ def run(bundle: Path, output: Path, worker, views=None) -> dict:
                            if getattr(worker, 'runtime', None) == 'codex' else {}),
                         'ambient_hooks_and_context': 'trusted-not-inspected',
                         'main_session_write_access': 'not-controlled'}}
+            if review_id is not None:
+                base['review_id'] = review_id
             save('snapshot.json', frozen)
             save('run.json', {**base, 'views': views})
             def ask(phase: str, view: str, **extra) -> dict:
                 require(snapshot(bundle) == frozen, 'source snapshot changed; restart')
-                request = {**base, 'phase': phase, 'view': view, 'snapshot': frozen, **extra}
-                request['input_digest'] = digest(request)
+                request = phase_request(base, frozen, phase, view, **extra)
                 require(len(encoded(request).encode()) <= LIMIT, 'phase input too large; narrow scope')
                 name = phase + '-' + view
                 save(name + '.input.json', request)
@@ -611,10 +633,11 @@ def verify(bundle: Path, output: Path) -> dict:
     require(all(isinstance(v, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,39}', v) for v in views)
             and len(set(views)) == len(views), 'invalid views')
     base = {k: manifest[k] for k in ('schema_version', 'run_id', 'snapshot_digest', 'execution_boundary')}
+    if 'review_id' in manifest:
+        base['review_id'] = manifest['review_id']
     require(base['schema_version'] == VERSION and base['snapshot_digest'] == digest(frozen), 'stale snapshot or schema')
     def ask(phase: str, view: str, **extra) -> dict:
-        request = {**base, 'phase': phase, 'view': view, 'snapshot': frozen, **extra}
-        request['input_digest'] = digest(request)
+        request = phase_request(base, frozen, phase, view, **extra)
         name = phase + '-' + view
         require(read_json(output / (name + '.input.json')) == request, 'recorded input disclosure mismatch')
         return validate(read_json(output / (name + '.output.json')), request)
@@ -644,6 +667,7 @@ def main() -> int:
     command.add_argument('--runtime', choices=('claude', 'codex'), required=True,
                          help='codex disables worker plugins and plugin hooks; direct user/managed hooks remain configured')
     command.add_argument('--require-strict-isolation', action='store_true')
+    command.add_argument('--review-id', help='Current review ID issued by the session hook')
     command.add_argument('--views', nargs='+', default=VIEWS)
     check = sub.add_parser('verify')
     check.add_argument('--bundle', type=Path, required=True)
@@ -653,8 +677,11 @@ def main() -> int:
         require(not getattr(args, 'require_strict_isolation', False),
                 'strict isolation is not established: ambient hooks/context and main-session writes are outside the runner boundary')
         result = (verify(args.bundle, args.output) if args.command == 'verify' else
-                  run(args.bundle, args.output, cli_worker(args.runtime), args.views))
-        print(encoded({'run_id': result['run_id'], 'procedural_status': result['procedural_status']}))
+                  run(args.bundle, args.output, cli_worker(args.runtime), args.views, review_id=args.review_id))
+        summary = {'run_id': result['run_id'], 'procedural_status': result['procedural_status']}
+        if args.command == 'verify' and 'review_id' in result:
+            summary['verified'] = result['execution_boundary']['runtime'] + ':' + result['review_id']
+        print(encoded(summary))
         return 0
     except (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired, tarfile.TarError) as error:
         print(f'tdd-review-check: blocked: {error}', file=sys.stderr)
