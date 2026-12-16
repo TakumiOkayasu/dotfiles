@@ -10,14 +10,11 @@
     "allow": ["Bash", "Read", "WebFetch", "Write"],
     "defaultMode": "auto",
     "deny": [
-      "Read(**/*.env)",
       "Read(.env.local)",
       "Read(.env.development)",
       "Read(.env.production)",
       "Read(.env.staging)",
       "Read(.env.test)",
-      "Read(**/*.pem)",
-      "Read(**/*.key)",
       "Read(~/.ssh/id_rsa)",
       "Read(~/.ssh/id_ed25519)",
       "Read(~/.ssh/id_ecdsa)",
@@ -195,8 +192,6 @@
   "language": "japanese",
   "sandbox": {
     "enabled": true,
-    "failIfUnavailable": true,
-    "allowUnsandboxedCommands": false,
     "filesystem": {
       "denyRead": [
         ".env",
