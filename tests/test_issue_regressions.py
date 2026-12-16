@@ -307,6 +307,7 @@ def test_test_coverage_guard_delegations_resolve_in_shared_and_codex_catalogs() 
     assert delegated <= codex_catalog
     assert "→ `tdd`" in codex
 
+
 @pytest.mark.usefixtures("generate_install_time_ai_assets")
 def test_commit_policy_has_no_unreachable_checkpoint_hook() -> None:
     """Denied commits must not leave a parser on every successful Bash call."""
