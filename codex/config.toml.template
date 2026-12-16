@@ -43,12 +43,12 @@ respect_system_proxy = true
 #bearer_token_env_var = "CODEX_GITHUB_PERSONAL_ACCESS_TOKEN"
 
 [[hooks.PreToolUse]]
-matcher = "Bash|Read|Edit|Write|apply_patch"
+matcher = "Bash|Read|Edit|Write|MultiEdit|apply_patch|ApplyPatch"
 
 [[hooks.PreToolUse.hooks]]
 type = "command"
 command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh\" pre-tool-use"
-timeout = 30
+timeout = 3600
 statusMessage = "Checking tool safety"
 
 [[hooks.PostToolUse]]
@@ -89,7 +89,7 @@ statusMessage = "Loading session guidance"
 [[hooks.Stop.hooks]]
 type = "command"
 command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh\" stop"
-timeout = 30
+timeout = 480
 statusMessage = "Final rules compliance check"
 
 [desktop]

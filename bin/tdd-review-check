@@ -23,6 +23,7 @@ from typing import Never
 
 VERSION = 2
 VIEWS = ('contract', 'state-and-boundaries', 'dependencies-and-failures')
+CHALLENGE_VIEW = 1
 LIMIT = 256 * 1024
 PHASE_TIMEOUT = 300
 
@@ -159,11 +160,14 @@ blockers: do not list them in unknowns or turn them into new requirements. Retur
 in-scope blocker remains. Do not suppress a genuinely unresolved in-scope oracle to obtain readiness.
 Use the assigned view to cover meaningful behavior, failure paths and boundaries, not arbitrary case counts.
 For derive and expectations, independently derive concrete Given/When/Then/Failure contracts.
+For task final, independently check the actual diff against the user's goal, the candidates and
+plausible counterexamples. Check whether the change works for an ordinary request with no special
+wording. Report concrete defects with evidence. Return no findings if the diff meets the contract.
 For task specification, work only from requirements and the supplied public specification. State
 what must remain observable without assuming the current implementation or the parent's solution.
 For task counterexample, challenge the premise in the assigned view. Break multiple assumptions
-together when relevant. For diagnostics, can the observation be lost when all expected values differ?
-Use a concrete counterexample within scope. Never assume the proposed filter is required.
+together when relevant. Is a proposed precondition necessary? Can it hide the very failure
+under investigation? Give a concrete counterexample within the scope of the contract.
 In review, compare these independent expectations with the source and candidates. Trace the
 counterexample through the proposed checks and identify any loss of required observations.
 Every contract field must contain nonblank, concrete text. Put the expected observable result in then;
@@ -555,7 +559,7 @@ def design(ask, views: list) -> dict:
     # Neither blind phase receives another worker's reports or candidate tests.
     derived = [ask('derive', view) for view in views]
     # Assign by position so custom view names cannot remove the challenge.
-    expectations = [ask('expectations', view, task='counterexample' if index == 1 else 'specification')
+    expectations = [ask('expectations', view, task='counterexample' if index == CHALLENGE_VIEW else 'specification')
                     for index, view in enumerate(views)]
     candidates = [item for report in derived for item in report['items']]
     reviewed = [ask('review', view, candidates=candidates, expectations=expectation['items'])
@@ -571,9 +575,7 @@ def ready_result(base: dict, integrated: dict) -> dict:
             'tests': integrated['items'], 'dispositions': integrated['dispositions']}
 
 
-def run(bundle: Path, output: Path, worker, views=None, *, review_id: str | None = None) -> dict:
-    if review_id is not None:
-        require(re.fullmatch(r'[a-f0-9]{32}', review_id), 'invalid review id')
+def run(bundle: Path, output: Path, worker, views=None) -> dict:
     views = list(VIEWS if views is None else views)
     require(3 <= len(views) <= 5 and all(isinstance(v, str) for v in views)
             and len(set(views)) == len(views), 'use 3 to 5 distinct views')
@@ -593,8 +595,6 @@ def run(bundle: Path, output: Path, worker, views=None, *, review_id: str | None
                            if getattr(worker, 'runtime', None) == 'codex' else {}),
                         'ambient_hooks_and_context': 'trusted-not-inspected',
                         'main_session_write_access': 'not-controlled'}}
-            if review_id is not None:
-                base['review_id'] = review_id
             save('snapshot.json', frozen)
             save('run.json', {**base, 'views': views})
             def ask(phase: str, view: str, **extra) -> dict:
@@ -633,8 +633,6 @@ def verify(bundle: Path, output: Path) -> dict:
     require(all(isinstance(v, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,39}', v) for v in views)
             and len(set(views)) == len(views), 'invalid views')
     base = {k: manifest[k] for k in ('schema_version', 'run_id', 'snapshot_digest', 'execution_boundary')}
-    if 'review_id' in manifest:
-        base['review_id'] = manifest['review_id']
     require(base['schema_version'] == VERSION and base['snapshot_digest'] == digest(frozen), 'stale snapshot or schema')
     def ask(phase: str, view: str, **extra) -> dict:
         request = phase_request(base, frozen, phase, view, **extra)
@@ -653,6 +651,48 @@ def require_python() -> None:
             'then run this command with `uv run --python 3.14` or `python3.14`.')
 
 
+def automatic_design(runtime: str, requirements: str) -> dict:
+    """Re-use both the full protocol and offline replay, without a persistent source bundle."""
+    with tempfile.TemporaryDirectory(prefix='tdd-review-design-') as directory:
+        bundle = Path(directory) / 'bundle.json'
+        output = Path(directory) / 'review'
+        bundle.write_text(encoded({'requirements': requirements, 'sources': []}))
+        run(bundle, output, cli_worker(runtime))
+        result = verify(bundle, output)
+        # Preserve the original counterexample even if integration merges or rejects it.
+        challenges = read_json(output / f'expectations-{VIEWS[CHALLENGE_VIEW]}.output.json')['items']
+        decisions = {d['ref']: d for d in result['dispositions']}
+        return {'tests': result['tests'], 'challenges': [
+            {'failure': item['failure'], 'outcome': decisions[item['id']]['status'],
+             'reason': decisions[item['id']]['reason']} for item in challenges]}
+
+
+def automatic_final(runtime: str, requirements: str, tests: list, diff: str) -> dict:
+    """Fresh worker. Never supply the parent agent's assessment of the implementation."""
+    require(nonempty(diff) and unique_ids(tests), 'missing diff or independent expectations')
+    frozen = {'requirements': requirements, 'sources': [{'id': 'change.diff', 'content': diff}]}
+    base = {'schema_version': VERSION, 'run_id': str(uuid.uuid4()), 'snapshot_digest': digest(frozen)}
+    request = phase_request(base, frozen, 'review', 'final', task='final', candidates=tests, expectations=[])
+    require(len(encoded(request).encode()) <= LIMIT, 'final review input too large')
+    with ExitStack() as resources:
+        worker = cli_worker(runtime)
+        if hasattr(worker, 'close'):
+            resources.callback(worker.close)
+        report = validate(worker(request), request)
+    return {'findings': [item['detail'] for item in report['items']], 'rationale': report['rationale']}
+
+
+def automatic(runtime: str) -> dict:
+    raw = sys.stdin.buffer.read(LIMIT + 1)
+    require(len(raw) <= LIMIT, 'automatic review input too large')
+    payload = json.loads(raw)
+    require(isinstance(payload, dict) and nonempty(payload.get('requirements')), 'missing user request')
+    if set(payload) == {'requirements'}:
+        return automatic_design(runtime, payload['requirements'])
+    require(set(payload) == {'requirements', 'tests', 'diff'}, 'invalid final review inputs')
+    return automatic_final(runtime, **payload)
+
+
 def main() -> int:
     try:
         require_python()
@@ -667,21 +707,22 @@ def main() -> int:
     command.add_argument('--runtime', choices=('claude', 'codex'), required=True,
                          help='codex disables worker plugins and plugin hooks; direct user/managed hooks remain configured')
     command.add_argument('--require-strict-isolation', action='store_true')
-    command.add_argument('--review-id', help='Current review ID issued by the session hook')
     command.add_argument('--views', nargs='+', default=VIEWS)
     check = sub.add_parser('verify')
     check.add_argument('--bundle', type=Path, required=True)
     check.add_argument('--output', type=Path, required=True)
+    auto = sub.add_parser('auto', help='Review private hook input from stdin')
+    auto.add_argument('--runtime', choices=('claude', 'codex'), required=True)
     args = parser.parse_args()
     try:
         require(not getattr(args, 'require_strict_isolation', False),
                 'strict isolation is not established: ambient hooks/context and main-session writes are outside the runner boundary')
+        if args.command == 'auto':
+            print(encoded(automatic(args.runtime)))
+            return 0
         result = (verify(args.bundle, args.output) if args.command == 'verify' else
-                  run(args.bundle, args.output, cli_worker(args.runtime), args.views, review_id=args.review_id))
-        summary = {'run_id': result['run_id'], 'procedural_status': result['procedural_status']}
-        if args.command == 'verify' and 'review_id' in result:
-            summary['verified'] = result['execution_boundary']['runtime'] + ':' + result['review_id']
-        print(encoded(summary))
+                  run(args.bundle, args.output, cli_worker(args.runtime), args.views))
+        print(encoded({'run_id': result['run_id'], 'procedural_status': result['procedural_status']}))
         return 0
     except (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired, tarfile.TarError) as error:
         print(f'tdd-review-check: blocked: {error}', file=sys.stderr)

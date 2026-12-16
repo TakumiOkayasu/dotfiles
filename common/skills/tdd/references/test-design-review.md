@@ -1,6 +1,14 @@
 # 独立したテスト設計と審査
 
-hook が審査 ID を発行した場合、または独立審査を明示選択した場合に行う。通常の basic TDD を置き換えない。mode を選択済みなら失敗時の省略や basic TDD / 別 provider への自動降格は禁止する。選択した CLI が実行境界に未対応であっても、一般の basic TDD 自体を停止させない。
+通常の編集では両 CLI の hook が自動実行する。コマンドの入力や依頼文への合言葉は不要。実行エラーや未解決の要件がある場合は編集を止める。別の provider や basic TDD へ自動的に切り替えない。
+
+## 自動実行
+
+1. `UserPromptSubmit` で依頼を受け取り、最初の対応する編集時に `PreToolUse` が `tdd-review-check auto` を起動する。依頼文だけから標準 3 観点でテストを設計し、保存した結果を同じ手順で再検証する。自動実行は一時ディレクトリを使う。
+2. 反例を読む前に作られた最初の編集は止める。親は期待結果と反例を確認し、必要な変更を加えて再度編集する。審査を起動するための指示や、親が入力する完了宣言は使わない。
+3. 変更後のコミット・公開前または終了時に、別の担当が実際の差分を要件とテスト案に照らす。親の判断は渡さない。指摘への対応で差分が変われば再確認する。
+
+自動審査は Issue の URL を開かず、実装や呼び出し元を自動では読み込まない。資料が必要な場合の手動審査は下記の手順を使う。手動の成功記録によって自動審査を省くことはできない。
 
 ## 共通契約と runtime 固有形式
 
@@ -11,7 +19,7 @@ skill の共有正本は `common/skills/tdd/` に置き、`scripts/generate-ai-a
 この reference は両 runtime の実行契約を併記する。以下の固有名、CLI 引数、対応状況は配布先の runtime 名に置換しない。
 出力の意味上の検証は共通とし、生成 schema の制約は runtime の対応範囲に合わせる。Codex は必須の契約文に非空白の pattern、disposition の status ごとに test_ids の件数制約を付ける。参照 ID は解決先との一致で検証し、一律に非空白の pattern を付けない。既存 Claude CLI 用 schema へ未対応の maxItems を持ち込まず、どちらも最終的な参照・処遇の検証は省略しない。
 
-## 入力の準備
+## 手動実行の入力を準備する
 
 `requirements` は期待事項を考える担当が読める唯一の資料。利用者の操作、必要な観測結果、合意済みの仕様と訂正、未決事項を記す。親の解決案や現行実装から推測した制約を混ぜない。
 対象実装、実際の呼び出し元、参照資料は `sources` に分ける。
@@ -61,13 +69,10 @@ bundle は以下の JSON。source path は bundle 自身のディレクトリを
 {"requirements":"追加する振る舞いと未決事項", "sources":["src/cart.py","src/checkout.py","docs/cart-contract.md"]}
 ```
 
-審査 ID がある場合は作業ツリー外の専用ディレクトリに必要な資料だけを相対パスを保ってコピーし、Write または apply_patch でその直下に `bundle.json` を作る。再検証時はコピー元に変更がないことも確かめる。
 source snapshot と run ID、schema version、snapshot/input digest を各出力へ結び付ける。新規 output directory だけを許可し、過去の成功結果を再使用しない。input/output/snapshot/error は追跡用に保存する。これらは対象 source を含むため repository に commit せず、適切な私的保存先を使う。
 
-hook の案内にある ID を `REVIEW_ID` に入れる。手動で ID なしのときだけ `--review-id REVIEW_ID` を省く。run と verify は別のコマンドとして実行する。古い開示形式の記録は再利用できない。
-
 ```sh
-tdd-review-check run --bundle FILE --runtime RUNTIME --output DIR --review-id REVIEW_ID
+tdd-review-check run --bundle FILE --runtime RUNTIME --output DIR
 tdd-review-check verify --bundle FILE --output DIR
 ```
 

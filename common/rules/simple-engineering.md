@@ -6,6 +6,7 @@
 <!-- simple-engineering-invariants:start -->
 ## Mandatory invariants
 
+- 着手時と完了前に利用目的と成功条件を照合する. 自動化は通常の操作から目的の処理まで通して検証し,指示文の追加や設定の存在だけで完了としない. 未合意のコスト制約で目的を弱めず,不足は修正して再検証する.
 - 識別可能なroot causeがあるfailureは原因を修正する. fallback,retry,catch-all,alternate pathで症状だけを消さない. これらは要件または既存contractが回復動作として要求する場合だけ追加する.
 - fallbackによってerrorまたはtest failureが見えなくなっただけではbug fixとみなさない.
 - backward compatibilityは既存consumer,released public contract,persisted data,explicit compatibility requirementのいずれかがあり,同一変更でconsumerまたはdataを移行できない具体的理由がある場合だけ追加する. 未リリースでconsumerがないbehaviorへcompatibility layerやshimを足さない.

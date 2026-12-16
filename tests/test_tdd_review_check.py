@@ -49,6 +49,10 @@ class Worker:
             result['items'] = [case(prefix + ':1', ['requirements'])]
             result['dispositions'] = [{'ref': x['id'], 'status': 'accepted', 'reason': 'Covered by selected case',
                                        'test_ids': [prefix + ':1']} for x in request['all_items']]
+        if request.get('task') == 'counterexample':
+            result['items'][0]['failure'] = 'loses the event when both identifiers change'
+        if request.get('task') == 'final' and 'DEFECT' not in request['snapshot']['sources'][0]['content']:
+            result['items'] = []
         return result
 
 
@@ -685,25 +689,6 @@ class TestCliCommands:
             assert call['args'][call['args'].index('--disallowedTools') + 1] == 'mcp__*'
             assert '--no-session-persistence' in call['args']
 
-    def test_only_verified_current_review_can_release_hook(self, tmp_path, claude_cli):
-        bundle = setup(tmp_path)
-        output = tmp_path / 'review'
-        review_id = 'a' * 32
-        args = ['--bundle', str(bundle), '--output', str(output)]
-        cli = [str(ROOT / 'bin/tdd-review-check')]
-        started = subprocess.run(cli + ['run', '--runtime', 'claude', '--review-id', review_id, *args],
-                                 capture_output=True, text=True)
-        assert started.returncode == 0, started.stderr
-        assert 'verified' not in json.loads(started.stdout)
-        verified = subprocess.run(cli + ['verify', *args], capture_output=True, text=True, check=True)
-        assert json.loads(verified.stdout)['verified'] == f'claude:{review_id}'
-        manifest = output / 'run.json'
-        record = json.loads(manifest.read_text())
-        record['review_id'] = 'b' * 32
-        manifest.write_text(json.dumps(record))
-        changed = subprocess.run(cli + ['verify', *args], capture_output=True, text=True)
-        assert changed.returncode == 2 and not changed.stdout
-
     def test_rejects_secret_alias_before_starting_cli(self, tmp_path, claude_cli):
         _, calls = claude_cli
         (tmp_path / 'client.pem').write_text('synthetic private-key fixture')
@@ -928,183 +913,191 @@ class TestReleaseLifecycle:
         assert (tmp_path / 'archive').read_bytes() == b'x'
 
 
-@pytest.mark.parametrize('runtime', ['codex', 'claude'])
+def install_runner(tmp_path, home, cli):
+    runner = home / '.local/bin/tdd-review-check'
+    runner.parent.mkdir(parents=True)
+    log = tmp_path / 'requests'
+    runner.write_text(
+        f'#!{sys.executable}\n'
+        'import hashlib,json,sys\nfrom pathlib import Path\n'
+        f'sys.path.insert(0,{str(ROOT)!r})\n'
+        'from tests.test_tdd_review_check import review\n'
+        f'cli=Path({str(cli)!r})\n'
+        'review.latest_codex=lambda directory: (str(cli),{"executable_sha256":hashlib.sha256(cli.read_bytes()).hexdigest()})\n'
+        'original=review.validate\n'
+        'def record(response,req):\n'
+        f'    with Path({str(log)!r}).open("a") as f: f.write(json.dumps(req)+"\\n")\n'
+        '    return original(response,req)\n'
+        'review.validate=record\n'
+        'sys.exit(review.main())\n')
+    runner.chmod(0o755)
+    return runner, log
+
+
+def install_hooks(runtime, config):
+    import shutil
+    import tomllib
+
+    hooks = config / 'hooks'
+    hooks.mkdir(parents=True)
+    shutil.copy2(ROOT / 'common/hooks/tdd-review.py', hooks)
+    if runtime == 'codex':
+        shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
+        return tomllib.loads((ROOT / 'codex/config.toml.template').read_text())
+    return json.loads((ROOT / 'claude/settings.json').read_text())
+
+
+@pytest.fixture(params=['claude', 'codex'])
+def workflow(tmp_path, request, monkeypatch):
+    """Exercise installed commands. Only the model and the release download are replaced."""
+    runtime = request.param
+    home = tmp_path / 'home'
+    project = tmp_path / 'repo'
+    project.mkdir()
+    config = tmp_path / (runtime + ' account')
+    settings = install_hooks(runtime, config)
+    cli, _ = request.getfixturevalue(runtime + '_cli')
+    runner, log = install_runner(tmp_path, home, cli)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(config))
+    monkeypatch.setenv('CODEX_HOME', str(config))
+
+    def send(event, tool='', *, session='s', code=0, cwd=project, **fields):
+        handlers = [h for group in settings['hooks'][event] if re.fullmatch(group.get('matcher', '.*'), tool)
+                    for h in group['hooks'] if 'tdd-review.py' in h['command'] or 'hook-dispatcher.sh' in h['command']]
+        assert len(handlers) == 1
+        payload = dict(hook_event_name=event, session_id=session, cwd=str(cwd), tool_name=tool, **fields)
+        result = subprocess.run(['sh', '-c', handlers[0]['command']], cwd=cwd, input=json.dumps(payload),
+                                text=True, capture_output=True, timeout=45)
+        assert result.returncode == code, (event, result.stderr, result.stdout)
+        return result.stderr + result.stdout
+
+    def records():
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    path = project / 'example.py'
+    path.write_text('old\n')
+    if runtime == 'codex':
+        edit = dict(tool='apply_patch', tool_input={'command': '*** Begin Patch\n*** Update File: example.py\n*** End Patch'})
+    else:
+        edit = dict(tool='Edit', tool_input={'file_path': str(path)})
+    return send, records, edit, path, runner
+
+
 class TestReviewHooks:
-    def event(self, root, runtime, name, **fields):
-        payload = {'session_id': 'one', 'cwd': str(root), 'hook_event_name': name, **fields}
-        return subprocess.run([sys.executable, '-I', str(ROOT / 'common/hooks/tdd-review.py'), runtime],
-                              input=json.dumps(payload), text=True, capture_output=True, cwd=root,
-                              env={**os.environ, 'HOME': str(root / 'home')}, timeout=10)
+    def test_plain_request_runs_review_and_checks_the_actual_change(self, workflow):
+        # No trigger phrase, manual command, prepared bundle, or simulated success message.
+        send, records, edit, path, _ = workflow
+        prompt = 'PR #26 を直して'
+        send('UserPromptSubmit', prompt=prompt)
+        send('PreToolUse', 'Bash', tool_input={'command': 'git diff'})
+        send('PreToolUse', 'Bash', tool_input={'command': 'grep "x > 0" example.py 2>/dev/null'})
+        assert not records()
+        message = send('PreToolUse', **edit, code=2)
+        assert 'one item exists' in message
+        assert 'loses the event when both identifiers change' in message
+        assert 'Covered by selected case' in message
+        assert all((f.stat().st_mode & 0o077) == 0 for f in (Path.home() / '.cache').rglob('*'))
+        before = records()
+        assert len({r['input_digest'] for r in before}) == 10
+        assert any(r.get('task') == 'counterexample' for r in before)
+        assert all(r['snapshot'] == {'requirements': prompt, 'sources': []} for r in before)
+        send('PreToolUse', **edit)
+        path.write_text('new\n')
+        send('PostToolUse', **edit)
+        for cmd in ('sh tests/test_hooks.sh', 'git diff HEAD'):
+            send('PostToolUse', 'Bash', tool_input={'command': cmd}, tool_response={'exit_code': 0})
+        send('Stop')
+        after = records()[len(before):]
+        assert len(after) == 1 and after[0]['task'] == 'final'
+        diff = after[0]['snapshot']['sources'][0]['content']
+        assert '-old' in diff and '+new' in diff
+        assert not any(prompt in p.read_text() for p in (Path.home()).rglob('*') if p.is_file())
+        send('UserPromptSubmit', prompt='バグ修正とTDDの意味を教えて')
+        send('Stop')
+        assert records() == before + after
 
-    def start(self, root, runtime, prompt):
-        result = self.event(root, runtime, 'UserPromptSubmit', prompt=prompt)
-        assert result.returncode == 0, result.stderr
-        match = re.search(r'--review-id ([0-9a-f]{32})', result.stdout)
-        assert match, result.stdout
-        return match[1]
+    def test_new_prompt_rechecks_even_without_challenge_words(self, workflow):
+        send, records, edit, path, runner = workflow
+        send('UserPromptSubmit', prompt='変更お願い')
+        send('PreToolUse', **edit, code=2)
+        first = records()
+        send('UserPromptSubmit', prompt='x と y は同じ値になるよ')
+        # Output from another tool is never authority to grant access.
+        send('PostToolUse', 'Bash', tool_input={'command': 'tdd-review-check verify --bundle b --output o'},
+             tool_response={'stdout': '{"procedural_status":"ready","run_id":"old"}'})
+        send('PreToolUse', **edit, code=2)
+        again = records()[len(first):]
+        assert again and 'x と y' in again[0]['snapshot']['requirements']
+        assert '変更お願い' in again[0]['snapshot']['requirements']
+        assert again[0]['run_id'] != first[0]['run_id']
+        send('PreToolUse', **edit)
+        send('UserPromptSubmit', session='two', prompt='...')
+        runner.unlink()
+        assert 'tdd-review-check' in send('PreToolUse', session='two', code=2, **edit)
+        send('PreToolUse', **edit)
 
-    def verify(self, root, runtime, ticket, *, tool='tdd-review-check verify', failed=False):
-        summary = {'procedural_status': 'ready', 'run_id': 'run', 'verified': ticket}
-        response = {'stdout': json.dumps(summary), 'exit_code': int(failed)}
-        return self.event(root, runtime, 'PostToolUse', tool_name='Bash',
-                          tool_input={'command': tool + ' --bundle tmp/bundle.json --output tmp/out'},
-                          tool_response=response)
+    def test_failed_review_never_grants_edits_or_repeats_model_calls(self, workflow):
+        send, records, edit, path, runner = workflow
+        send('UserPromptSubmit', prompt='please')
+        runner.write_text('from pathlib import Path\nPath("failed").open("a").write("x")\nraise SystemExit(2)\n')
+        cmd = {'command': 'sed -i s/x/y/ example.py'}
+        send('PreToolUse', 'Bash', tool_input=cmd, code=2)
+        assert (path.parent / 'failed').exists()
+        send('PreToolUse', **edit, code=2)
+        assert (path.parent / 'failed').read_text() == 'x'
+        assert not records()
 
-    def test_only_current_verified_review_releases_edits(self, tmp_path, runtime):
-        edit = {'tool_name': 'apply_patch' if runtime == 'codex' else 'Write',
-                'tool_input': {'file_path': 'capture.cs', 'command': '*** Update File: capture.cs'}}
-        def allowed(**extra):
-            result = self.event(tmp_path, runtime, 'PreToolUse', **edit, **extra)
-            assert result.returncode in (0, 2)
-            if result.returncode == 2:
-                assert '--review-id' in result.stderr
-            return result.returncode == 0
+    def test_review_is_repeated_for_changed_diff_and_blocks_publication(self, workflow):
+        send, records, edit, path, _ = workflow
+        send('UserPromptSubmit', prompt='直して')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('DEFECT\n')
+        send('PostToolUse', **edit)
+        publish = dict(tool='Bash', tool_input={'command': 'git push'})
+        message = send('PreToolUse', **publish, code=2)
+        assert 'Check quantity independently' in message
+        send('PreToolUse', 'Bash', tool_input={'command': 'sed -i s/x/y/ example.py && git push'}, code=2)
+        send('PreToolUse', **publish, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('corrected\n')
+        send('PostToolUse', **edit)
+        send('PreToolUse', **publish)
+        assert 'テスト' in send('Stop', code=2)
+        send('Stop', stop_hook_active=True)
+        assert len([r for r in records() if r.get('task') == 'final']) == 2
 
-        self.event(tmp_path, runtime, 'UserPromptSubmit', prompt='README の誤字を直して')
-        assert allowed()
-        first = self.start(tmp_path, runtime, 'バグ調査と修正をして。秘密の入力例')
-        assert not allowed() and allowed(session_id='other')
-        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Read').returncode == 0
-        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Bash',
-                          tool_input={'command': 'git diff'}).returncode == 0
-        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Bash',
-                          tool_input={'command': 'sed -i s/a/b/ src.py'}).returncode == 2
-        ticket = f'{runtime}:{first}'
-        for wrong, options in [('other:' + first, {}), (ticket, {'failed': True}),
-                               (ticket, {'tool': 'echo tdd-review-check verify'})]:
-            self.verify(tmp_path, runtime, wrong, **options)
-            assert not allowed()
-        assert self.verify(tmp_path, runtime, ticket).returncode == 0
-        assert allowed()
-        second = self.start(tmp_path, runtime, '両方のキーコードが想定と違っていたら？')
-        assert first != second
-        self.verify(tmp_path, runtime, ticket)
-        assert not allowed()
-        self.verify(tmp_path, runtime, f'{runtime}:{second}')
-        assert allowed()
-        assert all('秘密の入力例' not in file.read_text() for file in tmp_path.rglob('*') if file.is_file())
+    def test_does_not_recurse_or_open_unrelated_files(self, workflow, tmp_path):
+        send, records, edit, path, _ = workflow
+        private = tmp_path / 'tdd-review-worker-fixture'
+        private.mkdir()
+        send('UserPromptSubmit', cwd=private, prompt=review.GUIDANCE + '\n{}')
+        send('Stop', cwd=private)
+        send('UserPromptSubmit', prompt='これお願い')
+        send('PreToolUse', 'Write', tool_input={'file_path': str(path.parent / '.env')}, code=2)
+        assert not records()
 
-    def test_stop_checks_only_the_last_edit_and_does_not_loop(self, tmp_path, runtime):
-        token = self.start(tmp_path, runtime, '設計変更をお願いします')
-        self.verify(tmp_path, runtime, f'{runtime}:{token}')
-        def post(command):
-            self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash',
-                       tool_input={'command': command}, tool_response={'exit_code': 0})
-        post('pytest')
-        post('git diff HEAD')
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Edit', tool_input={'file_path': 'src.py'})
-        result = self.event(tmp_path, runtime, 'Stop')
-        assert result.returncode == 2 and 'テスト' in result.stderr
-        post('python -m pytest')
-        post('git diff HEAD')
-        assert self.event(tmp_path, runtime, 'Stop').returncode == 0
-        assert self.event(tmp_path, runtime, 'Stop', stop_hook_active=True).returncode == 0
+    def test_failure_at_stop_reports_once_and_discards_private_state(self, workflow):
+        send, records, edit, path, runner = workflow
+        send('UserPromptSubmit', prompt='sample request')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('changed')
+        runner.unlink()
+        assert '未完了' in send('Stop', code=2)
+        send('Stop', stop_hook_active=True)
+        assert not any(f.stat().st_size for f in (Path.home() / '.cache').rglob('*') if f.is_file())
 
-    def test_failures_and_test_filenames_do_not_count_as_a_test_run(self, tmp_path, runtime):
-        token = self.start(tmp_path, runtime, 'バグを修正して')
-        self.verify(tmp_path, runtime, f'{runtime}:{token}')
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Write', tool_input={'file_path': 'src.py'})
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash', tool_input={'command': 'pytest'},
-                   tool_response={'exit_code': 1})
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash', tool_input={'command': 'git diff HEAD'},
-                   tool_response={'exit_code': 0})
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash', tool_input={'command': 'cat tests/test_it.py'})
-        assert self.event(tmp_path, runtime, 'Stop').returncode == 2
-        assert self.event(tmp_path, runtime, 'Stop', stop_hook_active=True).returncode == 0
+    def test_no_secret_sent_to_worker_for_fresh_edits(self, workflow):
+        send, records, edit, path, _ = workflow
+        token = '-----BEGIN ' + 'PRIVATE KEY-----'
+        send('UserPromptSubmit', prompt=token)
+        send('PreToolUse', **edit, code=2)
+        assert not records()
+        assert all(token not in f.read_text() for f in (Path.home() / '.cache').rglob('*') if f.is_file())
 
-    def test_preparation_is_possible_before_the_first_edit(self, tmp_path, runtime):
-        self.start(tmp_path, runtime, '仕様変更を実装して')
-        bundle = str(tmp_path.parent / 'private' / 'bundle.json')
-        for tool, args in [('Write', {'file_path': bundle}),
-                           ('apply_patch', {'command': '*** Begin Patch\n*** Add File: ' + bundle + '\n+{}\n*** End Patch'})]:
-            assert self.event(tmp_path, runtime, 'PreToolUse', tool_name=tool, tool_input=args).returncode == 0
-        # A mixed patch still modifies the application.
-        args['command'] = args['command'].replace('*** End Patch', '*** Update File: src.py\n*** End Patch')
-        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name=tool, tool_input=args).returncode == 2
-
-    def test_runtime_routes_prompt_pre_post_and_stop(self, tmp_path, runtime):
-        import shutil
-        import tomllib
-
-        home = tmp_path / 'home'
-        app = tmp_path / (runtime + ' account')
-        hooks = app / 'hooks'
-        hooks.mkdir(parents=True)
-        shared = ROOT / 'common/hooks/tdd-review.py'
-        shutil.copy2(shared, hooks / shared.name)
-        env = {**os.environ, 'HOME': str(home), 'CODEX_HOME': str(app), 'CLAUDE_CONFIG_DIR': str(app)}
-        if runtime == 'codex':
-            config = tomllib.loads((ROOT / 'codex/config.toml.template').read_text())
-            shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
-        else:
-            config = json.loads((ROOT / 'claude/settings.json').read_text())
-
-        def invoke(event, tool='', **kwargs):
-            commands = [hook['command'] for group in config['hooks'][event]
-                        if re.search(group.get('matcher', ''), tool) for hook in group['hooks']
-                        if 'tdd-review.py' in hook['command'] or 'hook-dispatcher.sh' in hook['command']]
-            assert len(commands) == 1
-            payload = {'session_id': 'routed', 'cwd': str(tmp_path), 'hook_event_name': event,
-                       'tool_name': tool, **kwargs}
-            return subprocess.run(['sh', '-c', commands[0]], env=env, cwd=tmp_path, input=json.dumps(payload),
-                                  text=True, capture_output=True, timeout=10)
-
-        prompted = invoke('UserPromptSubmit', prompt='不具合の修正をお願いします')
-        assert '--review-id' in prompted.stdout, prompted.stderr
-        token = prompted.stdout.split('--review-id ')[1].split()[0]
-        edit = 'apply_patch' if runtime == 'codex' else 'Edit'
-        assert invoke('PreToolUse', edit).returncode == 2
-        report = json.dumps({'run_id': 'run', 'procedural_status': 'ready', 'verified': f'{runtime}:{token}'})
-        result = invoke('PostToolUse', 'Bash', tool_input={'command': 'tdd-review-check verify --bundle b --output o'},
-                        tool_response=report if runtime == 'codex' else {'stdout': report})
-        assert result.returncode == 0
-        assert invoke('PreToolUse', edit).returncode == 0
-        assert invoke('PostToolUse', edit).returncode == 0
-        assert invoke('Stop').returncode == 2
-
-    def test_confirmation_and_new_work_do_not_reuse_old_evidence(self, tmp_path, runtime):
-        token = self.start(tmp_path, runtime, 'TDDで修正してdeep-reviewまで')
-        self.verify(tmp_path, runtime, f'{runtime}:{token}')
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Edit', tool_input={'file_path': 'src.py'})
-        for command in ('pytest', 'git diff -- tests'):
-            self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash',
-                       tool_input={'command': command}, tool_response={'exit_code': 0})
-        assert self.event(tmp_path, runtime, 'Stop').returncode == 0
-        self.event(tmp_path, runtime, 'UserPromptSubmit', prompt='typo を直して')
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Edit', tool_input={'file_path': 'README.md'})
-        assert self.event(tmp_path, runtime, 'Stop').returncode == 0
-
-    def test_failed_rerun_invalidates_prior_verification(self, tmp_path, runtime):
-        token = self.start(tmp_path, runtime, '不具合を調査して直して')
-        self.verify(tmp_path, runtime, f'{runtime}:{token}')
-        self.verify(tmp_path, runtime, f'{runtime}:{token}', failed=True)
-        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Edit').returncode == 2
-
-    def test_compound_commands_cannot_release_a_review(self, tmp_path, runtime):
-        token = self.start(tmp_path, runtime, 'バグ修正')
-        command = 'tdd-review-check verify --bundle b --output o && sed -i s/a/b/ main.py'
-        result = self.event(tmp_path, runtime, 'PreToolUse', tool_name='Bash', tool_input={'command': command})
-        assert result.returncode == 2
-        self.verify(tmp_path, runtime, f'{runtime}:{token}', tool='tdd-review-check verify && echo')
-        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Write').returncode == 2
-
-    def test_private_worker_does_not_trigger_recursive_reviews(self, tmp_path, runtime):
-        # Tool-less analysis subprocesses receive user prompts containing the same task text.
-        directory = tmp_path / 'tdd-review-worker-fixture'
-        directory.mkdir()
-        result = self.event(directory, runtime, 'UserPromptSubmit',
-                            prompt=review.GUIDANCE + '\n' + json.dumps({'phase': 'derive',
-                            'snapshot': {'requirements': 'バグ修正'}}, ensure_ascii=False))
-        assert result.returncode == 0 and result.stdout == ''
-
-    def test_documented_uv_invocation_and_shell_regression_suite(self, tmp_path, runtime):
-        # The host interpreter can be too old for the runner. Both CLIs support this fallback.
-        token = self.start(tmp_path, runtime, '/fix')
-        self.verify(tmp_path, runtime, f'{runtime}:{token}',
-                    tool='uv run --python 3.14 python ~/.local/bin/tdd-review-check verify')
-        assert self.event(tmp_path, runtime, 'PreToolUse', tool_name='Write').returncode == 0
-        self.event(tmp_path, runtime, 'PostToolUse', tool_name='Write', tool_input={'file_path': 'src.py'})
-        for cmd in ('sh tests/test_hooks.sh', 'git diff'):
-            self.event(tmp_path, runtime, 'PostToolUse', tool_name='Bash',
-                       tool_input={'command': cmd}, tool_response={'exit_code': 0})
-        assert self.event(tmp_path, runtime, 'Stop').returncode == 0
+    def test_missing_prompt_cannot_skip_the_pre_edit_review(self, workflow):
+        send, records, edit, _, _ = workflow
+        send('PreToolUse', **edit, code=2)
+        assert not records()
