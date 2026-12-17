@@ -1048,7 +1048,8 @@ class TestReviewHooks:
         assert (path.parent / 'failed').read_text() == 'x'
         assert not records()
 
-    def test_review_is_repeated_for_changed_diff_and_blocks_publication(self, workflow):
+    @pytest.mark.parametrize('workflow,stop_code', [('claude', 0), ('codex', 2)], indirect=['workflow'])
+    def test_review_is_repeated_for_changed_diff_and_blocks_publication(self, workflow, stop_code):
         send, records, edit, path, _ = workflow
         send('UserPromptSubmit', prompt='直して')
         send('PreToolUse', **edit, code=2)
@@ -1064,7 +1065,8 @@ class TestReviewHooks:
         path.write_text('corrected\n')
         send('PostToolUse', **edit)
         send('PreToolUse', **publish)
-        assert 'テスト' in send('Stop', code=2)
+        message = send('Stop', code=stop_code)
+        assert 'テスト' in (message if stop_code else json.loads(message)['systemMessage'])
         send('Stop', stop_hook_active=True)
         assert len([r for r in records() if r.get('task') == 'final']) == 2
 
@@ -1078,6 +1080,7 @@ class TestReviewHooks:
         send('PreToolUse', 'Write', tool_input={'file_path': str(path.parent / '.env')}, code=2)
         assert not records()
 
+    @pytest.mark.parametrize('workflow', ['codex'], indirect=True)
     def test_failure_at_stop_reports_once_and_discards_private_state(self, workflow):
         send, records, edit, path, runner = workflow
         send('UserPromptSubmit', prompt='sample request')
@@ -1101,3 +1104,73 @@ class TestReviewHooks:
         send, records, edit, _, _ = workflow
         send('PreToolUse', **edit, code=2)
         assert not records()
+
+
+@pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+class TestClaudeReviewStop:
+    def test_active_stop_preserves_findings_until_corrected(self, workflow):
+        send, records, edit, path, _ = workflow
+        send('UserPromptSubmit', prompt='直して')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('DEFECT\n')
+        publish = dict(tool='Bash', tool_input={'command': 'gh pr create'})
+        warning = json.loads(send('Stop', stop_hook_active=True))
+        assert list(warning) == ['systemMessage']
+        assert 'Check quantity independently' in warning['systemMessage']
+        assert 'Check quantity independently' in send('PreToolUse', **publish, code=2)
+
+        send('PreToolUse', **edit)
+        path.write_text('corrected\n')
+        send('PreToolUse', **publish)
+        diffs = [r['snapshot']['sources'][0]['content'] for r in records() if r.get('task') == 'final']
+        assert len(diffs) == 2
+        assert '-old' in diffs[1] and '+corrected' in diffs[1]
+
+    @pytest.mark.parametrize('first_event', ['Stop', 'PreToolUse'])
+    def test_failed_review_warns_without_restarting_and_blocks_pr_until_session_end(self, workflow, first_event):
+        send, _, edit, path, runner = workflow
+        send('UserPromptSubmit', prompt='直して')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('changed\n')
+        runner.write_text('from pathlib import Path\nPath("failed").open("a").write("x")\nraise SystemExit(2)\n')
+        publish = dict(tool='Bash', tool_input={'command': 'gh pr create'})
+        if first_event == 'PreToolUse':
+            assert '未完了' in send('PreToolUse', **publish, code=2)
+        assert '未完了' in json.loads(send('Stop'))['systemMessage']
+        send('Stop', stop_hook_active=True)
+        assert '未完了' in send('PreToolUse', **publish, code=2)
+        assert (path.parent / 'failed').read_text() == 'x'
+        send('SessionEnd', reason='clear')
+        assert not any(f.stat().st_size for f in (Path.home() / '.cache').rglob('*') if f.is_file())
+
+    def test_follow_up_does_not_launch_design_review_on_read_or_stop(self, workflow):
+        send, records, edit, path, _ = workflow
+        send('UserPromptSubmit', prompt='直して')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('DEFECT\n')
+        before = records()
+        send('UserPromptSubmit', prompt='条件を訂正')
+        send('PreToolUse', 'Bash', tool_input={'command': 'git diff'})
+        assert '未完了' in json.loads(send('Stop', stop_hook_active=True))['systemMessage']
+        assert records() == before
+        send('PreToolUse', **edit, code=2)
+        assert '条件を訂正' in records()[-1]['snapshot']['requirements']
+
+    def test_only_worktree_changes_reach_review_even_after_cached_diff(self, workflow):
+        send, records, edit, path, _ = workflow
+        subprocess.run(['git', 'init', '-q'], cwd=path.parent, check=True)
+        send('UserPromptSubmit', prompt='直して')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('index only\n')
+        subprocess.run(['git', 'add', 'example.py'], cwd=path.parent, check=True)
+        path.write_text('worktree only\n')
+        send('PostToolUse', 'Bash', tool_input={'command': 'git diff --cached'})
+        send('PostToolUse', 'Bash', tool_input={'command': 'pytest'})
+        assert not send('Stop')
+        diff = records()[-1]['snapshot']['sources'][0]['content']
+        assert '-old' in diff and '+worktree only' in diff and 'index only' not in diff
+        assert subprocess.check_output(['git', 'show', ':example.py'], cwd=path.parent) == b'index only\n'

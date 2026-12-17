@@ -149,6 +149,16 @@
         ]
       }
     ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude"
+          }
+        ]
+      }
+    ],
     "PreCompact": [
       {
         "hooks": [

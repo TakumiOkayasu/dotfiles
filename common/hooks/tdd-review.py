@@ -128,35 +128,53 @@ def design(state: dict, runtime: str) -> int:
     return block('独立審査が完了しました。以下を照合し、必要な修正を反映して編集を再発行してください。\n' + summary)
 
 
-def final(state: dict, runtime: str, root: Path) -> str:
+def worktree_diff(state: dict, root: Path) -> str:
     parts = []
     for name, original in state.get('originals', {}).items():
         current = read_text(root, name)
         parts.extend(difflib.unified_diff(original.splitlines(True), current.splitlines(True),
                                           fromfile='a/' + name, tofile='b/' + name))
-    diff = ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n' for line in parts)
+    return ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n' for line in parts)
+
+
+def final(state: dict, runtime: str, root: Path) -> str | None:
+    """Return None for no change, an empty string for a clean review, or a blocking reason."""
+    diff = worktree_diff(state, root)
     if not diff:
-        return ''
+        return None
+    if 'tests' not in state:
+        return state.get('blocked') or '独立審査未完了。依頼の変更後に設計を再審査していません。'
     fingerprint = hashlib.sha256(diff.encode()).hexdigest()
-    if state.get('checked') != fingerprint:
+    if state.get('failed') == fingerprint:
+        return '独立審査未完了。審査環境を確認し、新しい依頼または編集後に再審査してください。'
+    if state.get('checked') == fingerprint:
+        return state['findings']
+    try:
         result = run_review(runtime, requirements=state['requirements'], tests=state['tests'], diff=diff)
         state['findings'] = '\n'.join(result['findings'])
-        state['checked'] = fingerprint
+    except REVIEW_ERRORS as error:
+        if runtime == 'claude':
+            state['failed'] = fingerprint
+        return f'独立審査未完了。{error}'
+    state['checked'] = fingerprint
     return state['findings']
 
 
 def stop(event: dict, state: dict, runtime: str, root: Path) -> int:
     issues = []
-    if state.get('originals'):
-        try:
-            findings = final(state, runtime, root)
-        except REVIEW_ERRORS as error:  # Stop may retry once; never claim successful review.
-            findings = f'独立審査未完了。{error}'
+    try:
+        findings = final(state, runtime, root)
+    except REVIEW_ERRORS as error:
+        findings = f'独立審査未完了。{error}'
+    if findings:
+        issues.append('独立レビュー\n' + findings)
+    if findings is not None and (not state.get('tested') or not state.get('diff')):
+        issues.append('最終編集後のテストまたは差分確認を記録できませんでした。')
+    if runtime == 'claude' and issues:
+        print(json.dumps({'systemMessage': '\n'.join(issues)[:5000]}, ensure_ascii=False))
         if findings:
-            issues.append('独立レビューの指摘\n' + findings)
-        if not state.get('tested') or not state.get('diff'):
-            issues.append('最終編集後のテストと差分確認が不足しています。未確認事項を明記してください。')
-    if issues and not event.get('stop_hook_active'):
+            return 0
+    elif issues and not event.get('stop_hook_active'):
         return block('\n'.join(issues))
     state.clear()
     return 0
@@ -168,16 +186,19 @@ def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) ->
     cmd = args.get('command', '').strip() if tool == 'Bash' else ''
     if event['hook_event_name'] == 'PreToolUse':
         paths = edit_paths(tool, args, cwd, root)
-        if paths and PUBLISH.search(cmd):
+        publishing = PUBLISH.search(cmd)
+        if paths and publishing:
             return block('編集とコミット・公開は別の操作に分けてください。')
-        if paths and 'tests' not in state:
+        if 'tests' not in state and (paths or (publishing and state.get('originals'))):
             return design(state, runtime)
+        if paths:
+            state.pop('failed', None)
+            state.update(tested=False, diff=False)
         for name in paths:
             originals = state.setdefault('originals', {})
             if name not in originals:
                 originals[name] = read_text(root, name)
-            state.update(tested=False, diff=False)
-        if PUBLISH.search(cmd):
+        if publishing:
             findings = final(state, runtime, root)
             if findings:
                 return block(findings)
@@ -194,6 +215,9 @@ def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) ->
 
 
 def handle(event: dict, state: dict, runtime: str, root: Path, cwd: Path) -> int:
+    if event['hook_event_name'] == 'SessionEnd':
+        state.clear()
+        return 0
     if event['hook_event_name'] == 'UserPromptSubmit':
         prompt = '\n'.join(filter(None, (state.get('requirements'), event.get('prompt'))))
         originals = state.get('originals')
@@ -210,7 +234,7 @@ def handle(event: dict, state: dict, runtime: str, root: Path, cwd: Path) -> int
                 event.get('tool_name'), event.get('tool_input') or {}, cwd, root):
             return block('依頼を確認できません。編集前にこの作業ツリーで依頼を送信してください。')
         return 0
-    if 'originals' in state and 'tests' not in state and not state.get('blocked'):
+    if runtime == 'codex' and 'originals' in state and 'tests' not in state and not state.get('blocked'):
         if event['hook_event_name'] in ('PreToolUse', 'Stop'):
             return design(state, runtime)
     if event['hook_event_name'] == 'Stop':
