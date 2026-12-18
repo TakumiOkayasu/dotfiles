@@ -96,7 +96,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude",
-            "timeout": 3600
+            "timeout": 4200
           }
         ]
       }

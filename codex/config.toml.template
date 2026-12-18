@@ -48,7 +48,7 @@ matcher = "Bash|Read|Edit|Write|MultiEdit|apply_patch|ApplyPatch"
 [[hooks.PreToolUse.hooks]]
 type = "command"
 command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh\" pre-tool-use"
-timeout = 3600
+timeout = 4200
 statusMessage = "Checking tool safety"
 
 [[hooks.PostToolUse]]
