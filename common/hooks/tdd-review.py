@@ -47,14 +47,48 @@ def run_review(runtime: str, **payload) -> dict:
         raise ValueError('秘密情報の可能性があるため審査へ送信できません。')
     if len(data) > LIMIT:
         raise ValueError('審査入力が 256 KiB を超えました。対象を分割してください。')
-    result = subprocess.run([python, '-I', str(runner), 'auto', '--runtime', runtime],
-                            input=data, capture_output=True, timeout=420 if 'diff' in payload else 3400)
+    final_review = 'diff' in payload
+    stage = '最終審査' if final_review else '設計審査'
+    try:
+        result = subprocess.run([python, '-I', str(runner), 'auto', '--runtime', runtime],
+                                input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=420 if final_review else 3400)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f'{stage}がタイムアウトしました ({error.timeout} 秒)。') from error
+    # Keep the exact marker check. Malformed or ambiguous output must never grant edits.
+    if (runtime == 'claude' and not final_review and result.returncode == 2
+            and result.stdout.strip() == b'{"status":"needs_clarification"}'):
+        raise NeedsClarification(PENDING)
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        report = None
     if result.returncode:
-        if (runtime == 'claude' and 'diff' not in payload and result.returncode == 2
-                and result.stdout.strip() == b'{"status":"needs_clarification"}'):
-            raise NeedsClarification(PENDING)
-        raise ValueError('tdd-review-check が失敗しました。要件・CLI 設定・実行環境を確認してください。')
-    return json.loads(result.stdout)
+        reason = failure_reason(result.returncode, report)
+        raise ValueError(f'{stage} ({runtime}) で失敗しました。{reason}')
+    if not valid_report(report, final_review):
+        raise ValueError(f'{stage}で tdd-review-check の応答形式が不正です。')
+    return report
+
+
+def valid_report(report: object, final_review: bool) -> bool:
+    if not isinstance(report, dict) or 'status' in report:
+        return False
+    if not final_review:
+        return all(isinstance(report.get(key), list) for key in ('tests', 'challenges'))
+    # Only [] means no findings. Joining a malformed string could also produce an empty message.
+    findings = report.get('findings')
+    return isinstance(findings, list) and all(isinstance(item, str) and item.strip() for item in findings)
+
+
+def failure_reason(exit_code: int, report: object) -> str:
+    """Only show a single bounded diagnostic from the runner."""
+    if exit_code == 2 and isinstance(report, dict) and report.get('status') == 'blocked':
+        reason = report.get('reason')
+        if (isinstance(reason, str) and 0 < len(reason) <= 300
+                and reason.isprintable() and not SENSITIVE.search(reason)):
+            return reason
+    return f'tdd-review-check (exit {exit_code}) から詳細を取得できません。'
 
 
 def patch_paths(patch: str) -> list:
@@ -156,7 +190,7 @@ def design(state: dict, runtime: str) -> int:
         print(json.dumps({'systemMessage': PENDING}, ensure_ascii=False))
         return 0
     except REVIEW_ERRORS as error:  # Keep failures sticky until a new request arrives.
-        state['blocked'] = f'独立審査未完了。{error} 訂正後の依頼で再審査します。'
+        state['blocked'] = f'独立審査未完了。{error}\n同じ依頼では再試行しません。次の依頼後に再審査します。'
         return block(state['blocked'])
     state['tests'] = tests
     # The pending edit was written before the parent could see the counterexamples.
@@ -300,16 +334,18 @@ def final(state: dict, runtime: str, root: Path) -> str | None:
     if 'tests' not in state:
         return state.get('blocked') or '独立審査未完了。依頼の変更後に設計を再審査していません。'
     if state.get('failed') == changes:
-        return '独立審査未完了。審査環境を確認し、新しい依頼または編集後に再審査してください。'
+        return state.get('failure_reason') or '独立審査未完了。新しい依頼または編集後に再審査してください。'
     if state.get('checked') == changes:
         return state['findings']
     try:
         result = run_review(runtime, requirements=state['requirements'], tests=state['tests'], diff=diff)
         state['findings'] = '\n'.join(result['findings'])
     except REVIEW_ERRORS as error:
+        message = f'独立審査未完了。{error}'
         if runtime == 'claude':
             state['failed'] = changes
-        return f'独立審査未完了。{error}'
+            state['failure_reason'] = message
+        return message
     state['checked'] = changes
     return state['findings']
 
@@ -377,6 +413,7 @@ def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) ->
                 return status
         if paths:
             state.pop('failed', None)
+            state.pop('failure_reason', None)
             state.update(tested=False, diff=False)
         for name in paths:
             originals = state.setdefault('originals', {})

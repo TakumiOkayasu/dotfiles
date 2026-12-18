@@ -579,17 +579,28 @@ class TestReviewPipeline:
             worker.close()
 
 class TestCliBoundary:
+    def test_auto_timeout_reports_only_duration(self, monkeypatch, capsys):
+        def timeout(runtime):
+            raise subprocess.TimeoutExpired(['private-command'], 300, output=b'private-output', stderr=b'private-error')
+
+        monkeypatch.setattr(review, 'automatic', timeout)
+        monkeypatch.setattr(sys, 'argv', ['tdd-review-check', 'auto', '--runtime', 'claude'])
+        assert review.main() == 2
+        out, err = capsys.readouterr()
+        assert json.loads(out) == {'status': 'blocked', 'reason': 'タイムアウト (300 秒)'}
+        assert 'private-' not in err
+
     def test_claude_is_fresh_toolless_and_not_in_project(self, tmp_path, monkeypatch):
         calls = []
         def fake(command, **kwargs):
             calls.append((command, kwargs))
-            request = json.loads(kwargs['input'].split('\n')[-1])
+            request = json.loads(kwargs['input'].splitlines()[-1])
             assert Path(kwargs['cwd']) != tmp_path
             assert list(Path(kwargs['cwd']).iterdir()) == []
             class Result:
                 returncode = 0
-                stderr = ''
-                stdout = json.dumps({'structured_output': Worker()(request)})
+                stderr = b''
+                stdout = json.dumps({'structured_output': Worker()(request)}).encode()
             return Result()
         monkeypatch.setattr(review.subprocess, 'run', fake)
         review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('claude'))
@@ -597,7 +608,7 @@ class TestCliBoundary:
             request = json.loads(kwargs['input'].splitlines()[-1])
             if request['phase'] == 'expectations':
                 assert request['snapshot']['sources'] == []
-                assert 'source.py' not in kwargs['input']
+                assert b'source.py' not in kwargs['input']
             assert not any(arg.split('=', 1)[0] in {'--model', '--effort'} for arg in command)
             assert command[command.index('--tools') + 1] == ''
             assert command[command.index('--disallowedTools') + 1] == 'mcp__*'
@@ -610,8 +621,8 @@ class TestCliBoundary:
             calls.append(args)
             class Result:
                 returncode = 1
-                stderr = 'unsupported flag'
-                stdout = '{}'
+                stderr = b'unsupported flag'
+                stdout = b'{}'
             return Result()
         monkeypatch.setattr(review.subprocess, 'run', fake)
         with pytest.raises(ValueError, match='CLI failed'):
@@ -1056,11 +1067,16 @@ class TestReviewHooks:
         assert len(records()) == 1
 
     @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
-    def test_invalid_runner_output_is_not_a_pending_review(self, workflow):
+    @pytest.mark.parametrize('output,code', [
+        ('null', 0), ('private-garbage', 0), ('{"status":"needs_clarification","reason":"private-body"}', 2),
+        ('{"status":"blocked","reason":"private-body\\nnext"}', 2),
+    ])
+    def test_invalid_runner_output_is_not_a_pending_review(self, workflow, output, code):
         send, _, edit, _, runner = workflow
-        runner.write_text('print("null")')
+        runner.write_text(f'print({output!r})\nraise SystemExit({code})\n')
         send('UserPromptSubmit', prompt='修正して')
-        send('PreToolUse', **edit, code=2)
+        message = send('PreToolUse', **edit, code=2)
+        assert '設計審査' in message and 'tdd-review-check' in message and 'private-' not in message
 
     def test_plain_request_runs_review_and_checks_the_actual_change(self, workflow):
         # No trigger phrase, manual command, prepared bundle, or simulated success message.
@@ -1114,13 +1130,41 @@ class TestReviewHooks:
         assert 'tdd-review-check' in send('PreToolUse', session='two', code=2, **edit)
         send('PreToolUse', **edit)
 
+    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+    @pytest.mark.parametrize('output,exit_code,reason', [
+        ('{"is_error":true,"api_error_status":429,"result":"private-body"}', 1, '利用制限 (HTTP 429)'),
+        ('{"is_error":true,"api_error_status":401}', 1, '認証'),
+        ('{"is_error":true,"api_error_status":403}', 1, 'アクセス拒否 (HTTP 403)'),
+        ('{"is_error":true,"subtype":"error_max_structured_output_retries"}', 1, '構造化出力'),
+        ('{"subtype":"error_max_turns","is_error":false}', 0, 'ターン数'),
+        ('{"is_error":true,"subtype":"private-body"}', 0, 'CLI reported an error'),
+        ('{"result":"private-body"}', 0, 'structured_output'),
+        ('private-body', 0, 'JSON'),
+        ('private-body', 7, 'exit 7'),
+    ])
+    def test_edit_replays_specific_failure_without_cli_text(self, workflow, claude_cli, output, exit_code, reason):
+        # Unreadable stderr must not hide a structured error or leak into the cached message.
+        send, _, edit, _, _ = workflow
+        cli, calls = claude_cli
+        cli.write_text(f'#!{sys.executable}\nimport sys\nfrom pathlib import Path\n'
+                       f'with Path({str(calls)!r}).open("a") as log: log.write("x")\n'
+                       f'print({output!r})\nsys.stderr.buffer.write(b"private-stderr\\xff")\nsys.exit({exit_code})\n')
+        send('UserPromptSubmit', prompt='修正して')
+        message = send('PreToolUse', **edit, code=2)
+        assert '設計審査' in message and reason in message
+        assert 'private-' not in message
+        assert send('PreToolUse', **edit, code=2) == message
+        assert calls.read_text() == 'x'
+        cache = Path.home() / '.cache/dotfiles/tdd-review'
+        assert all('private-' not in f.read_text() for f in cache.iterdir())
+
     def test_failed_review_never_grants_edits_or_repeats_model_calls(self, workflow):
         send, records, edit, path, runner = workflow
         send('UserPromptSubmit', prompt='please')
         runner.write_text('from pathlib import Path\nPath("failed").open("a").write("x")\nraise SystemExit(2)\n')
         cmd = {'command': 'sed -i s/x/y/ example.py'}
-        send('PreToolUse', 'Bash', tool_input=cmd, code=2)
-        assert (path.parent / 'failed').exists()
+        message = send('PreToolUse', 'Bash', tool_input=cmd, code=2)
+        assert 'tdd-review-check' in message and 'exit 2' in message
         send('PreToolUse', **edit, code=2)
         assert (path.parent / 'failed').read_text() == 'x'
         assert not records()
@@ -1183,8 +1227,45 @@ class TestReviewHooks:
         assert not records()
 
 
+@pytest.fixture
+def edited_workflow(workflow):
+    send, _, edit, path, _ = workflow
+    send('UserPromptSubmit', prompt='修正して')
+    send('PreToolUse', **edit, code=2)
+    send('PreToolUse', **edit)
+    path.write_text('changed')
+    return workflow
+
+
 @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
 class TestClaudeReviewStop:
+    def test_follow_up_design_failure_reaches_edit_and_stop_without_private_stderr(self, edited_workflow, claude_cli):
+        # An earlier change is still awaiting review when a new request starts.
+        send, _, edit, _, _ = edited_workflow
+        cli, _ = claude_cli
+        cli.write_text('#!/bin/sh\necho "error: unknown option private-argument" >&2\nexit 1\n')
+        send('UserPromptSubmit', prompt='続けて')
+        message = send('PreToolUse', **edit, code=2)
+        assert '未対応のオプション' in message and 'private-argument' not in message
+        assert message.strip() in json.loads(send('Stop'))['systemMessage']
+
+    def test_final_failure_keeps_validation_reason_through_stop_and_pr(self, edited_workflow, claude_cli):
+        send, records, _, _, _ = edited_workflow
+        cli, _ = claude_cli
+        cli.with_suffix('.json').write_text('{"run_id":"private-id"}')
+        warning = json.loads(send('Stop'))['systemMessage']
+        blocked = send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
+        for message in (warning, blocked):
+            assert '最終審査' in message and 'mismatched run_id' in message and 'private-id' not in message
+        assert sum(r.get('task') == 'final' for r in records()) == 1
+
+    @pytest.mark.parametrize('report', [{'findings': ''}, {'findings': [' ']}, {'status': 'blocked', 'findings': []}])
+    def test_invalid_final_report_cannot_approve_publication(self, edited_workflow, report):
+        send, _, _, _, runner = edited_workflow
+        runner.write_text(f'print({json.dumps(report)!r})')
+        message = send('PreToolUse', 'Bash', tool_input={'command': 'git push'}, code=2)
+        assert '最終審査' in message and '応答形式' in message
+
     def test_unknowns_cannot_reuse_an_earlier_pr_review(self, workflow, pr_repo, claude_cli):
         send, _, edit, path, _ = workflow
         git, publish = pr_repo
