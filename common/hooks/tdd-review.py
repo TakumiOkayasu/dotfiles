@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I
-"""Automatically review intent before edits, then review only the resulting changes."""
+"""Automatically review intent in the background, then review only the resulting changes."""
 from __future__ import annotations
 
 import difflib
@@ -11,8 +11,10 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 LIMIT = 256 * 1024
@@ -25,16 +27,12 @@ PR_CREATE = re.compile(r'(?:^|[;&|\n]\s*)gh\s+pr\s+create\b')
 TEST = re.compile(r'(?:^|[;&|]\s*)(?:uv run )?(?:python[\d.]* -m )?(?:pytest|unittest|vitest|jest|ctest|'
                   r'(?:npm|pnpm|bun|go|cargo|dotnet) (?:run )?test|(?:sh|bash|pwsh|python[\d.]*) [^\s;&|]*test[_-]\w+)\b')
 PRIVATE = re.compile(r'(^|/)(?:\.git/|\.env(?:\.|$)|\.ssh/)|secret|credential|\.pem$|\.key$', re.I)
-PENDING = '独立審査未完了。要件に未確定の点があります。ローカル編集は続行できます。公開前に要件を補足して再審査してください。'
+PENDING = '要件に未確定の点があります。'
 
 
 def block(message: str) -> int:
     sys.stderr.write(message[:5000] + '\n')
     return 2
-
-
-class NeedsClarification(ValueError):
-    """Only the automatic Claude design review can defer a decision."""
 
 
 def run_review(runtime: str, **payload) -> dict:
@@ -55,10 +53,10 @@ def run_review(runtime: str, **payload) -> dict:
                                 timeout=420 if final_review else 3400)
     except subprocess.TimeoutExpired as error:
         raise ValueError(f'{stage}がタイムアウトしました ({error.timeout} 秒)。') from error
-    # Keep the exact marker check. Malformed or ambiguous output must never grant edits.
+    # Keep the exact marker check. Malformed output is a runner failure.
     if (runtime == 'claude' and not final_review and result.returncode == 2
             and result.stdout.strip() == b'{"status":"needs_clarification"}'):
-        raise NeedsClarification(PENDING)
+        raise ValueError(PENDING)
     try:
         report = json.loads(result.stdout)
     except ValueError:
@@ -175,26 +173,33 @@ def read_text(root: Path, name: str) -> str | None:
     return content
 
 
-def design(state: dict, runtime: str) -> int:
-    if state.get('blocked'):
-        return block(state['blocked'])
-    try:
-        result = run_review(runtime, requirements=state['requirements'])
-        tests = result['tests']
-        if not tests or not result['challenges']:
-            raise ValueError('期待結果または反例がありません。')
-        summary = '\n'.join(f"- {c['failure']} ({c['outcome']}: {c['reason']})" for c in result['challenges'])
-        summary += '\n' + '\n'.join(f"- {t['when']} → {t['then']}" for t in tests)
-    except NeedsClarification:
-        state['pending'] = True
-        print(json.dumps({'systemMessage': PENDING}, ensure_ascii=False))
-        return 0
-    except REVIEW_ERRORS as error:  # Keep failures sticky until a new request arrives.
-        state['blocked'] = f'独立審査未完了。{error}\n同じ依頼では再試行しません。次の依頼後に再審査します。'
-        return block(state['blocked'])
-    state['tests'] = tests
-    # The pending edit was written before the parent could see the counterexamples.
-    return block('独立審査が完了しました。以下を照合し、必要な修正を反映して編集を再発行してください。\n' + summary)
+def design(runtime: str, requirements: str) -> tuple[list, str]:
+    result = run_review(runtime, requirements=requirements)
+    tests = result['tests']
+    if not tests or not result['challenges']:
+        raise ValueError('期待結果または反例がありません。')
+    summary = '\n'.join(f"- {c['failure']} ({c['outcome']}: {c['reason']})" for c in result['challenges'])
+    summary += '\n' + '\n'.join(f"- {t['when']} → {t['then']}" for t in tests)
+    return tests, summary
+
+
+def before_edit(state: dict, root: Path, paths: list) -> None:
+    originals = state.setdefault('originals', {})
+    for name in paths:
+        if name not in originals:
+            originals[name] = read_text(root, name)
+    state.update(tested=False, diff=False, edit=state.get('edit', 0) + 1)
+
+
+def notify_design(state: dict, summary: str | None) -> None:
+    if summary is None:
+        message = state['pending'] + ' ローカル編集は続行できます。PR 作成時に再審査します。'
+        context = '失敗理由を利用者に伝え、ローカル編集とテストを続けてください。PR 作成時に再審査します。手動実行やフック解除は不要です。'
+    else:
+        message = '独立審査の反例と期待結果を受け取りました。'
+        context = '以下は独立審査の参考資料です。反例と期待結果を要件と照合してください。\n' + summary
+    print(json.dumps({'systemMessage': message, 'hookSpecificOutput': {
+        'hookEventName': 'PostToolUse', 'additionalContext': context[:5000]}}, ensure_ascii=False))
 
 
 def blob_id(content: str | None) -> str:
@@ -209,10 +214,14 @@ def path_id(name: str) -> str:
     return hashlib.sha256(name.encode()).hexdigest()
 
 
-def worktree_diff(state: dict, root: Path) -> tuple[str, dict]:
+def read_worktree(state: dict, root: Path) -> dict:
+    return {name: read_text(root, name) for name in state.get('originals', {})}
+
+
+def worktree_diff(state: dict, files: dict) -> tuple[str, dict]:
     parts, changes = [], {}
     for name, original in state.get('originals', {}).items():
-        current = read_text(root, name)
+        current = files[name]
         if original == current:
             continue
         changes[path_id(name)] = [blob_id(original), blob_id(current)]
@@ -324,16 +333,13 @@ def verify_pr(root: Path, cmd: str, reviewed: dict) -> int:
     return 0
 
 
-def final(state: dict, runtime: str, root: Path) -> str | None:
+def final(state: dict, runtime: str, diff: str, changes: dict, *, creating_pr: bool) -> str | None:
     """Return None for no change, an empty string for a clean review, or a blocking reason."""
-    if state.get('pending'):
-        return PENDING
-    diff, changes = worktree_diff(state, root)
     if not diff:
         return None
     if 'tests' not in state:
         return state.get('blocked') or '独立審査未完了。依頼の変更後に設計を再審査していません。'
-    if state.get('failed') == changes:
+    if state.get('failed') == changes and (not creating_pr or state.get('failed_at_pr')):
         return state.get('failure_reason') or '独立審査未完了。新しい依頼または編集後に再審査してください。'
     if state.get('checked') == changes:
         return state['findings']
@@ -342,10 +348,9 @@ def final(state: dict, runtime: str, root: Path) -> str | None:
         state['findings'] = '\n'.join(result['findings'])
     except REVIEW_ERRORS as error:
         message = f'独立審査未完了。{error}'
-        if runtime == 'claude':
-            state['failed'] = changes
-            state['failure_reason'] = message
+        state.update(failed=changes, failure_reason=message, failed_at_pr=creating_pr)
         return message
+    state.pop('failed', None)
     state['checked'] = changes
     return state['findings']
 
@@ -371,22 +376,16 @@ def reviewed_changes(state: dict, findings: str | None) -> dict:
     return reviewed
 
 
-def stop(event: dict, state: dict, runtime: str, root: Path) -> int:
+def stop(state: dict, findings: str | None) -> int:
     issues = []
-    try:
-        findings = final(state, runtime, root)
-    except REVIEW_ERRORS as error:
-        findings = f'独立審査未完了。{error}'
     if findings:
         issues.append('独立レビュー\n' + findings)
     if findings is not None and (not state.get('tested') or not state.get('diff')):
         issues.append('最終編集後のテストまたは差分確認を記録できませんでした。')
-    if runtime == 'claude' and issues:
+    if issues:
         print(json.dumps({'systemMessage': '\n'.join(issues)[:5000]}, ensure_ascii=False))
         if findings:
             return 0
-    elif issues and not event.get('stop_hook_active'):
-        return block('\n'.join(issues))
     reviewed = reviewed_changes(state, findings)
     state.clear()
     if reviewed:
@@ -394,43 +393,12 @@ def stop(event: dict, state: dict, runtime: str, root: Path) -> int:
     return 0
 
 
-def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) -> int:
-    tool = event.get('tool_name')
-    args = event.get('tool_input') or {}
-    cmd = args.get('command', '').strip() if tool == 'Bash' else ''
-    if event['hook_event_name'] == 'PreToolUse':
-        paths = edit_paths(tool, args, cwd, root, runtime)
-        creating_pr = PR_CREATE.search(cmd)
-        publishing = creating_pr or GIT_PUBLISH.search(cmd)
-        if paths and publishing:
-            return block('編集とコミット・公開は別の操作に分けてください。')
-        if paths and not state.get('requirements') and not state.get('blocked'):
-            return block('依頼を確認できません。編集前にこの作業ツリーで依頼を送信してください。')
-        needs_design = 'tests' not in state and not state.get('pending')
-        if needs_design and (paths or (publishing and state.get('originals'))):
-            status = design(state, runtime)
-            if status:
-                return status
-        if paths:
-            state.pop('failed', None)
-            state.pop('failure_reason', None)
-            state.update(tested=False, diff=False)
-        for name in paths:
-            originals = state.setdefault('originals', {})
-            if name not in originals:
-                originals[name] = read_text(root, name)
-        if publishing:
-            findings = final(state, runtime, root)
-            if findings:
-                return block(findings)
-            if creating_pr:
-                reviewed = reviewed_changes(state, findings)
-                try:
-                    return verify_pr(root, cmd, reviewed)
-                except REVIEW_ERRORS as error:
-                    return block(f'PR の差分を確認できません。{error}')
-        return 0
-    if event['hook_event_name'] == 'PostToolUse':
+def record_event(event: dict, state: dict, cmd: str, paths: list, root: Path) -> int:
+    if paths:
+        if not state.get('requirements'):
+            return block(state.get('blocked') or '依頼を確認できません。編集前にこの作業ツリーで依頼を送信してください。')
+        before_edit(state, root, paths)
+    elif event['hook_event_name'] == 'PostToolUse':
         response = event.get('tool_response') or {}
         ok = (not (response.get('is_error') or response.get('exit_code') or response.get('interrupted'))
               if isinstance(response, dict) else not re.search(r'exited with code [1-9]', str(response)))
@@ -438,14 +406,9 @@ def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) ->
             state['tested'] = ok
         if re.match(r'git diff\b', cmd):
             state['diff'] = ok
-    return 0
-
-
-def handle(event: dict, state: dict, runtime: str, root: Path, cwd: Path) -> int:
-    if event['hook_event_name'] == 'SessionEnd':
+    elif event['hook_event_name'] == 'SessionEnd':
         state.clear()
-        return 0
-    if event['hook_event_name'] == 'UserPromptSubmit':
+    elif event['hook_event_name'] == 'UserPromptSubmit':
         prompt = '\n'.join(filter(None, (state.get('requirements'), event.get('prompt'))))
         reviewed = state.get('reviewed')
         originals = state.get('originals')
@@ -458,16 +421,127 @@ def handle(event: dict, state: dict, runtime: str, root: Path, cwd: Path) -> int
                 state['reviewed'] = reviewed
         if originals:
             state['originals'] = originals
-        return 0
-    if runtime == 'codex' and 'originals' in state and 'tests' not in state and not state.get('blocked'):
-        if event['hook_event_name'] in ('PreToolUse', 'Stop'):
-            return design(state, runtime)
-    if event['hook_event_name'] == 'Stop':
-        return stop(event, state, runtime, root)
-    return check_tool(event, state, runtime, root, cwd)
+    return 0
 
 
-def main(runtime: str) -> int:
+@contextmanager
+def locked_state(path: Path):
+    """Hold the session lock only while reading or committing local state."""
+    with path.open('a+') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.seek(0)
+        previous = stream.read()
+        state = json.loads(previous or '{}')
+        # Older sessions used a boolean for unknowns and blocked for runner failures.
+        if state.get('pending') is True:
+            state['pending'] = '独立審査未完了。' + PENDING
+        if state.get('blocked') and state.get('requirements'):
+            state['pending'] = state.pop('blocked').splitlines()[0]
+        yield state
+        updated = json.dumps(state, ensure_ascii=False) if state else ''
+        if updated != previous:
+            stream.seek(0)
+            stream.truncate()
+            stream.write(updated)
+
+
+def review_timeout(signum, frame) -> None:
+    # Fail closed before the CLI's 4200 s timeout, including time waiting for another reviewer.
+    raise TimeoutError('公開前の審査が制限時間を超えました。')
+
+
+@contextmanager
+def current_request(path: Path, worker):
+    # A new prompt replaces the worker lock, even for two identical prompts.
+    # Check its identity under the state lock before accepting any late result.
+    with locked_state(path) as state:
+        lock = path.with_suffix('.lock')
+        if not lock.exists() or not os.path.samefile(lock, worker.fileno()):
+            raise ValueError('審査中に依頼が変わりました。再審査が必要です。')
+        yield state
+
+
+def review_design(path: Path, worker, state: dict, runtime: str, event: str, creating_pr: bool) -> dict:
+    if 'tests' in state or not state.get('originals'):
+        return state
+    if creating_pr:
+        if state.get('design_retried'):
+            return state
+    elif not state.get('edit') or state.get('pending'):
+        return state
+
+    try:
+        tests, summary = design(runtime, state['requirements'])
+    except REVIEW_ERRORS as error:
+        summary = None
+        failure = f'独立審査未完了。{error}'
+    with current_request(path, worker) as current:
+        # Design depends only on the prompt. Preserve concurrent edits and test results.
+        if summary is None:
+            current['pending'] = failure
+            if creating_pr:
+                current['design_retried'] = True
+        else:
+            current.pop('pending', None)
+            current['tests'] = tests
+        if event == 'PostToolUse':
+            notify_design(current, summary)
+        elif event == 'Stop' and summary is None:
+            print(json.dumps({'systemMessage': current['pending']}, ensure_ascii=False))
+        return current
+
+
+def review_diff(path: Path, worker, state: dict, runtime: str, root: Path, cmd: str) -> int:
+    creating_pr = bool(PR_CREATE.search(cmd))
+    files = read_worktree(state, root)
+    diff, changes = worktree_diff(state, files)
+    findings = final(state, runtime, diff, changes, creating_pr=creating_pr)
+    status = 0
+    if creating_pr and not findings:
+        try:
+            status = verify_pr(root, cmd, reviewed_changes(state, findings))
+        except REVIEW_ERRORS as error:
+            status = block(f'PR の差分を確認できません。{error}')
+
+    with current_request(path, worker) as current:
+        if current.get('edit') != state.get('edit') or read_worktree(current, root) != files:
+            raise ValueError('審査中に差分が変わりました。再審査が必要です。')
+        for key in ('checked', 'findings', 'failed', 'failure_reason', 'failed_at_pr'):
+            if key in state:
+                current[key] = state[key]
+            else:
+                current.pop(key, None)
+        if not cmd:
+            return stop(current, findings)
+    return block(findings) if findings else status
+
+
+def review_job(path: Path, runtime: str, root: Path, event: str, cmd: str) -> int:
+    """Serialize reviewers, never editors. An interrupted process releases its lock."""
+    publishing = event == 'PreToolUse'
+    if publishing:
+        signal.signal(signal.SIGALRM, review_timeout)
+        signal.alarm(4100)
+    with path.with_suffix('.lock').open('a') as worker:
+        try:
+            flags = fcntl.LOCK_NB if event == 'PostToolUse' else 0
+            fcntl.flock(worker, fcntl.LOCK_EX | flags)
+        except BlockingIOError:
+            if event == 'PostToolUse':
+                return 0
+            raise
+        with current_request(path, worker) as state:
+            if state.get('blocked'):
+                return block(state['blocked']) if publishing else 0
+        state = review_design(path, worker, state, runtime, event, bool(publishing and PR_CREATE.search(cmd)))
+        if event == 'PostToolUse':
+            return 0
+        if state.get('pending'):
+            return block(state['pending']) if publishing else 0
+        return review_diff(path, worker, state, runtime, root, cmd if publishing else '')
+
+
+def main(runtime: str, *, design_only: bool) -> int:
     event = json.load(sys.stdin)
     session = event.get('session_id')
     if not session or not event.get('cwd') or not event.get('hook_event_name'):
@@ -482,26 +556,37 @@ def main(runtime: str) -> int:
     key = hashlib.sha256(json.dumps([runtime, session, str(root)]).encode()).hexdigest()
     directory = Path.home() / '.cache/dotfiles/tdd-review'
     path = directory / key
-    if event['hook_event_name'] != 'UserPromptSubmit' and not path.exists():
-        return handle(event, {}, runtime, root, cwd)
+    name = event['hook_event_name']
+    tool = event.get('tool_name')
+    args = event.get('tool_input') or {}
+    cmd = args.get('command', '').strip() if tool == 'Bash' else ''
+    paths = edit_paths(tool, args, cwd, root, runtime) if name == 'PreToolUse' else []
+    publishing = name == 'PreToolUse' and (PR_CREATE.search(cmd) or GIT_PUBLISH.search(cmd))
+    if paths and publishing:
+        return block('編集とコミット・公開は別の操作に分けてください。')
+    if name != 'UserPromptSubmit' and not path.exists():
+        if publishing and PR_CREATE.search(cmd):
+            return block('このセッションに審査済みの差分がありません。')
+        return record_event(event, {}, cmd, paths, root)
     os.umask(0o077)
     directory.mkdir(parents=True, exist_ok=True)
-    with path.open('a+') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        stream.seek(0)
-        previous = stream.read()
-        state = json.loads(previous or '{}')
-        status = handle(event, state, runtime, root, cwd)
-        updated = json.dumps(state, ensure_ascii=False) if state else ''
-        if updated != previous:
-            stream.seek(0)
-            stream.truncate()
-            stream.write(updated)
-    return status
+    if publishing or name == 'Stop' or (name == 'PostToolUse' and design_only):
+        try:
+            return review_job(path, runtime, root, name, cmd)
+        except REVIEW_ERRORS as error:
+            if publishing:
+                raise
+            if name == 'Stop':
+                print(json.dumps({'systemMessage': f'独立審査未完了。{error}'}, ensure_ascii=False))
+            return 0
+    with locked_state(path) as state:
+        if name in ('SessionEnd', 'UserPromptSubmit'):
+            path.with_suffix('.lock').unlink(missing_ok=True)
+        return record_event(event, state, cmd, paths, root)
 
 
 if __name__ == '__main__':
     try:
-        sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else 'codex'))
+        sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else 'codex', design_only=sys.argv[2:] == ['design']))
     except REVIEW_ERRORS as error:  # A failed hook must return a blocking exit status.
         sys.exit(block(f'独立審査未完了。{error}'))

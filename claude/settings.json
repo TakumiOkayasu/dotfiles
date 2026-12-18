@@ -96,7 +96,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude",
-            "timeout": 3600
+            "timeout": 4200
           }
         ]
       }
@@ -108,6 +108,12 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude"
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude design",
+            "async": true,
+            "timeout": 3600
           }
         ]
       }
@@ -144,7 +150,8 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude",
-            "timeout": 480
+            "async": true,
+            "timeout": 4200
           }
         ]
       }

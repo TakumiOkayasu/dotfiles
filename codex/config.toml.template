@@ -48,7 +48,7 @@ matcher = "Bash|Read|Edit|Write|MultiEdit|apply_patch|ApplyPatch"
 [[hooks.PreToolUse.hooks]]
 type = "command"
 command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh\" pre-tool-use"
-timeout = 3600
+timeout = 4200
 statusMessage = "Checking tool safety"
 
 [[hooks.PostToolUse]]
@@ -59,6 +59,12 @@ type = "command"
 command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh\" post-tool-use"
 timeout = 30
 statusMessage = "Recording session context and checking rules compliance"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/tdd-review.py\" codex design"
+async = true
+timeout = 3600
 
 [[hooks.UserPromptSubmit]]
 
@@ -91,6 +97,12 @@ type = "command"
 command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh\" stop"
 timeout = 480
 statusMessage = "Final rules compliance check"
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/tdd-review.py\" codex"
+async = true
+timeout = 4200
 
 [desktop]
 ambient-suggestions-enabled = true

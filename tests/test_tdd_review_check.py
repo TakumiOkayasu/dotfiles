@@ -9,6 +9,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -976,15 +978,22 @@ def workflow(tmp_path, request, monkeypatch):
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(config))
     monkeypatch.setenv('CODEX_HOME', str(config))
 
-    def send(event, tool='', *, session='s', code=0, cwd=project, **fields):
+    def send(event, tool='', *, session='s', code=0, cwd=project, background=None, **fields):
         handlers = [h for group in settings['hooks'][event] if re.fullmatch(group.get('matcher', '.*'), tool)
                     for h in group['hooks'] if 'tdd-review.py' in h['command'] or 'hook-dispatcher.sh' in h['command']]
-        assert len(handlers) == 1
+        if background is not None:
+            handlers = [h for h in handlers if h.get('async', False) == background]
+        assert handlers
+        if event == 'PreToolUse':
+            assert all(not h.get('async') for h in handlers)
         payload = dict(hook_event_name=event, session_id=session, cwd=str(cwd), tool_name=tool, **fields)
-        result = subprocess.run(['sh', '-c', handlers[0]['command']], cwd=cwd, input=json.dumps(payload),
-                                text=True, capture_output=True, timeout=45)
-        assert result.returncode == code, (event, result.stderr, result.stdout)
-        return result.stderr + result.stdout
+        output = ''
+        for handler in handlers:
+            result = subprocess.run(['sh', '-c', handler['command']], cwd=cwd, input=json.dumps(payload),
+                                    text=True, capture_output=True, timeout=45)
+            assert result.returncode == code, (event, result.stderr, result.stdout)
+            output += result.stderr + result.stdout
+        return output
 
     def records():
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -996,6 +1005,89 @@ def workflow(tmp_path, request, monkeypatch):
     else:
         edit = dict(tool='Edit', tool_input={'file_path': str(path)})
     return send, records, edit, path, runner
+
+
+def pause_runner(runner, project):
+    """Hold the real runner at a barrier until the test releases it."""
+    header, body = runner.read_text().split('\n', 1)
+    runner.write_text(
+        header + '\nfrom pathlib import Path\nimport time\n'
+        'with Path("started").open("a") as log: log.write("x")\n'
+        'while not Path("release").exists(): time.sleep(0.02)\n'
+        + body)
+
+    def wait_for_start():
+        deadline = time.monotonic() + 10
+        while not (project / 'started').exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+    return wait_for_start
+
+
+def test_async_design_does_not_hold_up_local_tools_or_repeat(workflow, pr_target):
+    """設計審査を止めたまま再編集とテストを進め、Stop と PR で結果を共有する。"""
+    send, records, edit, path, runner = workflow
+    git, publish = pr_target
+    send('UserPromptSubmit', prompt='直して')
+    assert not send('PreToolUse', **edit, background=False)
+    assert not records()
+    path.write_text('first\n')
+    wait = pause_runner(runner, path.parent)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        first = pool.submit(send, 'PostToolUse', **edit, background=True)
+        try:
+            wait()
+            pool.submit(send, 'PreToolUse', **edit).result(timeout=5)
+            path.write_text('second\n')
+            pool.submit(send, 'PostToolUse', 'Bash', tool_input={'command': 'pytest'},
+                        background=False).result(timeout=5)
+            pool.submit(send, 'PreToolUse', 'Bash', tool_input={'command': 'git diff'}).result(timeout=5)
+            duplicate = pool.submit(send, 'PostToolUse', **edit, background=True)
+            assert not duplicate.result(timeout=5)
+            git('commit', '-qam', 'second')
+            stop = pool.submit(send, 'Stop', background=True)
+            pr = pool.submit(publish, 0)
+            with pytest.raises(TimeoutError):
+                pr.result(timeout=0.5)
+        finally:
+            (path.parent / 'release').touch()
+        assert 'one item exists' in first.result()
+        stop.result()
+        pr.result()
+    assert (path.parent / 'started').read_text() == 'xx'
+    final, = [r for r in records() if r.get('task') == 'final']
+    diff = final['snapshot']['sources'][0]['content']
+    assert '-old' in diff and '+second' in diff and 'first' not in diff
+
+
+def test_stale_stop_cannot_clear_a_later_edit(workflow, pr_target):
+    """Stop の最終審査中に編集しても古い結果で PR を許可しない。"""
+    send, records, edit, path, runner = workflow
+    git, publish = pr_target
+    send('UserPromptSubmit', prompt='修正して')
+    send('PreToolUse', **edit)
+    path.write_text('first\n')
+    send('PostToolUse', **edit)
+    git('commit', '-qam', 'first')
+    wait = pause_runner(runner, path.parent)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stop = pool.submit(send, 'Stop', background=True)
+        try:
+            wait()
+            pool.submit(send, 'PreToolUse', **edit).result(timeout=5)
+            path.write_text('DEFECT\n')
+        finally:
+            (path.parent / 'release').touch()
+        stop.result()
+    assert 'Check quantity independently' in publish(2)
+    assert '-old' in records()[-1]['snapshot']['sources'][0]['content']
+
+
+def edit_cycle(send, **edit):
+    """Exercise both sides of a tool invocation and collect the background notice."""
+    assert not send('PreToolUse', **edit)
+    return send('PostToolUse', **edit)
 
 
 class TestReviewHooks:
@@ -1014,16 +1106,19 @@ class TestReviewHooks:
         runner.unlink()
         for command in (backup + ' && sed -i s/x/y/ example.py', backup.replace('$B/staged.patch', 'example.py'),
                         backup.replace('.claude/notes', 'app'), backup.replace('git diff', 'echo')):
-            assert 'tdd-review-check' in send('PreToolUse', 'Bash', tool_input={'command': command}, code=2)
+            send('UserPromptSubmit', prompt='修正')
+            assert 'tdd-review-check' in edit_cycle(send, tool='Bash', tool_input={'command': command})
         # Recovery must remain available after a hard runner failure.
         send('PreToolUse', 'Bash', tool_input={'command': backup})
         target = path.parent / '.claude/notes/recovery-task/staged.patch'
         target.parent.mkdir(parents=True)
         target.write_text('existing')
-        send('PreToolUse', 'Bash', tool_input={'command': backup}, code=2)
+        send('UserPromptSubmit', prompt='修正')
+        assert 'tdd-review-check' in edit_cycle(send, tool='Bash', tool_input={'command': backup})
         subprocess.run(['git', 'add', '-f', str(target)], cwd=path.parent, check=True)
         target.unlink()
-        send('PreToolUse', 'Bash', tool_input={'command': direct}, code=2)
+        send('UserPromptSubmit', prompt='修正')
+        assert 'tdd-review-check' in edit_cycle(send, tool='Bash', tool_input={'command': direct})
         target.symlink_to(path)
         assert 'リンク' in send('PreToolUse', 'Bash', tool_input={'command': backup}, code=2)
 
@@ -1034,20 +1129,23 @@ class TestReviewHooks:
         override = cli.with_suffix('.json')
         override.write_text('{"unknowns":["untrusted"],"items":[]}')
         send('UserPromptSubmit', prompt='修正して')
-        notice = json.loads(send('PreToolUse', **edit))['systemMessage']
+        notice = json.loads(edit_cycle(send, **edit))['systemMessage']
         assert '未確定' in notice and 'untrusted' not in notice
         path.write_text('intermediate\n')
-        assert not send('PreToolUse', **edit)
+        assert not edit_cycle(send, **edit)
         path.write_text('corrected\n')
-        assert '未確定' in json.loads(send('Stop', stop_hook_active=True))['systemMessage']
-        for command in ('git commit', 'git push', 'gh pr create'):
+        assert not send('Stop', stop_hook_active=True)
+        for command in ('git commit', 'git push'):
             assert '未確定' in send('PreToolUse', 'Bash', tool_input={'command': command}, code=2)
         assert len(records()) == 1
+        for _ in range(2):
+            assert '未確定' in send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
+        assert len(records()) == 2
         assert '秘密' in send('PreToolUse', 'Write', tool_input={'file_path': '.env'}, code=2)
         override.unlink()
         send('UserPromptSubmit', prompt='数量は1件ずつ増える')
         publish = dict(tool='Bash', tool_input={'command': 'git push'})
-        assert 'one item exists' in send('PreToolUse', **publish, code=2)
+        assert 'one item exists' in edit_cycle(send, **edit)
         send('PreToolUse', **publish)
         final = records()[-1]['snapshot']
         assert '数量は1件' in final['requirements']
@@ -1057,26 +1155,29 @@ class TestReviewHooks:
     @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
     @pytest.mark.parametrize('invalid', [{'unknowns': [None]}, {'unknowns': ['?'], 'run_id': 'stale'},
                                          {'unknowns': ['?'], 'items': [{}]}])
-    def test_malformed_unknowns_do_not_grant_edits(self, workflow, claude_cli, invalid):
+    def test_malformed_unknowns_do_not_approve_publication(self, workflow, claude_cli, invalid):
         send, records, edit, _, _ = workflow
         cli, _ = claude_cli
         cli.with_suffix('.json').write_text(json.dumps(invalid))
         send('UserPromptSubmit', prompt='修正して')
-        send('PreToolUse', **edit, code=2)
-        send('PreToolUse', **edit, code=2)
+        assert '設計審査' in edit_cycle(send, **edit)
+        assert not edit_cycle(send, **edit)
         assert len(records()) == 1
+        assert '設計審査' in send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
 
     @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
     @pytest.mark.parametrize('output,code', [
         ('null', 0), ('private-garbage', 0), ('{"status":"needs_clarification","reason":"private-body"}', 2),
         ('{"status":"blocked","reason":"private-body\\nnext"}', 2),
     ])
-    def test_invalid_runner_output_is_not_a_pending_review(self, workflow, output, code):
+    def test_invalid_runner_output_warns_and_blocks_pr(self, workflow, output, code):
         send, _, edit, _, runner = workflow
         runner.write_text(f'print({output!r})\nraise SystemExit({code})\n')
         send('UserPromptSubmit', prompt='修正して')
-        message = send('PreToolUse', **edit, code=2)
-        assert '設計審査' in message and 'tdd-review-check' in message and 'private-' not in message
+        message = edit_cycle(send, **edit)
+        blocked = send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
+        for diagnostic in (message, blocked):
+            assert '設計審査' in diagnostic and 'tdd-review-check' in diagnostic and 'private-' not in diagnostic
 
     def test_plain_request_runs_review_and_checks_the_actual_change(self, workflow):
         # No trigger phrase, manual command, prepared bundle, or simulated success message.
@@ -1086,7 +1187,11 @@ class TestReviewHooks:
         send('PreToolUse', 'Bash', tool_input={'command': 'git diff'})
         send('PreToolUse', 'Bash', tool_input={'command': 'grep "x > 0" example.py 2>/dev/null'})
         assert not records()
-        message = send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('new\n')
+        output = json.loads(send('PostToolUse', **edit))['hookSpecificOutput']
+        assert output['hookEventName'] == 'PostToolUse'
+        message = output['additionalContext']
         assert 'one item exists' in message
         assert 'loses the event when both identifiers change' in message
         assert 'Covered by selected case' in message
@@ -1095,9 +1200,6 @@ class TestReviewHooks:
         assert len({r['input_digest'] for r in before}) == 10
         assert any(r.get('task') == 'counterexample' for r in before)
         assert all(r['snapshot'] == {'requirements': prompt, 'sources': []} for r in before)
-        send('PreToolUse', **edit)
-        path.write_text('new\n')
-        send('PostToolUse', **edit)
         for cmd in ('sh tests/test_hooks.sh', 'git diff HEAD'):
             send('PostToolUse', 'Bash', tool_input={'command': cmd}, tool_response={'exit_code': 0})
         send('Stop')
@@ -1113,22 +1215,22 @@ class TestReviewHooks:
     def test_new_prompt_rechecks_even_without_challenge_words(self, workflow):
         send, records, edit, path, runner = workflow
         send('UserPromptSubmit', prompt='変更お願い')
-        send('PreToolUse', **edit, code=2)
+        edit_cycle(send, **edit)
         first = records()
         send('UserPromptSubmit', prompt='x と y は同じ値になるよ')
         # Output from another tool is never authority to grant access.
         send('PostToolUse', 'Bash', tool_input={'command': 'tdd-review-check verify --bundle b --output o'},
              tool_response={'stdout': '{"procedural_status":"ready","run_id":"old"}'})
-        send('PreToolUse', **edit, code=2)
+        edit_cycle(send, **edit)
         again = records()[len(first):]
         assert again and 'x と y' in again[0]['snapshot']['requirements']
         assert '変更お願い' in again[0]['snapshot']['requirements']
         assert again[0]['run_id'] != first[0]['run_id']
-        send('PreToolUse', **edit)
+        edit_cycle(send, **edit)
         send('UserPromptSubmit', session='two', prompt='...')
         runner.unlink()
-        assert 'tdd-review-check' in send('PreToolUse', session='two', code=2, **edit)
-        send('PreToolUse', **edit)
+        assert 'tdd-review-check' in edit_cycle(send, session='two', **edit)
+        edit_cycle(send, **edit)
 
     @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
     @pytest.mark.parametrize('output,exit_code,reason', [
@@ -1142,7 +1244,7 @@ class TestReviewHooks:
         ('private-body', 0, 'JSON'),
         ('private-body', 7, 'exit 7'),
     ])
-    def test_edit_replays_specific_failure_without_cli_text(self, workflow, claude_cli, output, exit_code, reason):
+    def test_edit_reports_specific_failure_once_without_cli_text(self, workflow, claude_cli, output, exit_code, reason):
         # Unreadable stderr must not hide a structured error or leak into the cached message.
         send, _, edit, _, _ = workflow
         cli, calls = claude_cli
@@ -1150,30 +1252,32 @@ class TestReviewHooks:
                        f'with Path({str(calls)!r}).open("a") as log: log.write("x")\n'
                        f'print({output!r})\nsys.stderr.buffer.write(b"private-stderr\\xff")\nsys.exit({exit_code})\n')
         send('UserPromptSubmit', prompt='修正して')
-        message = send('PreToolUse', **edit, code=2)
+        message = edit_cycle(send, **edit)
         assert '設計審査' in message and reason in message
         assert 'private-' not in message
-        assert send('PreToolUse', **edit, code=2) == message
+        assert not edit_cycle(send, **edit)
         assert calls.read_text() == 'x'
         cache = Path.home() / '.cache/dotfiles/tdd-review'
         assert all('private-' not in f.read_text() for f in cache.iterdir())
 
-    def test_failed_review_never_grants_edits_or_repeats_model_calls(self, workflow):
+    def test_failed_design_warns_once_then_retries_once_at_pr(self, workflow):
         send, records, edit, path, runner = workflow
         send('UserPromptSubmit', prompt='please')
         runner.write_text('from pathlib import Path\nPath("failed").open("a").write("x")\nraise SystemExit(2)\n')
         cmd = {'command': 'sed -i s/x/y/ example.py'}
-        message = send('PreToolUse', 'Bash', tool_input=cmd, code=2)
+        message = edit_cycle(send, tool='Bash', tool_input=cmd)
         assert 'tdd-review-check' in message and 'exit 2' in message
-        send('PreToolUse', **edit, code=2)
+        assert not edit_cycle(send, **edit)
+        assert not send('Stop')
         assert (path.parent / 'failed').read_text() == 'x'
+        for _ in range(2):
+            assert 'exit 2' in send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
+        assert (path.parent / 'failed').read_text() == 'xx'
         assert not records()
 
-    @pytest.mark.parametrize('workflow,stop_code', [('claude', 0), ('codex', 2)], indirect=['workflow'])
-    def test_review_is_repeated_for_changed_diff_and_blocks_publication(self, workflow, stop_code):
+    def test_review_is_repeated_for_changed_diff_and_blocks_publication(self, workflow):
         send, records, edit, path, _ = workflow
         send('UserPromptSubmit', prompt='直して')
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         path.write_text('DEFECT\n')
         send('PostToolUse', **edit)
@@ -1186,8 +1290,7 @@ class TestReviewHooks:
         path.write_text('corrected\n')
         send('PostToolUse', **edit)
         send('PreToolUse', **publish)
-        message = send('Stop', code=stop_code)
-        assert 'テスト' in (message if stop_code else json.loads(message)['systemMessage'])
+        assert 'テスト' in json.loads(send('Stop'))['systemMessage']
         send('Stop', stop_hook_active=True)
         assert len([r for r in records() if r.get('task') == 'final']) == 2
 
@@ -1201,23 +1304,14 @@ class TestReviewHooks:
         send('PreToolUse', 'Write', tool_input={'file_path': str(path.parent / '.env')}, code=2)
         assert not records()
 
-    @pytest.mark.parametrize('workflow', ['codex'], indirect=True)
-    def test_failure_at_stop_reports_once_and_discards_private_state(self, workflow):
-        send, records, edit, path, runner = workflow
-        send('UserPromptSubmit', prompt='sample request')
-        send('PreToolUse', **edit, code=2)
-        send('PreToolUse', **edit)
-        path.write_text('changed')
-        runner.unlink()
-        assert '未完了' in send('Stop', code=2)
-        send('Stop', stop_hook_active=True)
-        assert not any(f.stat().st_size for f in (Path.home() / '.cache').rglob('*') if f.is_file())
-
     def test_no_secret_sent_to_worker_for_fresh_edits(self, workflow):
         send, records, edit, path, _ = workflow
         token = '-----BEGIN ' + 'PRIVATE KEY-----'
         send('UserPromptSubmit', prompt=token)
         send('PreToolUse', **edit, code=2)
+        send('UserPromptSubmit', prompt='修正して')
+        path.write_text(token)
+        assert '機密' in send('PreToolUse', **edit, code=2)
         assert not records()
         assert all(token not in f.read_text() for f in (Path.home() / '.cache').rglob('*') if f.is_file())
 
@@ -1231,23 +1325,23 @@ class TestReviewHooks:
 def edited_workflow(workflow):
     send, _, edit, path, _ = workflow
     send('UserPromptSubmit', prompt='修正して')
-    send('PreToolUse', **edit, code=2)
     send('PreToolUse', **edit)
     path.write_text('changed')
+    send('PostToolUse', **edit)
     return workflow
 
 
 @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
 class TestClaudeReviewStop:
-    def test_follow_up_design_failure_reaches_edit_and_stop_without_private_stderr(self, edited_workflow, claude_cli):
+    def test_follow_up_design_failure_warns_once_without_private_stderr(self, edited_workflow, claude_cli):
         # An earlier change is still awaiting review when a new request starts.
         send, _, edit, _, _ = edited_workflow
         cli, _ = claude_cli
         cli.write_text('#!/bin/sh\necho "error: unknown option private-argument" >&2\nexit 1\n')
         send('UserPromptSubmit', prompt='続けて')
-        message = send('PreToolUse', **edit, code=2)
+        message = edit_cycle(send, **edit)
         assert '未対応のオプション' in message and 'private-argument' not in message
-        assert message.strip() in json.loads(send('Stop'))['systemMessage']
+        assert not send('Stop')
 
     def test_final_failure_keeps_validation_reason_through_stop_and_pr(self, edited_workflow, claude_cli):
         send, records, _, _, _ = edited_workflow
@@ -1257,7 +1351,7 @@ class TestClaudeReviewStop:
         blocked = send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
         for message in (warning, blocked):
             assert '最終審査' in message and 'mismatched run_id' in message and 'private-id' not in message
-        assert sum(r.get('task') == 'final' for r in records()) == 1
+        assert sum(r.get('task') == 'final' for r in records()) == 2
 
     @pytest.mark.parametrize('report', [{'findings': ''}, {'findings': [' ']}, {'status': 'blocked', 'findings': []}])
     def test_invalid_final_report_cannot_approve_publication(self, edited_workflow, report):
@@ -1302,9 +1396,9 @@ class TestClaudeReviewStop:
     def test_failed_review_warns_without_restarting_and_blocks_pr_until_session_end(self, workflow, first_event):
         send, _, edit, path, runner = workflow
         send('UserPromptSubmit', prompt='直して')
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         path.write_text('changed\n')
+        send('PostToolUse', **edit)
         runner.write_text('from pathlib import Path\nPath("failed").open("a").write("x")\nraise SystemExit(2)\n')
         publish = dict(tool='Bash', tool_input={'command': 'gh pr create'})
         if first_event == 'PreToolUse':
@@ -1312,29 +1406,28 @@ class TestClaudeReviewStop:
         assert '未完了' in json.loads(send('Stop'))['systemMessage']
         send('Stop', stop_hook_active=True)
         assert '未完了' in send('PreToolUse', **publish, code=2)
-        assert (path.parent / 'failed').read_text() == 'x'
+        assert (path.parent / 'failed').read_text() == ('xx' if first_event == 'Stop' else 'x')
         send('SessionEnd', reason='clear')
         assert not any(f.stat().st_size for f in (Path.home() / '.cache').rglob('*') if f.is_file())
 
     def test_follow_up_does_not_launch_design_review_on_read_or_stop(self, workflow):
         send, records, edit, path, _ = workflow
         send('UserPromptSubmit', prompt='直して')
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         path.write_text('DEFECT\n')
+        send('PostToolUse', **edit)
         before = records()
         send('UserPromptSubmit', prompt='条件を訂正')
         send('PreToolUse', 'Bash', tool_input={'command': 'git diff'})
         assert '未完了' in json.loads(send('Stop', stop_hook_active=True))['systemMessage']
         assert records() == before
-        send('PreToolUse', **edit, code=2)
+        edit_cycle(send, **edit)
         assert '条件を訂正' in records()[-1]['snapshot']['requirements']
 
     def test_only_worktree_changes_reach_review_even_after_cached_diff(self, workflow):
         send, records, edit, path, _ = workflow
         subprocess.run(['git', 'init', '-q'], cwd=path.parent, check=True)
         send('UserPromptSubmit', prompt='直して')
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         path.write_text('index only\n')
         subprocess.run(['git', 'add', 'example.py'], cwd=path.parent, check=True)
@@ -1348,8 +1441,8 @@ class TestClaudeReviewStop:
 
 
 @pytest.fixture
-def pr_repo(workflow, tmp_path, monkeypatch):
-    send, _, edit, path, _ = workflow
+def pr_target(workflow, tmp_path, monkeypatch):
+    send, _, _, path, _ = workflow
 
     def git(*args):
         return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org', *args],
@@ -1384,10 +1477,56 @@ printf '{"data":{"repository":{"base":{"target":{"oid":"%s"}},"head":{"target":{
     def publish(code, session='s', cmd='gh pr create --base main --head topic --fill'):
         return send('PreToolUse', 'Bash', tool_input={'command': cmd}, code=code, session=session)
 
-    send('UserPromptSubmit', prompt='直して')
-    send('PreToolUse', **edit, code=2)
-    send('PreToolUse', **edit)
     return git, publish
+
+
+@pytest.fixture
+def pr_repo(workflow, pr_target):
+    send, _, edit, _, _ = workflow
+    send('UserPromptSubmit', prompt='直して')
+    edit_cycle(send, **edit)
+    return pr_target
+
+
+@pytest.mark.parametrize('failure_at', ['design', 'final'])
+def test_pr_recovers_only_unfinished_review_from_first_original(workflow, pr_target, failure_at):
+    """審査が復旧したら、最初の編集前からの差分を PR 作成時に一度だけ確認する。"""
+    send, records, edit, path, runner = workflow
+    git, publish = pr_target
+    send('UserPromptSubmit', prompt='直して')
+    offline = runner.with_suffix('.offline')
+    if failure_at == 'design':
+        runner.rename(offline)
+    notice = json.loads(edit_cycle(send, **edit))
+    assert 'permissionDecision' not in notice['hookSpecificOutput']
+    path.write_text('intermediate\n')
+    git('add', path.name)
+    assert not send('PreToolUse', **edit)
+    path.write_text('corrected\n')
+    if failure_at == 'final':
+        runner.rename(offline)
+        assert '未完了' in json.loads(send('Stop'))['systemMessage']
+    else:
+        assert '続行' in notice['systemMessage']
+        assert not send('Stop')
+    before = records()
+    offline.rename(runner)
+    # A staged intermediate version still cannot pass when the runner recovers.
+    git('commit', '-qm', 'intermediate')
+    assert '一致' in publish(2)
+    git('commit', '-qam', 'corrected')
+    publish(0)
+    after = records()[len(before):]
+    assert after[-1]['task'] == 'final'
+    assert sum(r.get('task') == 'final' for r in after) == 1
+    if failure_at == 'final':
+        assert len(after) == 1
+    else:
+        assert any(r.get('task') == 'counterexample' for r in after)
+    diff = after[-1]['snapshot']['sources'][0]['content']
+    assert '-old' in diff and '+corrected' in diff and 'intermediate' not in diff
+    publish(0)
+    assert records() == before + after
 
 
 @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
@@ -1429,7 +1568,7 @@ class TestPullRequestReview:
         git('commit', '-qam', 'reviewed')
         send('Stop')
         before = records()
-        cache = list((Path.home() / '.cache/dotfiles/tdd-review').iterdir())
+        cache = [f for f in (Path.home() / '.cache/dotfiles/tdd-review').iterdir() if f.stat().st_size]
         assert len(cache) == 1
         saved = cache[0].read_text()
         assert all(value not in saved for value in ('example.py', '直して', 'reviewed\\n', 'old\\n'))
@@ -1502,7 +1641,7 @@ def test_next_edit_invalidates_pr_review_before_the_first_write(workflow, pr_rep
     send('Stop')
     publish(0)
     send('UserPromptSubmit', prompt='もう一つ修正して')
-    send('PreToolUse', **edit, code=2)
+    edit_cycle(send, **edit)
     before = records()
     publish(2)
     assert records() == before
@@ -1565,7 +1704,6 @@ class TestPrDefaults:
         send('Stop')
 
         send('UserPromptSubmit', prompt='次の修正')
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         path.write_text('second')
         git('commit', '-qam', 'second')
@@ -1590,7 +1728,6 @@ class TestPrDefaults:
         send('UserPromptSubmit', prompt='別のファイルも追加')
         other = path.with_name('other.py')
         edit = dict(tool='Write', tool_input={'file_path': str(other)})
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         other.write_text('second')
         git('add', other.name)
@@ -1606,7 +1743,6 @@ class TestPrDefaults:
         send('Stop')
         path.write_text('outside')
         send('UserPromptSubmit', prompt='次の修正')
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         path.write_text('second')
         git('commit', '-qam', 'second')
@@ -1625,7 +1761,6 @@ class TestPrDefaults:
         send('Stop')
         publish(0)
         send('UserPromptSubmit', prompt='空ファイルを削除')
-        send('PreToolUse', **edit, code=2)
         send('PreToolUse', **edit)
         marker.unlink()
         git('commit', '-qam', 'undo')
@@ -1635,3 +1770,67 @@ class TestPrDefaults:
         assert len(diffs) == 2
         assert '+++ b/__init__.py' in diffs[0] and '--- /dev/null' in diffs[0]
         assert '--- a/__init__.py' in diffs[1] and '+++ /dev/null' in diffs[1]
+
+
+def test_pr_retries_a_new_diff_even_after_an_earlier_pr_check(workflow, pr_repo):
+    """前の差分で PR 作成を試しても、修正後の最終審査は再試行できる。"""
+    send, records, edit, path, runner = workflow
+    git, publish = pr_repo
+    path.write_text('DEFECT\n')
+    assert 'Check quantity independently' in publish(2)
+    send('PreToolUse', **edit)
+    path.write_text('corrected\n')
+    offline = runner.rename(runner.with_suffix('.offline'))
+    assert '未完了' in json.loads(send('Stop'))['systemMessage']
+    offline.rename(runner)
+    git('commit', '-qam', 'corrected')
+    publish(0)
+    assert '+corrected' in records()[-1]['snapshot']['sources'][0]['content']
+
+
+def test_late_design_cannot_overwrite_a_corrected_request(workflow, pr_target):
+    """古い審査結果で訂正後の失敗を上書きせず、元のファイル内容は保つ。"""
+    send, records, edit, path, runner = workflow
+    git, publish = pr_target
+    send('UserPromptSubmit', prompt='直して')
+    send('PreToolUse', **edit)
+    path.write_text('first\n')
+    wait = pause_runner(runner, path.parent)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        old = pool.submit(send, 'PostToolUse', **edit, background=True)
+        try:
+            wait()
+            pool.submit(send, 'UserPromptSubmit', prompt='条件を訂正').result(timeout=5)
+            offline = runner.rename(runner.with_suffix('.offline'))
+            assert '未完了' in pool.submit(edit_cycle, send, **edit).result(timeout=5)
+        finally:
+            (path.parent / 'release').touch()
+        assert not old.result()
+    offline.rename(runner)
+    path.write_text('second\n')
+    git('commit', '-qam', 'second')
+    publish(0)
+    snapshot = records()[-1]['snapshot']
+    assert '条件を訂正' in snapshot['requirements']
+    assert '-old' in snapshot['sources'][0]['content']
+
+
+def test_prompt_change_during_remote_lookup_blocks_pr(workflow, pr_repo, tmp_path):
+    """GitHub の応答待ちに依頼が変わった場合も、直前の確認結果を使わない。"""
+    send, _, _, path, _ = workflow
+    git, publish = pr_repo
+    path.write_text('first\n')
+    git('commit', '-qam', 'first')
+    gh = tmp_path / 'gh'
+    original = gh.rename(tmp_path / 'original-gh')
+    gh.write_text(f'#!{sys.executable}\nimport os,sys\nos.execv({str(original)!r}, sys.argv)\n')
+    wait = pause_runner(gh, path.parent)
+    gh.chmod(0o755)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pr = pool.submit(publish, 2)
+        try:
+            wait()
+            pool.submit(send, 'UserPromptSubmit', prompt='仕様を変更').result(timeout=5)
+        finally:
+            (path.parent / 'release').touch()
+        assert '変わり' in pr.result()
