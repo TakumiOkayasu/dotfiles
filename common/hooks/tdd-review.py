@@ -25,11 +25,16 @@ PR_CREATE = re.compile(r'(?:^|[;&|\n]\s*)gh\s+pr\s+create\b')
 TEST = re.compile(r'(?:^|[;&|]\s*)(?:uv run )?(?:python[\d.]* -m )?(?:pytest|unittest|vitest|jest|ctest|'
                   r'(?:npm|pnpm|bun|go|cargo|dotnet) (?:run )?test|(?:sh|bash|pwsh|python[\d.]*) [^\s;&|]*test[_-]\w+)\b')
 PRIVATE = re.compile(r'(^|/)(?:\.git/|\.env(?:\.|$)|\.ssh/)|secret|credential|\.pem$|\.key$', re.I)
+PENDING = '独立審査未完了。要件に未確定の点があります。ローカル編集は続行できます。公開前に要件を補足して再審査してください。'
 
 
 def block(message: str) -> int:
     sys.stderr.write(message[:5000] + '\n')
     return 2
+
+
+class NeedsClarification(ValueError):
+    """Only the automatic Claude design review can defer a decision."""
 
 
 def run_review(runtime: str, **payload) -> dict:
@@ -45,12 +50,35 @@ def run_review(runtime: str, **payload) -> dict:
     result = subprocess.run([python, '-I', str(runner), 'auto', '--runtime', runtime],
                             input=data, capture_output=True, timeout=420 if 'diff' in payload else 3400)
     if result.returncode:
+        if (runtime == 'claude' and 'diff' not in payload and result.returncode == 2
+                and result.stdout.strip() == b'{"status":"needs_clarification"}'):
+            raise NeedsClarification(PENDING)
         raise ValueError('tdd-review-check が失敗しました。要件・CLI 設定・実行環境を確認してください。')
     return json.loads(result.stdout)
 
 
 def patch_paths(patch: str) -> list:
     return re.findall(r'^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$', patch, re.M)
+
+
+def claude_shell_paths(command: str, cwd: Path, root: Path) -> list:
+    """Recognize literal patch exports at the start of a recovery command, never evaluate shell input."""
+    if '--binary' not in command or '\n' in command:
+        return shell_paths(command)
+    notes = r'\.claude/notes/[\w-]+'
+    start = re.match(r'([A-Za-z_]\w*)=(' + notes + r')\s*&&\s*(?:mkdir\s+-p\s+\$\1\s*&&\s*)?', command)
+    destination = r'\$' + start[1] if start else notes
+    export = re.compile(r'git\s+diff\s+(?:--cached\s+)?--binary(?:\s+HEAD)?\s*>\s*(' + destination
+                        + r')/([\w.-]+\.patch)\s*(?:&&\s*|$)')
+    offset = start.end() if start else 0
+    paths = []
+    while match := export.match(command, offset):
+        path = cwd / (start[2] if start else match[1]) / match[2]
+        name = safe_path(path, root)
+        if path.exists() or command_output(root, 'git', 'ls-files', '--', name):
+            paths.append(str(path))
+        offset = match.end()
+    return paths + shell_paths(command[offset:])
 
 
 def shell_paths(command: str) -> list:
@@ -77,9 +105,10 @@ def shell_paths(command: str) -> list:
     return paths
 
 
-def edit_paths(tool: str, args: dict, cwd: Path, root: Path) -> list:
+def edit_paths(tool: str, args: dict, cwd: Path, root: Path, runtime: str) -> list:
     if tool == 'Bash':
-        paths = shell_paths(args.get('command', ''))
+        command = args.get('command', '').strip()
+        paths = claude_shell_paths(command, cwd, root) if runtime == 'claude' else shell_paths(command)
     elif tool in {'apply_patch', 'ApplyPatch'}:
         paths = patch_paths(args.get('command') or args.get('patch', ''))
     elif tool in EDIT_TOOLS:
@@ -122,6 +151,10 @@ def design(state: dict, runtime: str) -> int:
             raise ValueError('期待結果または反例がありません。')
         summary = '\n'.join(f"- {c['failure']} ({c['outcome']}: {c['reason']})" for c in result['challenges'])
         summary += '\n' + '\n'.join(f"- {t['when']} → {t['then']}" for t in tests)
+    except NeedsClarification:
+        state['pending'] = True
+        print(json.dumps({'systemMessage': PENDING}, ensure_ascii=False))
+        return 0
     except REVIEW_ERRORS as error:  # Keep failures sticky until a new request arrives.
         state['blocked'] = f'独立審査未完了。{error} 訂正後の依頼で再審査します。'
         return block(state['blocked'])
@@ -259,6 +292,8 @@ def verify_pr(root: Path, cmd: str, reviewed: dict) -> int:
 
 def final(state: dict, runtime: str, root: Path) -> str | None:
     """Return None for no change, an empty string for a clean review, or a blocking reason."""
+    if state.get('pending'):
+        return PENDING
     diff, changes = worktree_diff(state, root)
     if not diff:
         return None
@@ -328,15 +363,18 @@ def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) ->
     args = event.get('tool_input') or {}
     cmd = args.get('command', '').strip() if tool == 'Bash' else ''
     if event['hook_event_name'] == 'PreToolUse':
-        paths = edit_paths(tool, args, cwd, root)
+        paths = edit_paths(tool, args, cwd, root, runtime)
         creating_pr = PR_CREATE.search(cmd)
         publishing = creating_pr or GIT_PUBLISH.search(cmd)
         if paths and publishing:
             return block('編集とコミット・公開は別の操作に分けてください。')
         if paths and not state.get('requirements') and not state.get('blocked'):
             return block('依頼を確認できません。編集前にこの作業ツリーで依頼を送信してください。')
-        if 'tests' not in state and (paths or (publishing and state.get('originals'))):
-            return design(state, runtime)
+        needs_design = 'tests' not in state and not state.get('pending')
+        if needs_design and (paths or (publishing and state.get('originals'))):
+            status = design(state, runtime)
+            if status:
+                return status
         if paths:
             state.pop('failed', None)
             state.update(tested=False, diff=False)
