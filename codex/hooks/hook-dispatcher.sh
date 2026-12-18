@@ -84,7 +84,6 @@ case "$EVENT" in
         ;;
     stop)
         run_hook rules-enforce.sh
-        run_hook tdd-review.py
         ;;
     session-start)
         run_hook rules-inject.sh
