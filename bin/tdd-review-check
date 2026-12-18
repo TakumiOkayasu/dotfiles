@@ -99,12 +99,17 @@ def references(value: object, allowed: set, label: str, allow_empty: bool = Fals
     require(len(value) == len(set(value)) and set(value) <= allowed, f'duplicate or unresolved {label}')
 
 
+class UnresolvedRequirements(ValueError):
+    """The worker could not determine an expectation from the supplied evidence."""
+
+
 def validate(result: object, request: dict) -> dict:
     if not isinstance(result, dict):
         reject('response must be an object')
     for key in ('schema_version', 'run_id', 'snapshot_digest', 'phase', 'view', 'input_digest'):
         require(result.get(key) == request[key], f'stale or mismatched {key}')
-    require(result.get('unknowns') == [], 'unknowns or blockers require resolution and a fresh run')
+    unknowns = result.get('unknowns')
+    require(isinstance(unknowns, list) and all(map(nonempty, unknowns)), 'invalid unknowns')
     ids = unique_ids(result.get('items'))
     prefix = request['phase'] + ':' + request['view'] + ':'
     require(all(x.startswith(prefix) for x in ids), 'item id must use phase:view: prefix')
@@ -123,7 +128,7 @@ def validate(result: object, request: dict) -> dict:
         expected = unique_ids(request['candidates'])
         references(result.get('reviewed'), expected, 'reviewed candidates')
         require(set(result['reviewed']) == expected, 'every candidate must be reviewed')
-    else:
+    elif not unknowns:
         require(bool(ids), 'at least one test contract required')
     if request['phase'] == 'integrate':
         dispositions = result.get('dispositions')
@@ -148,6 +153,8 @@ def validate(result: object, request: dict) -> dict:
         require(linked == ids, 'integrated tests must be linked to original reports')
         # A deferred concern is preserved, but cannot be represented as ready.
         require(all(d['status'] != 'deferred' for d in dispositions), 'deferred findings block readiness')
+    if unknowns:
+        raise UnresolvedRequirements('unknowns or blockers require resolution and a fresh run')
     return result
 
 
@@ -688,7 +695,12 @@ def automatic(runtime: str) -> dict:
     payload = json.loads(raw)
     require(isinstance(payload, dict) and nonempty(payload.get('requirements')), 'missing user request')
     if set(payload) == {'requirements'}:
-        return automatic_design(runtime, payload['requirements'])
+        try:
+            return automatic_design(runtime, payload['requirements'])
+        except UnresolvedRequirements:
+            if runtime == 'claude':
+                print(encoded({'status': 'needs_clarification'}))
+            raise
     require(set(payload) == {'requirements', 'tests', 'diff'}, 'invalid final review inputs')
     return automatic_final(runtime, **payload)
 

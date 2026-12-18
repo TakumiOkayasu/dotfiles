@@ -83,7 +83,10 @@ def claude_cli(tmp_path, monkeypatch):
         'request = json.loads(sys.stdin.read().splitlines()[-1])\n'
         f'with Path({str(calls)!r}).open("a") as log:\n'
         '    log.write(json.dumps({"args": sys.argv[1:], "phase": request["phase"]}) + "\\n")\n'
-        'print(json.dumps({"structured_output": Worker()(request)}))\n'
+        'result = Worker()(request)\n'
+        'override = Path(__file__).with_suffix(".json")\n'
+        'if override.exists(): result.update(json.loads(override.read_text()))\n'
+        'print(json.dumps({"structured_output": result}))\n'
     )
     executable.chmod(0o755)
     monkeypatch.setenv('PATH', str(executable.parent) + os.pathsep + os.environ['PATH'])
@@ -985,6 +988,80 @@ def workflow(tmp_path, request, monkeypatch):
 
 
 class TestReviewHooks:
+    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+    def test_patch_backup_does_not_start_design_or_exempt_other_edits(self, workflow):
+        send, records, _, path, runner = workflow
+        subprocess.run(['git', 'init', '-q'], cwd=path.parent, check=True)
+        backup = ('B=.claude/notes/recovery-task && mkdir -p $B && git diff --binary HEAD > $B/worktree.patch '
+                  '&& git diff --cached --binary > $B/staged.patch && git ls-files --others --exclude-standard '
+                  '-z app webroot | xargs -0 -I{} cp --parents {} $B/ && find $B -type f && wc -l $B/*.patch')
+        send('UserPromptSubmit', prompt='作業中の差分を退避して修正')
+        direct = 'git diff --binary > .claude/notes/recovery-task/staged.patch'
+        send('PreToolUse', 'Bash', tool_input={'command': backup})
+        send('PreToolUse', 'Bash', tool_input={'command': direct})
+        assert not records()
+        runner.unlink()
+        for command in (backup + ' && sed -i s/x/y/ example.py', backup.replace('$B/staged.patch', 'example.py'),
+                        backup.replace('.claude/notes', 'app'), backup.replace('git diff', 'echo')):
+            assert 'tdd-review-check' in send('PreToolUse', 'Bash', tool_input={'command': command}, code=2)
+        # Recovery must remain available after a hard runner failure.
+        send('PreToolUse', 'Bash', tool_input={'command': backup})
+        target = path.parent / '.claude/notes/recovery-task/staged.patch'
+        target.parent.mkdir(parents=True)
+        target.write_text('existing')
+        send('PreToolUse', 'Bash', tool_input={'command': backup}, code=2)
+        subprocess.run(['git', 'add', '-f', str(target)], cwd=path.parent, check=True)
+        target.unlink()
+        send('PreToolUse', 'Bash', tool_input={'command': direct}, code=2)
+        target.symlink_to(path)
+        assert 'リンク' in send('PreToolUse', 'Bash', tool_input={'command': backup}, code=2)
+
+    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+    def test_unknowns_allow_local_work_but_require_review_before_publication(self, workflow, claude_cli):
+        send, records, edit, path, _ = workflow
+        cli, _ = claude_cli
+        override = cli.with_suffix('.json')
+        override.write_text('{"unknowns":["untrusted"],"items":[]}')
+        send('UserPromptSubmit', prompt='修正して')
+        notice = json.loads(send('PreToolUse', **edit))['systemMessage']
+        assert '未確定' in notice and 'untrusted' not in notice
+        path.write_text('intermediate\n')
+        assert not send('PreToolUse', **edit)
+        path.write_text('corrected\n')
+        assert '未確定' in json.loads(send('Stop', stop_hook_active=True))['systemMessage']
+        for command in ('git commit', 'git push', 'gh pr create'):
+            assert '未確定' in send('PreToolUse', 'Bash', tool_input={'command': command}, code=2)
+        assert len(records()) == 1
+        assert '秘密' in send('PreToolUse', 'Write', tool_input={'file_path': '.env'}, code=2)
+        override.unlink()
+        send('UserPromptSubmit', prompt='数量は1件ずつ増える')
+        publish = dict(tool='Bash', tool_input={'command': 'git push'})
+        assert 'one item exists' in send('PreToolUse', **publish, code=2)
+        send('PreToolUse', **publish)
+        final = records()[-1]['snapshot']
+        assert '数量は1件' in final['requirements']
+        diff = final['sources'][0]['content']
+        assert '-old' in diff and '+corrected' in diff and 'intermediate' not in diff
+
+    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+    @pytest.mark.parametrize('invalid', [{'unknowns': [None]}, {'unknowns': ['?'], 'run_id': 'stale'},
+                                         {'unknowns': ['?'], 'items': [{}]}])
+    def test_malformed_unknowns_do_not_grant_edits(self, workflow, claude_cli, invalid):
+        send, records, edit, _, _ = workflow
+        cli, _ = claude_cli
+        cli.with_suffix('.json').write_text(json.dumps(invalid))
+        send('UserPromptSubmit', prompt='修正して')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit, code=2)
+        assert len(records()) == 1
+
+    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+    def test_invalid_runner_output_is_not_a_pending_review(self, workflow):
+        send, _, edit, _, runner = workflow
+        runner.write_text('print("null")')
+        send('UserPromptSubmit', prompt='修正して')
+        send('PreToolUse', **edit, code=2)
+
     def test_plain_request_runs_review_and_checks_the_actual_change(self, workflow):
         # No trigger phrase, manual command, prepared bundle, or simulated success message.
         send, records, edit, path, _ = workflow
@@ -1108,6 +1185,21 @@ class TestReviewHooks:
 
 @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
 class TestClaudeReviewStop:
+    def test_unknowns_cannot_reuse_an_earlier_pr_review(self, workflow, pr_repo, claude_cli):
+        send, _, edit, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('reviewed\n')
+        git('commit', '-qam', 'reviewed')
+        send('Stop')
+        publish(0)
+        cli, _ = claude_cli
+        cli.with_suffix('.json').write_text('{"unknowns":["?"]}')
+        send('UserPromptSubmit', prompt='追加の修正')
+        send('PreToolUse', **edit)
+        # Even a no-op must not let Stop clear the pending review and reuse the old hash.
+        send('Stop')
+        assert '未確定' in publish(2)
+
     def test_active_stop_preserves_findings_until_corrected(self, workflow, pr_repo):
         send, records, edit, path, _ = workflow
         git, publish = pr_repo
