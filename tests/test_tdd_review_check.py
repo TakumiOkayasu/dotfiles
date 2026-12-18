@@ -1108,21 +1108,19 @@ class TestReviewHooks:
 
 @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
 class TestClaudeReviewStop:
-    def test_active_stop_preserves_findings_until_corrected(self, workflow):
+    def test_active_stop_preserves_findings_until_corrected(self, workflow, pr_repo):
         send, records, edit, path, _ = workflow
-        send('UserPromptSubmit', prompt='直して')
-        send('PreToolUse', **edit, code=2)
-        send('PreToolUse', **edit)
+        git, publish = pr_repo
         path.write_text('DEFECT\n')
-        publish = dict(tool='Bash', tool_input={'command': 'gh pr create'})
         warning = json.loads(send('Stop', stop_hook_active=True))
         assert list(warning) == ['systemMessage']
         assert 'Check quantity independently' in warning['systemMessage']
-        assert 'Check quantity independently' in send('PreToolUse', **publish, code=2)
+        assert 'Check quantity independently' in publish(2)
 
         send('PreToolUse', **edit)
         path.write_text('corrected\n')
-        send('PreToolUse', **publish)
+        git('commit', '-qam', 'corrected')
+        publish(0)
         diffs = [r['snapshot']['sources'][0]['content'] for r in records() if r.get('task') == 'final']
         assert len(diffs) == 2
         assert '-old' in diffs[1] and '+corrected' in diffs[1]
@@ -1174,3 +1172,293 @@ class TestClaudeReviewStop:
         diff = records()[-1]['snapshot']['sources'][0]['content']
         assert '-old' in diff and '+worktree only' in diff and 'index only' not in diff
         assert subprocess.check_output(['git', 'show', ':example.py'], cwd=path.parent) == b'index only\n'
+
+
+@pytest.fixture
+def pr_repo(workflow, tmp_path, monkeypatch):
+    send, _, edit, path, _ = workflow
+
+    def git(*args):
+        return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org', *args],
+                                       cwd=path.parent, text=True).strip()
+
+    git('init', '-q', '-b', 'main')
+    git('add', 'example.py')
+    git('commit', '-qm', 'base')
+    git('switch', '-qc', 'topic')
+
+    # Simulate only GitHub's ref response. Resolve the requested names against real commits.
+    gh = tmp_path / 'gh'
+    gh.write_text(r"""#!/bin/sh
+set -eu
+[ "$1 $2" = "api graphql" ] && [ -z "${FAIL_LOOKUP:-}" ] || exit 1
+printf '%s\n' "$@" > ../lookup
+for arg in "$@"; do
+    case "$arg" in
+        *base:defaultBranchRef*) base=refs/heads/main ;;
+        base=*) base=${arg#base=} ;;
+        head=*) head=${arg#head=} ;;
+    esac
+done
+base_oid=$(git rev-parse --verify "$base")
+head_oid=$(git rev-parse --verify "$head")
+printf '{"data":{"repository":{"base":{"target":{"oid":"%s"}},"head":{"target":{"oid":"%s"}}}}}\n' \
+    "$base_oid" "${REMOTE_HEAD:-$head_oid}"
+""")
+    gh.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tmp_path) + os.pathsep + os.environ['PATH'])
+
+    def publish(code, session='s', cmd='gh pr create --base main --head topic --fill'):
+        return send('PreToolUse', 'Bash', tool_input={'command': cmd}, code=code, session=session)
+
+    send('UserPromptSubmit', prompt='直して')
+    send('PreToolUse', **edit, code=2)
+    send('PreToolUse', **edit)
+    return git, publish
+
+
+@pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+class TestPullRequestReview:
+    def test_staged_version_is_not_the_reviewed_version(self, workflow, pr_repo):
+        send, records, _, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('staged\n')
+        git('add', 'example.py')
+        path.write_text('reviewed\n')
+        send('Stop')
+        before = records()
+        assert '+reviewed' in before[-1]['snapshot']['sources'][0]['content']
+        assert git('show', ':example.py') == 'staged'
+        git('commit', '-qm', 'staged')
+        assert '一致' in publish(2)
+        git('commit', '-qam', 'reviewed')
+        send('UserPromptSubmit', prompt='PR を作成して')
+        publish(0)
+        assert records() == before
+
+    def test_extra_commit_outside_review_blocks_the_whole_pr(self, workflow, pr_repo):
+        _, records, _, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('reviewed\n')
+        git('commit', '-qam', 'reviewed')
+        publish(0)
+        before = records()
+        (path.parent / 'other').write_text('outside review')
+        git('add', 'other')
+        git('commit', '-qm', 'extra')
+        assert '一致' in publish(2)
+        assert records() == before
+
+    def test_other_session_cannot_publish_even_with_identical_files(self, workflow, pr_repo):
+        send, records, _, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('reviewed\n')
+        git('commit', '-qam', 'reviewed')
+        send('Stop')
+        before = records()
+        cache = list((Path.home() / '.cache/dotfiles/tdd-review').iterdir())
+        assert len(cache) == 1
+        saved = cache[0].read_text()
+        assert all(value not in saved for value in ('example.py', '直して', 'reviewed\\n', 'old\\n'))
+        assert set(json.loads(saved)) == {'reviewed'}
+        publish(2, session='another')
+        send('UserPromptSubmit', session='another', prompt='PR を作成して')
+        publish(2, session='another')
+        publish(0)
+        send('SessionEnd', reason='clear')
+        publish(2)
+        assert records() == before
+
+    def test_failed_lookup_and_ambiguous_commands_do_not_repeat_review(self, workflow, pr_repo, monkeypatch, tmp_path):
+        _, records, _, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('reviewed\n')
+        git('commit', '-qam', 'reviewed')
+        monkeypatch.setenv('FAIL_LOOKUP', '1')
+        publish(2)
+        monkeypatch.delenv('FAIL_LOOKUP')
+        for args in ('-B main -H topic#other', '-B main -H fork:topic', '-B main -H topic -H other', '-B main -H topic --web',
+                     '-B main -H topic -t text;echo', '-B main -H topic -R other/repo'):
+            publish(2, cmd='gh pr create ' + args)
+        assert not (tmp_path / 'lookup').exists()
+        publish(0, cmd='gh pr create -B main -H topic -t "PR title" -F body.md --draft')
+        lookup = (tmp_path / 'lookup').read_text().splitlines()
+        assert 'base=refs/heads/main' in lookup and 'head=refs/heads/topic' in lookup
+        assert len([r for r in records() if r.get('task') == 'final']) == 1
+
+    def test_merge_base_and_remote_tip_determine_the_diff(self, workflow, pr_repo):
+        send, records, _, path, _ = workflow
+        git, publish = pr_repo
+        new = path.with_name('追加 file.py')
+        send('PreToolUse', 'Write', tool_input={'file_path': str(new)})
+        new.write_text('追加')
+        path.unlink()
+        git('add', '-A')
+        git('commit', '-qm', 'replace')
+        send('Stop')
+        before = records()
+        git('switch', '-q', 'main')
+        path.write_text('upstream\n')
+        git('commit', '-qam', 'upstream')
+        publish(0)
+        git('switch', '-q', 'topic')
+        git('update-index', '--chmod=+x', new.name)
+        git('commit', '-qm', 'executable')
+        assert '権限' in publish(2)
+        assert records() == before
+
+    def test_missing_session_and_chained_commands_cannot_skip_the_check(self, workflow, pr_repo):
+        _, records, _, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('reviewed\n')
+        git('commit', '-qam', 'reviewed')
+        publish(0, cmd='gh pr create -B main -H topic -t "fix(hooks): handle #571"')
+        before = records()
+        publish(2, session='')
+        publish(2, cmd='git push && gh pr create -B main -H topic')
+        assert records() == before
+
+
+def test_next_edit_invalidates_pr_review_before_the_first_write(workflow, pr_repo):
+    send, records, edit, path, _ = workflow
+    git, publish = pr_repo
+    path.write_text('reviewed\n')
+    git('commit', '-qam', 'reviewed')
+    send('PostToolUse', 'Bash', tool_input={'command': 'git diff'})
+    send('PostToolUse', 'Bash', tool_input={'command': 'pytest'})
+    send('Stop')
+    publish(0)
+    send('UserPromptSubmit', prompt='もう一つ修正して')
+    send('PreToolUse', **edit, code=2)
+    before = records()
+    publish(2)
+    assert records() == before
+
+
+@pytest.mark.parametrize('workflow', ['claude'], indirect=True)
+class TestPrDefaults:
+    def test_push_with_upstream_then_create_uses_github_default_or_configured_base(self, workflow, pr_repo, tmp_path):
+        send, records, _, path, _ = workflow
+        git, publish = pr_repo
+        git('init', '--bare', '-q', str(tmp_path / 'remote.git'))
+        git('remote', 'add', 'origin', str(tmp_path / 'remote.git'))
+        path.write_text('reviewed\n')
+        git('commit', '-qam', 'reviewed')
+        send('Stop')
+        before = records()
+        publish(2, cmd='gh pr create')
+        git('push', '-qu', 'origin', 'topic')
+        publish(0, cmd='gh pr create')
+        publish(0, cmd='gh pr create --draft --fill --label bug --assignee @me')
+        publish(2, cmd='gh pr create -t fix#572 -H missing')
+        git('remote', 'add', 'second', str(tmp_path / 'remote.git'))
+        publish(2, cmd='gh pr create')
+        git('remote', 'remove', 'second')
+        git('branch', 'release', 'topic')
+        git('config', 'branch.topic.gh-merge-base', 'release')
+        assert '一致' in publish(2, cmd='gh pr create --fill')
+        publish(0, cmd='gh pr create -B main')
+        git('switch', '-q', 'main')
+        assert '一致' in publish(2, cmd='gh pr create --head topic')
+        assert records() == before
+
+    def test_implicit_head_must_match_both_tracking_ref_and_remote(self, workflow, pr_repo, tmp_path, monkeypatch):
+        send, records, _, path, _ = workflow
+        git, publish = pr_repo
+        git('init', '--bare', '-q', str(tmp_path / 'remote.git'))
+        git('remote', 'add', 'origin', str(tmp_path / 'remote.git'))
+        path.write_text('reviewed\n')
+        git('commit', '-qam', 'reviewed')
+        git('push', '-qu', 'origin', 'topic')
+        send('Stop')
+        before = records()
+        publish(0, cmd='gh pr create --fill')
+        git('commit', '--allow-empty', '-qm', 'local only')
+        publish(2, cmd='gh pr create --fill')
+        git('push', '-q')
+        monkeypatch.setenv('REMOTE_HEAD', git('rev-parse', 'HEAD^'))
+        publish(2, cmd='gh pr create --fill')
+        monkeypatch.delenv('REMOTE_HEAD')
+        git('switch', '--detach', '-q')
+        publish(2, cmd='gh pr create --fill')
+        publish(0, cmd='gh pr create -H topic')
+        assert records() == before
+
+    def test_successive_reviews_cover_the_whole_pr(self, workflow, pr_repo):
+        send, records, edit, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('first')
+        git('commit', '-qam', 'first')
+        send('Stop')
+
+        send('UserPromptSubmit', prompt='次の修正')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('second')
+        git('commit', '-qam', 'second')
+        publish(0)
+        send('Stop')
+        publish(0)
+        assert len([r for r in records() if r.get('task') == 'final']) == 2
+
+    def test_empty_file_is_included_alongside_text_and_a_later_edit_to_another_file(self, workflow, pr_repo):
+        send, records, _, path, _ = workflow
+        git, publish = pr_repo
+        marker = path.with_name('__init__.py')
+        send('PreToolUse', 'Write', tool_input={'file_path': str(marker)})
+        marker.touch()
+        path.write_text('first')
+        git('add', marker.name)
+        git('commit', '-qam', 'add package')
+        send('Stop')
+        publish(0)
+        assert '+++ b/__init__.py' in records()[-1]['snapshot']['sources'][0]['content']
+
+        send('UserPromptSubmit', prompt='別のファイルも追加')
+        other = path.with_name('other.py')
+        edit = dict(tool='Write', tool_input={'file_path': str(other)})
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        other.write_text('second')
+        git('add', other.name)
+        git('commit', '-qm', 'add other')
+        send('Stop')
+        publish(0)
+
+    def test_unreviewed_intermediate_edit_breaks_review_continuity(self, workflow, pr_repo):
+        send, _, edit, path, _ = workflow
+        git, publish = pr_repo
+        path.write_text('first')
+        git('commit', '-qam', 'first')
+        send('Stop')
+        path.write_text('outside')
+        send('UserPromptSubmit', prompt='次の修正')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        path.write_text('second')
+        git('commit', '-qam', 'second')
+        send('Stop')
+        publish(2)
+
+    def test_empty_file_addition_and_removal_are_reviewed_and_cancel_out(self, workflow, pr_repo):
+        send, records, _, path, _ = workflow
+        git, publish = pr_repo
+        marker = path.with_name('__init__.py')
+        edit = dict(tool='Write', tool_input={'file_path': str(marker)})
+        send('PreToolUse', **edit)
+        marker.touch()
+        git('add', marker.name)
+        git('commit', '-qm', 'package')
+        send('Stop')
+        publish(0)
+        send('UserPromptSubmit', prompt='空ファイルを削除')
+        send('PreToolUse', **edit, code=2)
+        send('PreToolUse', **edit)
+        marker.unlink()
+        git('commit', '-qam', 'undo')
+        send('Stop')
+        publish(2)
+        diffs = [r['snapshot']['sources'][0]['content'] for r in records() if r.get('task') == 'final']
+        assert len(diffs) == 2
+        assert '+++ b/__init__.py' in diffs[0] and '--- /dev/null' in diffs[0]
+        assert '--- a/__init__.py' in diffs[1] and '+++ /dev/null' in diffs[1]

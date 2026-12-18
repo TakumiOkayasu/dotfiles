@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import fcntl
+import getopt
 import hashlib
 import json
 import os
@@ -19,7 +20,8 @@ REVIEW_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExp
 SENSITIVE = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_\w{22,}|gh[pousr]_\w{30,}|'
                        r'\b(?:sk-|sk-ant-)[\w-]{20,}|Authorization:\s*Bearer\s+[^\s]{12,}', re.I)
 EDIT_TOOLS = {'Edit', 'MultiEdit', 'Write', 'apply_patch', 'ApplyPatch', 'NotebookEdit'}
-PUBLISH = re.compile(r'(?:^|[;&|]\s*)(?:git\s+(?:commit|push)|gh\s+pr\s+create)\b')
+GIT_PUBLISH = re.compile(r'(?:^|[;&|\n]\s*)git\s+(?:commit|push)\b')
+PR_CREATE = re.compile(r'(?:^|[;&|\n]\s*)gh\s+pr\s+create\b')
 TEST = re.compile(r'(?:^|[;&|]\s*)(?:uv run )?(?:python[\d.]* -m )?(?:pytest|unittest|vitest|jest|ctest|'
                   r'(?:npm|pnpm|bun|go|cargo|dotnet) (?:run )?test|(?:sh|bash|pwsh|python[\d.]*) [^\s;&|]*test[_-]\w+)\b')
 PRIVATE = re.compile(r'(^|/)(?:\.git/|\.env(?:\.|$)|\.ssh/)|secret|credential|\.pem$|\.key$', re.I)
@@ -98,10 +100,10 @@ def safe_path(path: Path, root: Path) -> str:
     return name
 
 
-def read_text(root: Path, name: str) -> str:
+def read_text(root: Path, name: str) -> str | None:
     path = root / safe_path(root / name, root)
     if not path.exists():
-        return ''
+        return None
     if not path.is_file() or path.stat().st_size > LIMIT:
         raise ValueError('審査対象は 256 KiB 以下の通常ファイルに限ります。')
     content = path.read_bytes().decode()
@@ -128,36 +130,174 @@ def design(state: dict, runtime: str) -> int:
     return block('独立審査が完了しました。以下を照合し、必要な修正を反映して編集を再発行してください。\n' + summary)
 
 
-def worktree_diff(state: dict, root: Path) -> str:
-    parts = []
+def blob_id(content: str | None) -> str:
+    """Match GitHub's Git blob IDs without writing objects or applying clean filters."""
+    if content is None:
+        return '0' * 40
+    data = content.encode()
+    return hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
+
+
+def path_id(name: str) -> str:
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+def worktree_diff(state: dict, root: Path) -> tuple[str, dict]:
+    parts, changes = [], {}
     for name, original in state.get('originals', {}).items():
         current = read_text(root, name)
-        parts.extend(difflib.unified_diff(original.splitlines(True), current.splitlines(True),
-                                          fromfile='a/' + name, tofile='b/' + name))
-    return ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n' for line in parts)
+        if original == current:
+            continue
+        changes[path_id(name)] = [blob_id(original), blob_id(current)]
+        before = '/dev/null' if original is None else 'a/' + name
+        after = '/dev/null' if current is None else 'b/' + name
+        if not original and not current:
+            # unified_diff emits no headers for the creation or deletion of an empty file.
+            parts.append(f'--- {before}\n+++ {after}\n')
+        else:
+            parts.extend(difflib.unified_diff((original or '').splitlines(True), (current or '').splitlines(True),
+                                              fromfile=before, tofile=after))
+    diff = ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n' for line in parts)
+    return diff, changes
+
+
+def command_output(root: Path, *args: str) -> str:
+    result = subprocess.run(args, cwd=root, capture_output=True, timeout=15,
+                            env=dict(os.environ, GIT_NO_LAZY_FETCH='1'))
+    if result.returncode:
+        raise ValueError('PR の比較対象を取得できません。認証とローカルの履歴を確認してください。')
+    return result.stdout.decode().rstrip('\n')
+
+
+def pr_branches(cmd: str) -> tuple[str, str]:
+    message = 'PR の作成先を確認できません。gh pr create を単独で実行してください。'
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ''  # A '#' inside a shell word does not start a comment.
+    words = list(lexer)
+    if words[:3] != ['gh', 'pr', 'create'] or re.search(r'[$`\n]', cmd):
+        raise ValueError(message)
+    try:
+        options, rest = getopt.getopt(words[3:], 'B:H:t:b:F:dfel:a:r:p:m:T:', [
+            'base=', 'head=', 'title=', 'body=', 'body-file=', 'draft', 'fill', 'fill-first', 'fill-verbose',
+            'editor', 'label=', 'assignee=', 'reviewer=', 'project=', 'milestone=', 'template=', 'no-maintainer-edit'])
+    except getopt.GetoptError:
+        raise ValueError(message)
+    bases = [v for k, v in options if k in ('-B', '--base')]
+    heads = [v for k, v in options if k in ('-H', '--head')]
+    if rest or len(bases) > 1 or len(heads) > 1 or not all(
+            re.fullmatch(r'[\w./-]+', ref) for ref in bases + heads):
+        raise ValueError(message)
+    return (bases[0] if bases else ''), (heads[0] if heads else '')
+
+
+def implicit_head(root: Path) -> tuple[str, str]:
+    branch = command_output(root, 'git', 'branch', '--show-current')
+    remotes = command_output(root, 'git', 'remote').splitlines()
+    if not branch or len(remotes) != 1 or os.environ.get('GH_REPO'):
+        raise ValueError('作成元を特定できません。push 済みのブランチを --head で指定してください。')
+    tracking = f'refs/remotes/{remotes[0]}/{branch}'
+    upstream = command_output(root, 'git', 'for-each-ref', '--format=%(upstream)', 'refs/heads/' + branch)
+    local = command_output(root, 'git', 'rev-parse', 'HEAD')
+    if upstream not in ('', tracking) or command_output(root, 'git', 'rev-parse', '--verify', tracking) != local:
+        raise ValueError('追跡先と HEAD を確認できません。push の状態を確認してください。')
+    return branch, local
+
+
+def pr_refs(root: Path, cmd: str) -> tuple[str, str]:
+    base, head = pr_branches(cmd)
+    local = None
+    if not head:
+        head, local = implicit_head(root)
+    if not base:
+        base = command_output(root, 'git', 'config', '--default', '', '--get', f'branch.{head}.gh-merge-base')
+
+    # Only include a named base in the query when gh would use one.
+    base_param = ', $base:String!' if base else ''
+    base_ref = 'ref(qualifiedName:$base)' if base else 'defaultBranchRef'
+    query = (f'query($owner:String!, $name:String!, $head:String!{base_param}) {{'
+             ' repository(owner:$owner, name:$name) {'
+             f' base:{base_ref}{{target{{oid}}}}'
+             ' head:ref(qualifiedName:$head){target{oid}} } }')
+    variables = ['-F', 'owner={owner}', '-F', 'name={repo}', '-f', 'head=refs/heads/' + head]
+    if base:
+        variables.extend(['-f', 'base=refs/heads/' + base])
+    response = command_output(root, 'gh', 'api', 'graphql', '-f', 'query=' + query, *variables)
+    repo = json.loads(response)['data']['repository']
+    base_oid = repo['base']['target']['oid']
+    head_oid = repo['head']['target']['oid']
+    if not all(re.fullmatch('[0-9a-f]{40}', oid) for oid in (base_oid, head_oid)):
+        raise ValueError('PR のコミットを特定できません。')
+    if local and head_oid != local:
+        raise ValueError('GitHub のブランチと HEAD が一致しません。')
+    return base_oid, head_oid
+
+
+def verify_pr(root: Path, cmd: str, reviewed: dict) -> int:
+    if not reviewed:
+        return block('このセッションに審査済みの差分がありません。')
+    base, head = pr_refs(root, cmd)
+    git = ('git', '--no-replace-objects')
+    if command_output(root, *git, 'rev-parse', '--is-shallow-repository') != 'false':
+        return block('浅いクローンでは PR の分岐点を確認できません。')
+    start = command_output(root, *git, 'merge-base', '--all', base, head)
+    if not re.fullmatch('[0-9a-f]{40}', start):
+        return block('PR の分岐点を一意に特定できません。')
+    raw = command_output(root, *git, 'diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames',
+                         '--ignore-submodules=none', start, head, '--').split('\0')
+    changes = {}
+    for i in range(0, len(raw) - 1, 2):
+        old_mode, new_mode, old, new, _ = raw[i][1:].split()
+        if (old_mode, new_mode) not in {('100644', '100644'), ('100755', '100755'),
+                                       ('000000', '100644'), ('100644', '000000')}:
+            return block('PR に審査対象外のファイル形式または権限変更があります。')
+        changes[path_id(raw[i + 1])] = [old, new]
+    if changes != reviewed:
+        return block('PR の差分が独立審査の対象と一致しません。base、head、コミット内容を確認してください。')
+    return 0
 
 
 def final(state: dict, runtime: str, root: Path) -> str | None:
     """Return None for no change, an empty string for a clean review, or a blocking reason."""
-    diff = worktree_diff(state, root)
+    diff, changes = worktree_diff(state, root)
     if not diff:
         return None
     if 'tests' not in state:
         return state.get('blocked') or '独立審査未完了。依頼の変更後に設計を再審査していません。'
-    fingerprint = hashlib.sha256(diff.encode()).hexdigest()
-    if state.get('failed') == fingerprint:
+    if state.get('failed') == changes:
         return '独立審査未完了。審査環境を確認し、新しい依頼または編集後に再審査してください。'
-    if state.get('checked') == fingerprint:
+    if state.get('checked') == changes:
         return state['findings']
     try:
         result = run_review(runtime, requirements=state['requirements'], tests=state['tests'], diff=diff)
         state['findings'] = '\n'.join(result['findings'])
     except REVIEW_ERRORS as error:
         if runtime == 'claude':
-            state['failed'] = fingerprint
+            state['failed'] = changes
         return f'独立審査未完了。{error}'
-    state['checked'] = fingerprint
+    state['checked'] = changes
     return state['findings']
+
+
+def reviewed_changes(state: dict, findings: str | None) -> dict:
+    # Compose only contiguous transitions. Do not count a repeated publication check as a new edit.
+    if findings or 'blocked' in state:
+        return {}
+    reviewed = state.get('reviewed', {})
+    if not isinstance(reviewed, dict):
+        return {}
+    if findings is None:
+        return {} if 'tests' in state else reviewed
+    reviewed = reviewed.copy()
+    for path, (old, new) in state['checked'].items():
+        first, previous = reviewed.get(path, (old, old))
+        if previous != old:
+            return {}
+        if first == new:
+            reviewed.pop(path, None)
+        else:
+            reviewed[path] = [first, new]
+    return reviewed
 
 
 def stop(event: dict, state: dict, runtime: str, root: Path) -> int:
@@ -176,7 +316,10 @@ def stop(event: dict, state: dict, runtime: str, root: Path) -> int:
             return 0
     elif issues and not event.get('stop_hook_active'):
         return block('\n'.join(issues))
+    reviewed = reviewed_changes(state, findings)
     state.clear()
+    if reviewed:
+        state['reviewed'] = reviewed
     return 0
 
 
@@ -186,9 +329,12 @@ def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) ->
     cmd = args.get('command', '').strip() if tool == 'Bash' else ''
     if event['hook_event_name'] == 'PreToolUse':
         paths = edit_paths(tool, args, cwd, root)
-        publishing = PUBLISH.search(cmd)
+        creating_pr = PR_CREATE.search(cmd)
+        publishing = creating_pr or GIT_PUBLISH.search(cmd)
         if paths and publishing:
             return block('編集とコミット・公開は別の操作に分けてください。')
+        if paths and not state.get('requirements') and not state.get('blocked'):
+            return block('依頼を確認できません。編集前にこの作業ツリーで依頼を送信してください。')
         if 'tests' not in state and (paths or (publishing and state.get('originals'))):
             return design(state, runtime)
         if paths:
@@ -202,6 +348,12 @@ def check_tool(event: dict, state: dict, runtime: str, root: Path, cwd: Path) ->
             findings = final(state, runtime, root)
             if findings:
                 return block(findings)
+            if creating_pr:
+                reviewed = reviewed_changes(state, findings)
+                try:
+                    return verify_pr(root, cmd, reviewed)
+                except REVIEW_ERRORS as error:
+                    return block(f'PR の差分を確認できません。{error}')
         return 0
     if event['hook_event_name'] == 'PostToolUse':
         response = event.get('tool_response') or {}
@@ -220,19 +372,17 @@ def handle(event: dict, state: dict, runtime: str, root: Path, cwd: Path) -> int
         return 0
     if event['hook_event_name'] == 'UserPromptSubmit':
         prompt = '\n'.join(filter(None, (state.get('requirements'), event.get('prompt'))))
+        reviewed = state.get('reviewed')
         originals = state.get('originals')
         state.clear()
         if SENSITIVE.search(prompt) or len(prompt.encode()) > LIMIT:
             state['blocked'] = '機密情報の可能性があるか、依頼が長すぎます。内容を見直してください。'
         else:
             state['requirements'] = prompt
+            if reviewed:
+                state['reviewed'] = reviewed
         if originals:
             state['originals'] = originals
-        return 0
-    if not state:
-        if event['hook_event_name'] == 'PreToolUse' and edit_paths(
-                event.get('tool_name'), event.get('tool_input') or {}, cwd, root):
-            return block('依頼を確認できません。編集前にこの作業ツリーで依頼を送信してください。')
         return 0
     if runtime == 'codex' and 'originals' in state and 'tests' not in state and not state.get('blocked'):
         if event['hook_event_name'] in ('PreToolUse', 'Stop'):
@@ -246,6 +396,9 @@ def main(runtime: str) -> int:
     event = json.load(sys.stdin)
     session = event.get('session_id')
     if not session or not event.get('cwd') or not event.get('hook_event_name'):
+        if event.get('hook_event_name') == 'PreToolUse' and event.get('tool_name') == 'Bash' and PR_CREATE.search(
+                (event.get('tool_input') or {}).get('command', '').strip()):
+            return block('PR の審査記録を確認するにはセッションと作業ツリーが必要です。')
         return 0
     cwd = Path(event['cwd']).resolve()
     if cwd.name.startswith('tdd-review-worker-') and event['hook_event_name'] == 'UserPromptSubmit':
