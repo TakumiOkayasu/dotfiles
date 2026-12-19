@@ -95,6 +95,43 @@ class TestGenerateAiAssets(unittest.TestCase):
             ):
                 self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
 
+    def test_ui_design_review_is_available_with_its_examples_in_both_runtimes(self) -> None:
+        """通常の画面設計から参照できるように、手順と判断例を同じ配布先に置く。"""
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            generated = repo / ".generated/ai-assets"
+            targets = json.loads((generated / "manifest.json").read_text())["targets"]
+            relative = "skills/ui-design-review"
+            source = repo / "common" / relative
+            _, body = (source / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)
+            # Codex は先頭の見出しの後にランタイム固有の説明を挿入する。
+            steps = body.lstrip().partition("\n")[2].strip()
+            reference = "references/decisions.md"
+            examples = (source / reference).read_text(encoding="utf-8").partition("\n")[2].strip()
+            self.assertTrue(steps, "Missing review instructions")
+            self.assertTrue(examples, "Missing decision examples")
+
+            for runtime, home in (("claude", ".claude"), ("codex", ".codex/plugins/dotfile-work-codex")):
+                with self.subTest(runtime=runtime):
+                    files = {entry["destination"]: generated / entry["source"] for entry in targets[runtime]}
+                    prefix = f"{home}/{relative}"
+                    instructions = files[f"{prefix}/SKILL.md"].read_text(encoding="utf-8")
+                    header = instructions.split("\n---\n", 1)[0]
+                    self.assertIn("name: ui-design-review", header)
+                    self.assertRegex(header, r"(?m)^description:[ \t]+\S")
+                    self.assertIn(steps, instructions)
+                    self.assertIn(f"]({reference})", instructions)
+                    self.assertIn(examples, files[f"{prefix}/{reference}"].read_text(encoding="utf-8"))
+                    if runtime == "claude":
+                        self.assertNotIn("disable-model-invocation: true", instructions)
+                    else:
+                        policy = files[f"{prefix}/agents/openai.yaml"].read_text(encoding="utf-8")
+                        self.assertIn("allow_implicit_invocation: true", policy)
+                        self.assertNotIn("Explicit invocation recommended.", policy)
+
     def test_should_distribute_grilling_with_provenance_as_an_explicit_extra_skill(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))

@@ -66,6 +66,7 @@
     "systematic-debugging",
     "tdd",
     "test",
-    "test-analysis"
+    "test-analysis",
+    "ui-design-review"
   ]
 }
