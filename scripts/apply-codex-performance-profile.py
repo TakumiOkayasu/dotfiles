@@ -169,6 +169,7 @@ CORE_SHORT = {
     "commit-msg": "Generate commit message proposal without committing.",
     "plugin-sync": "Sync codex assets into plugin bundle.",
     "plugin-install": "Install local plugin marketplace for this user.",
+    "ui-design-review": "Review UI choices against user tasks, Japanese text and interaction.",
     "semantic-generation": "Build a referent table before drafting or naming.",
 }
 
