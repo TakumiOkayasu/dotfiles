@@ -95,8 +95,8 @@ class TestGenerateAiAssets(unittest.TestCase):
             ):
                 self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
 
-    def test_ui_design_review_is_available_with_its_examples_in_both_runtimes(self) -> None:
-        """通常の画面設計から参照できるように、手順と判断例を同じ配布先に置く。"""
+    def test_ui_design_review_is_required_for_screen_work_in_both_runtimes(self) -> None:
+        """両環境で画面作業の必須指示から手順と判断例をたどれることを確認する。"""
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
             result = run_generator(repo)
@@ -117,6 +117,16 @@ class TestGenerateAiAssets(unittest.TestCase):
             for runtime, home in (("claude", ".claude"), ("codex", ".codex/plugins/dotfile-work-codex")):
                 with self.subTest(runtime=runtime):
                     files = {entry["destination"]: generated / entry["source"] for entry in targets[runtime]}
+                    rule = files[f".{runtime}/rules/dads-design.md"].read_text(encoding="utf-8")
+                    scope = rule.partition("## 適用")[2].partition("## 設計前")[0]
+                    self.assertRegex(
+                        scope,
+                        r"UIや画面の設計・実装・変更・レビュー.*明示指定を待たずに `ui-design-review` を必ず適用する",
+                    )
+                    self.assertRegex(scope, r"バックエンドのみ.*文章校正のみ.*対象外")
+                    self.assertIn("画面に関わる部分だけ", scope)
+                    self.assertNotIn(steps, rule)
+
                     prefix = f"{home}/{relative}"
                     instructions = files[f"{prefix}/SKILL.md"].read_text(encoding="utf-8")
                     header = instructions.split("\n---\n", 1)[0]
@@ -128,6 +138,9 @@ class TestGenerateAiAssets(unittest.TestCase):
                     if runtime == "claude":
                         self.assertNotIn("disable-model-invocation: true", instructions)
                     else:
+                        global_text = files[".codex/AGENTS.md"].read_text(encoding="utf-8")
+                        self.assertRegex(global_text, r"設計・実装・変更・レビュー.*dads-design[.]md")
+                        self.assertNotIn(steps, global_text)
                         policy = files[f"{prefix}/agents/openai.yaml"].read_text(encoding="utf-8")
                         self.assertIn("allow_implicit_invocation: true", policy)
                         self.assertNotIn("Explicit invocation recommended.", policy)
