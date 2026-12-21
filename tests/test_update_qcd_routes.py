@@ -9,13 +9,14 @@ import runpy
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = runpy.run_path(str(ROOT / "scripts" / "update-qcd-routes.py"))
 
-MODELS = """| Feature | Claude Opus 9.2 | Claude Sonnet 9.3 |
-| :---- | :---- | :---- |
-| Claude API ID | `claude-opus-9-2` | `claude-sonnet-9-3` |
+MODELS = """## 2.1.100
+- Added Claude Opus 9.2 (`claude-opus-9-2`), now the default Opus model
+- Added Claude Sonnet 9.3 (`claude-sonnet-9-3`), now the default Sonnet model on the Anthropic API
 """
 CONFIG = """| Model | Levels |
 | :- | :- |
@@ -173,7 +174,8 @@ class TestQcdRouteUpdates(unittest.TestCase):
         args = ["--repo", str(self.repo), "--plan", "test"]
         with patch.dict(main.__globals__["CODEX"], {
             "fetch_catalog": lambda: (self.catalog, "0.200.0", "test"),
-            "read_text": lambda url: MODELS if url == MODULE["CLAUDE_MODELS"] else CONFIG,
+            "read_text": lambda url: MODELS if url.endswith("/CHANGELOG.md") else CONFIG,
+            "read_json": lambda url: {"tag_name": "v2.1.100", "draft": False, "prerelease": False},
         }), contextlib.redirect_stdout(io.StringIO()):
             main([*args, "--write"])
             self.assertEqual(self.path.read_text(), self.original)
@@ -193,11 +195,39 @@ class TestQcdRouteUpdates(unittest.TestCase):
         rows = observations("codex", "lookup", "gpt-1-sol", "gpt-2-sol")
         self.assertEqual(self.plan(rows)[0], original)
 
+    def test_stable_claude_release_discovery_survives_effort_docs_403(self):
+        release = {"tag_name": "v2.1.100", "draft": False, "prerelease": False}
+        fetch = MODULE["fetch_claude_candidates"]
+        calls = []
+
+        def read_text(url):
+            calls.append(url)
+            if url.endswith("/CHANGELOG.md"):
+                return MODELS
+            raise HTTPError(url, 403, "Forbidden", None, None)
+
+        with patch.dict(fetch.__globals__["CODEX"], {"read_json": lambda url: release, "read_text": read_text}):
+            candidates, source = fetch()
+            self.assertEqual(source, calls[0])
+            self.assertIn("/v2.1.100/CHANGELOG.md", source)
+            self.assertEqual(candidates["sonnet"], ("claude-sonnet-9-3", None))
+            release["prerelease"] = True
+            with self.assertRaises(ValueError):
+                fetch()
+
+    def test_claude_docs_unavailable_reports_candidate_but_never_writes(self):
+        self.claude = MODULE["claude_candidates"](MODELS, None)
+        rows = observations("claude", "lookup", "sonnet", "claude-sonnet-9-3", effective_baseline="claude-sonnet-9-2")
+        updated, report = self.plan(rows)
+        self.assertEqual(updated, self.original)
+        self.assertIn("claude-sonnet-9-3", report)
+        self.assertIn("official effort unverified", report)
+
     def test_requires_official_exact_id_and_documented_effort(self):
         with self.assertRaises(ValueError):
-            MODULE["claude_candidates"](MODELS.replace("Claude API ID", "Unknown ID"), CONFIG)
-        with self.assertRaises(ValueError):
-            MODULE["claude_candidates"](MODELS, CONFIG.replace("Sonnet 9.3", "Sonnet 8.3"))
+            MODULE["claude_candidates"](MODELS.replace("now the default", "preview"), CONFIG)
+        missing = MODULE["claude_candidates"](MODELS, CONFIG.replace("Sonnet 9.3", "Sonnet 8.3"))
+        self.assertIsNone(missing["sonnet"][1])
         self.claude = MODULE["claude_candidates"](MODELS, CONFIG.replace('`medium`, ', ''))
         rows = observations("claude", "lookup", "sonnet", "claude-sonnet-9-3", effective_baseline="claude-sonnet-9-2")
         updated, report = self.plan(rows)

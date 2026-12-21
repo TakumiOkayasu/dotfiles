@@ -12,7 +12,7 @@ import runpy
 ROOT = Path(__file__).resolve().parents[1]
 CODEX = runpy.run_path(str(ROOT / "scripts" / "update-codex-models.py"))
 QCD = runpy.run_path(str(ROOT / "bin" / "ai-qcd"))
-CLAUDE_MODELS = "https://platform.claude.com/docs/en/models/overview.md"
+CLAUDE_RELEASE = "https://api.github.com/repos/anthropics/claude-code/releases/latest"
 CLAUDE_CONFIG = "https://code.claude.com/docs/en/model-config.md"
 CLAUDE_ID = re.compile(r"claude-(opus|sonnet)-(\d+(?:-\d+)*)")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
@@ -23,35 +23,46 @@ def markdown_tables(text: str) -> list[list[list[str]]]:
             for block in re.findall(r"(?:^\|[^\n]*\|[ \t]*\n?)+", text, re.MULTILINE)]
 
 
-def claude_candidates(models: str, config: str) -> dict[str, tuple[str, set[str]]]:
-    """Use documented IDs and effort support; fail closed on changed table formats."""
+def claude_candidates(changelog: str, config: str | None) -> dict[str, tuple[str, set[str] | None]]:
+    """Read exact default-model IDs from stable CLI releases and documented effort support."""
     candidates = {}
-    effort_rows = [row for table in markdown_tables(config)
+    effort_rows = [row for table in markdown_tables(config or "")
                    if [cell.strip() for cell in table[0]] == ["Model", "Levels"]
                    for row in table[2:]]
-    for table in markdown_tables(models):
-        headers = [cell.strip() for cell in table[0]]
-        if headers[0] != "Feature":
+    pattern = r"^- Added Claude (Opus|Sonnet) (\d+(?:\.\d+)*) \(`([^`]+)`\), now the default\b"
+    for family_name, generation, model in re.findall(pattern, changelog, re.MULTILINE):
+        family = family_name.lower()
+        match = CLAUDE_ID.fullmatch(model)
+        if not match or match[1] != family or match[2].replace("-", ".") != generation:
+            raise ValueError("Claude release model name and ID do not match")
+        if family in candidates and claude_version(candidates[family][0]) >= claude_version(model):
             continue
-        for row in table[2:]:
-            if row[0].strip() != "Claude API ID":
-                continue
-            for label, cell in zip(headers[1:], row[1:], strict=True):
-                match = CLAUDE_ID.fullmatch(cell.strip().strip("`"))
-                if match is None:
-                    continue
-                family = match[1]
-                name = label.removeprefix("Claude ")
-                levels = [set(re.findall(r"`([^`]+)`", entry[1]))
-                          for entry in effort_rows if len(entry) == 2 and name in
-                          re.findall(r"\b(?:Opus|Sonnet) \d+(?:\.\d+)*\b", entry[0])]
-                if (family in candidates or name.lower() != f"{family} {match[2].replace('-', '.')}"
-                        or len(levels) != 1 or not levels[0] or not levels[0] <= EFFORTS):
-                    raise ValueError(f"Cannot verify documented effort levels for {match[0]}")
-                candidates[family] = (match[0], levels[0])
+        name = f"{family_name} {generation}"
+        levels = [set(re.findall(r"`([^`]+)`", entry[1]))
+                  for entry in effort_rows if len(entry) == 2 and name in
+                  re.findall(r"\b(?:Opus|Sonnet) \d+(?:\.\d+)*\b", entry[0])]
+        verified = levels[0] if len(levels) == 1 and levels[0] and levels[0] <= EFFORTS else None
+        candidates[family] = (model, verified)
     if set(candidates) != {"opus", "sonnet"}:
-        raise ValueError("Expected exact Opus and Sonnet IDs in the official models table")
+        raise ValueError("Expected exact default Opus and Sonnet IDs in the stable Claude Code changelog")
     return candidates
+
+
+def fetch_claude_candidates() -> tuple[dict, str]:
+    release = CODEX["read_json"](CLAUDE_RELEASE)
+    tag = release.get("tag_name", "")
+    if (release.get("draft") is not False or release.get("prerelease") is not False
+            or not re.fullmatch(r"v\d+\.\d+\.\d+", tag)):
+        raise ValueError("Expected a stable Claude Code release")
+    source = f"https://raw.githubusercontent.com/anthropics/claude-code/{tag}/CHANGELOG.md"
+    changelog = CODEX["read_text"](source)
+    try:
+        config = CODEX["read_text"](CLAUDE_CONFIG)
+    except (OSError, ValueError):
+        # Published model IDs remain useful even when effort documentation is unavailable.
+        # Never treat a failed fetch as compatibility evidence.
+        config = None
+    return claude_candidates(changelog, config), source
 
 
 def claude_version(model: str) -> tuple[int, ...]:
@@ -64,6 +75,8 @@ def claude_replacement(current: str, effort: str, candidates: dict) -> str:
     if family not in candidates:
         raise ValueError(f"Unsupported Claude model: {current}")
     target, efforts = candidates[family]
+    if efforts is None:
+        raise ValueError(f"official effort unverified for {target}; unchanged")
     if effort not in efforts:
         raise ValueError(f"unsupported effort {effort} for {target}")
     if match and claude_version(current) > claude_version(target):
@@ -274,10 +287,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.plan:
         parser.error("--plan is required for candidate discovery")
     catalog, cli_version, codex_source = CODEX["fetch_catalog"]()
-    claude = claude_candidates(CODEX["read_text"](CLAUDE_MODELS), CODEX["read_text"](CLAUDE_CONFIG))
+    claude, claude_source = fetch_claude_candidates()
     path = args.repo / "common/qcd/routes.json"
     updated, report = plan_updates(path, catalog, args.plan, cli_version, claude, rows)
-    print(f"Codex: {codex_source} (CLI {cli_version}, plan {args.plan})\nClaude: {CLAUDE_MODELS}\nClaude Code: {CLAUDE_CONFIG}\n\n{report}", end="")
+    print(f"Codex: {codex_source} (CLI {cli_version}, plan {args.plan})\nClaude: {claude_source}\nClaude Code: {CLAUDE_CONFIG}\n\n{report}", end="")
     updates = CODEX["plan_updates"](args.repo, catalog, args.plan, cli_version) if args.codex_settings else {}
     if args.codex_settings:
         print("\n## Codex settings (#541)\n")
