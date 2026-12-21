@@ -52,7 +52,7 @@ Windowsは [`installer.ps1` または `installer.cmd`](docs/shell-configuration.
 
 ## QCDルートのモデル更新
 
-既存のモデル更新workflowは毎日11:23 JSTに実行し、Codexの安定版カタログとClaude Codeの安定版リリース履歴・公式effort表を確認する。Claudeのeffort表を取得・照合できない場合は候補を表示するだけにとどめる。候補はActionsの実行結果に表示し、推論は行わない。Codexの設定ファイル更新は従来の互換性確認を維持し、`common/qcd/routes.json` の変更には実測を必須とする。
+既存のモデル更新workflowは毎日11:23 JSTに実行し、Codexの安定版カタログとClaude Codeの安定版リリース履歴とAnthropic公式APIスキルのeffort対応表を確認する。APIの対応表はClaude Codeでの実効値を保証しない。取得・照合できない場合は候補を表示するだけにとどめる。候補はActionsの実行結果に表示し、推論は行わない。Codexの設定ファイル更新は従来の互換性確認を維持し、`common/qcd/routes.json` の変更には実測を必須とする。
 
 ルート候補は同じtask class・effort・scenario集合で、異なる具体的な実効モデルIDを比較する。各ルート5件以上、品質合格率100%を満たし、全件計測できた指標 (quota delta、usage proxy、durationの優先順) が改善した場合のみモデルIDを置換する。エイリアスと固定IDが同じ実効IDに解決された場合は比較として扱わない。
 

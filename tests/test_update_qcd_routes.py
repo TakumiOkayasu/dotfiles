@@ -18,9 +18,15 @@ MODELS = """## 2.1.100
 - Added Claude Opus 9.2 (`claude-opus-9-2`), now the default Opus model
 - Added Claude Sonnet 9.3 (`claude-sonnet-9-3`), now the default Sonnet model on the Anthropic API
 """
-CONFIG = """| Model | Levels |
-| :- | :- |
-| Opus 9.2, Sonnet 9.3 | `low`, `medium`, `high`, `xhigh`, `max` |
+CONFIG = """| Model | Model ID | Context |
+|---|---|---|
+| Claude Opus 9.2 | `claude-opus-9-2` | 1M |
+| Claude Sonnet 9.3 | `claude-sonnet-9-3` | 1M |
+
+| Model | Thinking config | Effort levels |
+|---|---|---|
+| Claude Opus 9.2 | adaptive | `low`/`medium`/`high`/`xhigh`/`max` |
+| Claude Sonnet 9.3 | adaptive | `low`/`medium`/`high`/`xhigh`/`max` - default `high` |
 """
 
 
@@ -175,7 +181,8 @@ class TestQcdRouteUpdates(unittest.TestCase):
         with patch.dict(main.__globals__["CODEX"], {
             "fetch_catalog": lambda: (self.catalog, "0.200.0", "test"),
             "read_text": lambda url: MODELS if url.endswith("/CHANGELOG.md") else CONFIG,
-            "read_json": lambda url: {"tag_name": "v2.1.100", "draft": False, "prerelease": False},
+            "read_json": lambda url: ({"sha": "a" * 40} if url.endswith("/commits/main") else
+                                      {"tag_name": "v2.1.100", "draft": False, "prerelease": False}),
         }), contextlib.redirect_stdout(io.StringIO()):
             main([*args, "--write"])
             self.assertEqual(self.path.read_text(), self.original)
@@ -206,8 +213,8 @@ class TestQcdRouteUpdates(unittest.TestCase):
                 return MODELS
             raise HTTPError(url, 403, "Forbidden", None, None)
 
-        with patch.dict(fetch.__globals__["CODEX"], {"read_json": lambda url: release, "read_text": read_text}):
-            candidates, source = fetch()
+        with patch.dict(fetch.__globals__["CODEX"], {"read_json": lambda url: ({"sha": "a" * 40} if url.endswith("/commits/main") else release), "read_text": read_text}):
+            candidates, source, effort_source = fetch()
             self.assertEqual(source, calls[0])
             self.assertIn("/v2.1.100/CHANGELOG.md", source)
             self.assertEqual(candidates["sonnet"], ("claude-sonnet-9-3", None))
@@ -223,12 +230,19 @@ class TestQcdRouteUpdates(unittest.TestCase):
         self.assertIn("claude-sonnet-9-3", report)
         self.assertIn("official effort unverified", report)
 
+    def test_effort_table_requires_matching_api_id_and_uses_only_explicit_levels(self):
+        wrong_id = CONFIG.replace("claude-sonnet-9-3", "claude-sonnet-9-1")
+        self.assertIsNone(MODULE["claude_candidates"](MODELS, wrong_id)["sonnet"][1])
+        levels = CONFIG.replace("`low`/`medium`/`high`/`xhigh`/`max` - default `high`",
+                                "`low`/`medium` - `xhigh` is unsupported")
+        self.assertEqual(MODULE["claude_candidates"](MODELS, levels)["sonnet"][1], {"low", "medium"})
+
     def test_requires_official_exact_id_and_documented_effort(self):
         with self.assertRaises(ValueError):
             MODULE["claude_candidates"](MODELS.replace("now the default", "preview"), CONFIG)
         missing = MODULE["claude_candidates"](MODELS, CONFIG.replace("Sonnet 9.3", "Sonnet 8.3"))
         self.assertIsNone(missing["sonnet"][1])
-        self.claude = MODULE["claude_candidates"](MODELS, CONFIG.replace('`medium`, ', ''))
+        self.claude = MODULE["claude_candidates"](MODELS, CONFIG.replace('`medium`/', ''))
         rows = observations("claude", "lookup", "sonnet", "claude-sonnet-9-3", effective_baseline="claude-sonnet-9-2")
         updated, report = self.plan(rows)
         self.assertEqual(updated, self.original)
