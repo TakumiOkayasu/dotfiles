@@ -84,7 +84,7 @@ codex --profile deep-review
 
 ### モデル更新の定期確認
 
-[Codex model updates](../.github/workflows/codex-model-updates.yml) は毎週月曜11:23 JSTに実行し、Actions画面から手動でも起動できる。
+[Model updates](../.github/workflows/codex-model-updates.yml) は毎日11:23 JSTに実行し、Actions画面から手動でも起動できる。
 Dependabotの対応ecosystemにはモデルIDがないため、Python標準ライブラリとGitHub Actionsで更新を提案する。
 
 公式Codexの最新安定版releaseに含まれるカタログを読み、同じ系列で最も新しいモデルIDを選ぶ。
@@ -92,6 +92,7 @@ Dependabotの対応ecosystemにはモデルIDがないため、Python標準ラ�
 推論強度が非対応なら失敗として停止し、設定は書き換えない。
 プランの既定値は `prolite` で、repository variable `CODEX_CHATGPT_PLAN` で変更できる。
 端末が古い場合は、先にCLIを更新する必要がある。
+QCDルートの更新には別途[実測評価](../README.md#qcdルートのモデル更新)が必要であり、このスクリプトはルートを変更しない。
 
 ```bash
 # 差分の候補を表示する。端末のCLIバージョンで候補を絞る場合は --cli-version を指定する。

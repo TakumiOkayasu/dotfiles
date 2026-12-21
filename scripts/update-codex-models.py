@@ -20,12 +20,16 @@ def version(value: str) -> tuple[int, ...]:
     return tuple(int(part) for part in value.split("."))
 
 
-def read_json(url: str) -> dict:
+def read_text(url: str) -> str:
     with urllib.request.urlopen(url, timeout=30) as response:
         payload = response.read(MAX_RESPONSE_BYTES + 1)
     if len(payload) > MAX_RESPONSE_BYTES:
         raise ValueError("Upstream response exceeds the size limit")
-    result = json.loads(payload)
+    return payload.decode("utf-8")
+
+
+def read_json(url: str) -> dict:
+    result = json.loads(read_text(url))
     if not isinstance(result, dict):
         raise ValueError("Expected a JSON object")
     return result
@@ -117,36 +121,6 @@ def replace_assignment(text: str, setting: tuple[str, ...], current: str, target
     raise ValueError(f"Cannot locate the TOML assignment: {'.'.join(setting)}")
 
 
-
-def plan_qcd_update(path: Path, models: list[dict], plan: str, cli_version: str) -> str:
-    if path.is_symlink():
-        raise ValueError(f"Expected a canonical regular source file: {path}")
-    original = path.read_text(encoding="utf-8")
-    config = json.loads(original)
-    routes = config["runtimes"]["codex"]
-    replacements = {}
-    for task_routes in routes.values():
-        for route in task_routes:
-            current = route["model"]
-            target = replacement(current, route["effort"], models, plan, cli_version)
-            if current != target:
-                replacements[current] = target
-                route["model"] = target
-    if not replacements:
-        return original
-    match = re.search(r'"codex"\s*:\s*', original)
-    if match is None:
-        raise ValueError("Cannot locate Codex QCD routes")
-    _, end = json.JSONDecoder().raw_decode(original, match.end())
-    block = original[match.end():end]
-    for current, target in replacements.items():
-        block = block.replace(json.dumps(current), json.dumps(target))
-    updated = original[:match.end()] + block + original[end:]
-    if json.loads(updated) != config:
-        raise ValueError("QCD update would change content outside Codex model assignments")
-    return updated
-
-
 def plan_updates(repo: Path, catalog: dict, plan: str, cli_version: str) -> dict[Path, str]:
     """Validate every source first and return proposed contents without writing files."""
     models = catalog_models(catalog)
@@ -174,17 +148,10 @@ def plan_updates(repo: Path, catalog: dict, plan: str, cli_version: str) -> dict
         if updated != original:
             tomllib.loads(updated)
             updates[path] = updated
-    routes_path = repo / "common" / "qcd" / "routes.json"
-    routes = plan_qcd_update(routes_path, models, plan, cli_version)
-    if routes != routes_path.read_text(encoding="utf-8"):
-        updates[routes_path] = routes
     return updates
 
 
-def configured_models(path: Path, text: str) -> list[str]:
-    if path.suffix == ".json":
-        routes = json.loads(text)["runtimes"]["codex"]
-        return [route["model"] for task_routes in routes.values() for route in task_routes]
+def configured_models(text: str) -> list[str]:
     config = tomllib.loads(text)
     result = [config["model"]]
     if "default_subagent_model" in config.get("agents", {}):
@@ -201,8 +168,8 @@ def render_report(repo: Path, updates: dict[Path, str], catalog: dict,
     ]
     selected = set()
     for path, updated in updates.items():
-        before = configured_models(path, path.read_text(encoding="utf-8"))
-        after = configured_models(path, updated)
+        before = configured_models(path.read_text(encoding="utf-8"))
+        after = configured_models(updated)
         for current, target in dict.fromkeys(zip(before, after)):
             if current != target:
                 selected.add(target)
