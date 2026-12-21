@@ -38,6 +38,20 @@ Codex設定の使い方は [Codexの使い方](../codex/README.md)を参照。�
 
 外部スキルの共通配置、出力前の校正、任意のプラグイン、定期監査案は [外部スキルの配置と監査](external-skills.md) を参照。
 
+### ローカルAIツールの実行承認
+
+`ai-init-project`、`ai-knowledge-keygen`、`ai-qcd` は、引数なし・help・dry-run・routeを含め、AIによる直接実行のたびにユーザー承認を求める。
+
+- Claude Code: `permissions.ask` を使用する。既存のdenyとsandboxは維持する。
+- Codex: `command-safety.rules` の `prompt` を使用する。実効設定で `approval_policy = "on-request"` と `approvals_reviewer = "user"` を確認する。既存のconfig.tomlはinstall時に上書きされない。既存のより厳しい管理設定を緩めない。granular設定の場合は `approval_policy.granular.rules = true` が必要。承認したコマンドはsandbox外で実行される場合がある。
+- 常時許可は選択しない。承認不可・拒否時は実行しない。各CLIをPATH上の名前で個別に呼ぶ。任意のシェルやPythonからの実行を封じるOS-level制御ではない。
+- WindowsではWSL2側にClaude Code/Codexとdotfilesを配置する。Windowsネイティブのinstaller.ps1にはAIツールを追加しない。
+- 鍵はWSL2のLinux ext4上に置く。Windowsドライブのマウント先は不可。WSLでの保存先確認には `findmnt` が必要。確認できない場合は鍵を生成・読み込みしない。macOS/WSL2とも鍵の生成先に第三者のアクセスを許すACLがないことを確認する。
+
+適用前に隔離環境でCLI各1回の承認・拒否・再実行と既存禁止ルールを確認する。既存の実設定への反映はユーザーが差分を確認した後に行う。
+
+一次資料: [Claude Code permissions](https://code.claude.com/docs/en/permissions)、[Codex rules](https://developers.openai.com/codex/rules)、[Codex config reference](https://developers.openai.com/codex/config-reference)。
+
 ### スキルとプラグインの生成
 
 共有skillは `common/skills/` を正本にし、Codex固有skillだけを `codex/skills/` で管理する。Claude/Codex向けview、標準workflow、rules集約、`plugins/dotfile-work-codex*` は `.generated/ai-assets/` に生成し、Git管理しない。

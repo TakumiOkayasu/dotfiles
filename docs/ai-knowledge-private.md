@@ -82,7 +82,9 @@ Default path:
 Requirements:
 
 - keep the file outside every Git repository;
-- permission `0600` or stricter on POSIX;
+- permission `0600` or stricter on POSIX; do not grant access through additional ACLs;
+- on Windows, generate and read the key only in WSL2 on its Linux ext4 filesystem (not DrvFS); native Windows key generation and loading are unsupported;
+- when generating a key, the key directory must be owned by the current user and not group/world writable; existing directories are not chmod'ed;
 - do not pass the key value through shell arguments or environment variables;
 - back it up only through an encrypted secret/credential backup mechanism;
 - use the same key on machines that must derive the same project/file references.
