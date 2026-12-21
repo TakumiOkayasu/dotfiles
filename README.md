@@ -50,6 +50,22 @@ Windowsは [`installer.ps1` または `installer.cmd`](docs/shell-configuration.
 
 `tdd-review-check` の実Codex CLI試験は [明示実行のスモーク手順](docs/tdd-codex-smoke.md) を参照。通常のpytest/CIではモデルを呼び出さない。
 
+## QCDルートのモデル更新
+
+既存のモデル更新workflowは毎日11:23 JSTに実行し、Codexの安定版カタログとClaude公式のモデルID・effortを確認する。候補はActionsの実行結果に表示し、推論は行わない。Codexの設定ファイル更新は従来の互換性確認を維持し、`common/qcd/routes.json` の変更には実測を必須とする。
+
+ルート候補は同じtask class・effort・scenario集合で、異なる具体的な実効モデルIDを比較する。各ルート5件以上、品質合格率100%を満たし、全件計測できた指標 (quota delta、usage proxy、durationの優先順) が改善した場合のみモデルIDを置換する。エイリアスと固定IDが同じ実効IDに解決された場合は比較として扱わない。
+
+評価は既存の契約枠内で手動実行し、`ai-qcd record` でrequested/effectiveを記録する。自動推論や追加課金APIは使用しない。評価後、必要に応じて対象cohortだけをエクスポートして手動実行する。
+
+```bash
+qcd_evidence=$(python3 scripts/update-qcd-routes.py \
+  --observations /path/to/qcd-observations.jsonl --export-cohort COHORT_ID) && \
+  gh workflow run codex-model-updates.yml --ref main -f "qcd_evidence=$qcd_evidence"
+```
+
+エクスポートはtask IDや本文を除き、cohort/scenario IDを置換する。公開リポジトリのworkflow入力と集計結果は公開されうるため、実測値の公開を許容できる場合だけ送信する。公開できない場合はローカルで `--plan prolite --observations FILE` によるプレビューを行い、確認後に `--write` で反映する。評価なしでQCD更新PRを作成せず、自動マージもしない。
+
 ## Cross-project knowledge sync
 
 `ai-init-project` は `.ai/state/`, `.ai/inbox/`, `.ai/knowledge/` と `manifest.toml` を作る。集約対象とセキュリティ設定は[運用ポリシー](docs/ai-knowledge-private.md)を参照する。

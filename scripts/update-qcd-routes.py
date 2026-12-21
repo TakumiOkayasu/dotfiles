@@ -1,0 +1,294 @@
+"""Propose QCD route changes only after verified paired observations."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+import re
+import runpy
+
+ROOT = Path(__file__).resolve().parents[1]
+CODEX = runpy.run_path(str(ROOT / "scripts" / "update-codex-models.py"))
+QCD = runpy.run_path(str(ROOT / "bin" / "ai-qcd"))
+CLAUDE_MODELS = "https://platform.claude.com/docs/en/models/overview.md"
+CLAUDE_CONFIG = "https://code.claude.com/docs/en/model-config.md"
+CLAUDE_ID = re.compile(r"claude-(opus|sonnet)-(\d+(?:-\d+)*)")
+EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+
+
+def markdown_tables(text: str) -> list[list[list[str]]]:
+    return [[line.strip().strip("|").split("|") for line in block.splitlines()]
+            for block in re.findall(r"(?:^\|[^\n]*\|[ \t]*\n?)+", text, re.MULTILINE)]
+
+
+def claude_candidates(models: str, config: str) -> dict[str, tuple[str, set[str]]]:
+    """Use documented IDs and effort support; fail closed on changed table formats."""
+    candidates = {}
+    effort_rows = [row for table in markdown_tables(config)
+                   if [cell.strip() for cell in table[0]] == ["Model", "Levels"]
+                   for row in table[2:]]
+    for table in markdown_tables(models):
+        headers = [cell.strip() for cell in table[0]]
+        if headers[0] != "Feature":
+            continue
+        for row in table[2:]:
+            if row[0].strip() != "Claude API ID":
+                continue
+            for label, cell in zip(headers[1:], row[1:], strict=True):
+                match = CLAUDE_ID.fullmatch(cell.strip().strip("`"))
+                if match is None:
+                    continue
+                family = match[1]
+                name = label.removeprefix("Claude ")
+                levels = [set(re.findall(r"`([^`]+)`", entry[1]))
+                          for entry in effort_rows if len(entry) == 2 and name in
+                          re.findall(r"\b(?:Opus|Sonnet) \d+(?:\.\d+)*\b", entry[0])]
+                if (family in candidates or name.lower() != f"{family} {match[2].replace('-', '.')}"
+                        or len(levels) != 1 or not levels[0] or not levels[0] <= EFFORTS):
+                    raise ValueError(f"Cannot verify documented effort levels for {match[0]}")
+                candidates[family] = (match[0], levels[0])
+    if set(candidates) != {"opus", "sonnet"}:
+        raise ValueError("Expected exact Opus and Sonnet IDs in the official models table")
+    return candidates
+
+
+def claude_version(model: str) -> tuple[int, ...]:
+    return tuple(map(int, CLAUDE_ID.fullmatch(model)[2].split("-")))
+
+
+def claude_replacement(current: str, effort: str, candidates: dict) -> str:
+    match = CLAUDE_ID.fullmatch(current)
+    family = match[1] if match else current
+    if family not in candidates:
+        raise ValueError(f"Unsupported Claude model: {current}")
+    target, efforts = candidates[family]
+    if effort not in efforts:
+        raise ValueError(f"unsupported effort {effort} for {target}")
+    if match and claude_version(current) > claude_version(target):
+        return current
+    return target
+
+
+def valid_metrics(row: dict) -> bool:
+    for field in ("quota_delta", "duration_ms", "input_tokens", "cached_input_tokens", "output_tokens"):
+        if field in row:
+            value = row[field]
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                return False
+    return ("cached_input_tokens" not in row or
+            row["cached_input_tokens"] <= row.get("input_tokens", 0))
+
+
+def evaluate(rows: list[dict], runtime: str, task: str,
+             current: str, target: str, effort: str) -> dict | None:
+    cohorts = {}
+    for row in rows:
+        cohort = row.get("cohort_id")
+        if (row.get("runtime") == runtime and row.get("task_class") == task
+                and row.get("requested_effort") == effort and row.get("requested_model") in (current, target)
+                and isinstance(cohort, str) and cohort):
+            cohorts.setdefault(cohort, []).append(row)
+    if not cohorts:
+        return None
+    try:
+        latest = {}
+        for cohort, group in cohorts.items():
+            timestamps = [datetime.fromisoformat(row["timestamp"]) for row in group]
+            if any(timestamp.tzinfo is None for timestamp in timestamps):
+                return None
+            latest[cohort] = max(timestamps)
+    except (KeyError, TypeError, ValueError):
+        return None
+    newest = max(latest.values())
+    selected = [cohort for cohort, timestamp in latest.items() if timestamp == newest]
+    if len(selected) != 1:
+        return None
+    cohort = selected[0]
+    group = cohorts[cohort]
+    baseline_ids = {row.get("effective_model") for row in group if row.get("requested_model") == current
+                    and isinstance(row.get("effective_model"), str)}
+    if len(baseline_ids) != 1:
+        return None
+    baseline = baseline_ids.pop()
+    if current in ("opus", "sonnet"):
+        match = CLAUDE_ID.fullmatch(baseline)
+        if not match or match[1] != current or claude_version(baseline) > claude_version(target):
+            return None
+    elif baseline != current:
+        return None
+    if baseline == target:
+        return None  # Same effective route is not a paired model comparison.
+    if any(row.get("effective_verified") is not True or row.get("schema_version") != 1
+           or row.get("effective_model") != (baseline if row["requested_model"] == current else target)
+           or row.get("effective_effort") != effort or not isinstance(row.get("scenario_id"), str)
+           or not row["scenario_id"] or not valid_metrics(row) for row in group):
+        return None
+    # A ranking metric is comparable only if every sample has its full inputs.
+    comparable = [dict(row) for row in group]
+    for fields in (("quota_delta",), ("input_tokens", "cached_input_tokens", "output_tokens"), ("duration_ms",)):
+        if not all(all(field in row for field in fields) for row in comparable):
+            for row in comparable:
+                for field in fields:
+                    row.pop(field, None)
+    result = QCD["paired_cohort_result"](
+        cohort, comparable, {(baseline, effort), (target, effort)},
+        QCD["DEFAULT_MIN_SAMPLES"], QCD["DEFAULT_MIN_PASS_RATE"],
+    )
+    if result is None:
+        return None
+    measured = {item["model"]: item for item in result["measured_routes"]}
+    result["baseline"] = measured[baseline]
+    result["candidate"] = measured[target]
+    candidate_metric = result["candidate"][result["metric"]]
+    baseline_metric = result["baseline"][result["metric"]]
+    if not (math.isfinite(candidate_metric) and math.isfinite(baseline_metric)
+            and candidate_metric < baseline_metric):
+        return None
+    return result
+
+
+def render_routes(original: str, before: dict, after: dict) -> str:
+    """Preserve formatting and verify only planned route assignments changed."""
+    def entries(data: dict) -> list[dict]:
+        return [entry for runtime in data["runtimes"].values() for task in runtime.values() for entry in task]
+
+    matches = list(re.finditer(r'"model"\s*:\s*("[^"\\]*")\s*,\s*"effort"\s*:\s*("[^"\\]*")', original))
+    updated = original
+    for match, old, new in reversed(list(zip(matches, entries(before), entries(after), strict=True))):
+        if (json.loads(match[1]), json.loads(match[2])) != (old["model"], old["effort"]):
+            raise ValueError("Cannot locate exact QCD route assignment")
+        if old != new:
+            updated = updated[:match.start(1)] + json.dumps(new["model"]) + updated[match.end(1):]
+    if json.loads(updated) != after:
+        raise ValueError("QCD update would change other content")
+    return updated
+
+
+def plan_updates(path: Path, catalog: dict, plan: str, cli_version: str,
+                 claude: dict, rows: list[dict]) -> tuple[str, str]:
+    if path.is_symlink():
+        raise ValueError(f"Expected a canonical regular source file: {path}")
+    routes = QCD["load_routes"](path)
+    original = path.read_text(encoding="utf-8")
+    updated = json.loads(original)
+    models = CODEX["catalog_models"](catalog)
+    CODEX["version"](cli_version)
+    report = ["## QCD route candidates", "", "Compatibility: official catalog and Anthropic model/effort documentation only; account/CLI access may differ.",
+              "Evaluation: distinct concrete effective model IDs, same effort/scenarios, at least five samples per route, 100% quality.",
+              "Compare complete quota delta, usage proxy, then duration; strict improvement required. No inference requests.", ""]
+    for runtime, tasks in routes.items():
+        for task, pairs in tasks.items():
+            entries = updated["runtimes"][runtime][task]
+            for index, (current, effort) in enumerate(pairs):
+                label = f"- {runtime}/{task}: `{current}` / `{effort}`"
+                try:
+                    target = (CODEX["replacement"](current, effort, models, plan, cli_version)
+                              if runtime == "codex" else claude_replacement(current, effort, claude))
+                except ValueError as error:
+                    report.append(f"{label}: {error}")
+                    continue
+                if target == current:
+                    continue
+                label += f" → `{target}`"
+                if any(entry["model"] == target and entry["effort"] == effort for entry in entries):
+                    report.append(f"{label}: duplicate route; unchanged")
+                    continue
+                result = evaluate(rows, runtime, task, current, target, effort)
+                if result is None:
+                    report.append(f"{label}: evaluation pending or gate not met")
+                    continue
+                metric = result["metric"]
+                baseline, candidate = result["baseline"], result["candidate"]
+                report.append(f"{label}: verified `{baseline['model']}` vs `{candidate['model']}`; "
+                              f"{result['scenario_count']} paired samples, 100% quality, "
+                              f"{metric} {baseline[metric]} → {candidate[metric]}")
+                entries[index]["model"] = target
+    if updated == json.loads(original):
+        report.append("\nNo evaluated route changes.")
+        return original, "\n".join(report) + "\n"
+    return render_routes(original, json.loads(original), updated), "\n".join(report) + "\n"
+
+
+def export_cohort(rows: list[dict], cohort: str) -> str:
+    """Export only comparison fields; replace local cohort/scenario identifiers."""
+    scenarios = {}
+    exported = []
+    for row in rows:
+        if row.get("cohort_id") != cohort:
+            continue
+        runtime = row.get("runtime")
+        scenario = row.get("scenario_id")
+        if (runtime not in QCD["RUNTIMES"] or row.get("task_class") not in QCD["TASK_CLASSES"]
+                or not isinstance(scenario, str) or not scenario or not valid_metrics(row)
+                or row.get("schema_version") != 1
+                or type(row.get("quality_pass")) is not bool or type(row.get("effective_verified")) is not bool):
+            raise ValueError("Invalid observation in selected cohort")
+        pattern = CODEX["MODEL_ID"] if runtime == "codex" else CLAUDE_ID
+        for key in ("requested_model", "effective_model"):
+            value = row.get(key)
+            if value is None and key == "effective_model":
+                continue
+            if not isinstance(value, str) or not (pattern.fullmatch(value) or
+                    (runtime == "claude" and key == "requested_model" and value in ("opus", "sonnet"))):
+                raise ValueError("Expected concrete model IDs (alias permitted only for the requested baseline)")
+        for key in ("requested_effort", "effective_effort"):
+            if row.get(key) not in EFFORTS and not (key == "effective_effort" and row.get(key) is None):
+                raise ValueError("Unsupported effort in selected cohort")
+        timestamp = datetime.fromisoformat(row["timestamp"])
+        if timestamp.tzinfo is None:
+            raise ValueError("Missing time zone in selected cohort")
+        fields = ("schema_version", "runtime", "task_class", "requested_model", "requested_effort",
+                  "effective_model", "effective_effort", "effective_verified", "quality_pass",
+                  "quota_delta", "duration_ms", "input_tokens", "cached_input_tokens", "output_tokens")
+        entry = {key: row[key] for key in fields if key in row}
+        entry.update(timestamp=timestamp.isoformat(), cohort_id="submitted",
+                     scenario_id=str(scenarios.setdefault(scenario, len(scenarios))))
+        exported.append(json.dumps(entry, separators=(",", ":"), allow_nan=False))
+    if not exported:
+        raise ValueError("No observations in selected cohort")
+    payload = "\n".join(exported) + "\n"
+    if len(payload) > 65535:
+        raise ValueError("Cohort exceeds workflow_dispatch input size; evaluate locally")
+    return payload
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--plan")
+    parser.add_argument("--observations", type=Path, help="Verified paired QCD JSONL; no input means preview only")
+    parser.add_argument("--export-cohort", help="Print only comparison fields from one local cohort")
+    parser.add_argument("--write", action="store_true")
+    parser.add_argument("--codex-settings", action="store_true", help="Also prepare the existing Codex settings update")
+    args = parser.parse_args(argv)
+    if args.observations and not args.observations.is_file():
+        parser.error("--observations must be an existing JSONL file")
+    rows = QCD["read_observations"](args.observations) if args.observations else []
+    if args.export_cohort:
+        if not args.observations or args.write or args.codex_settings:
+            parser.error("--export-cohort requires --observations and does not write settings")
+        print(export_cohort(rows, args.export_cohort), end="")
+        return 0
+    if not args.plan:
+        parser.error("--plan is required for candidate discovery")
+    catalog, cli_version, codex_source = CODEX["fetch_catalog"]()
+    claude = claude_candidates(CODEX["read_text"](CLAUDE_MODELS), CODEX["read_text"](CLAUDE_CONFIG))
+    path = args.repo / "common/qcd/routes.json"
+    updated, report = plan_updates(path, catalog, args.plan, cli_version, claude, rows)
+    print(f"Codex: {codex_source} (CLI {cli_version}, plan {args.plan})\nClaude: {CLAUDE_MODELS}\nClaude Code: {CLAUDE_CONFIG}\n\n{report}", end="")
+    updates = CODEX["plan_updates"](args.repo, catalog, args.plan, cli_version) if args.codex_settings else {}
+    if args.codex_settings:
+        print("\n## Codex settings (#541)\n")
+        print(CODEX["render_report"](args.repo, updates, catalog, args.plan, cli_version, codex_source), end="")
+    if updated != path.read_text(encoding="utf-8"):
+        updates[path] = updated
+    if args.write:
+        for file, content in updates.items():
+            file.write_text(content, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
