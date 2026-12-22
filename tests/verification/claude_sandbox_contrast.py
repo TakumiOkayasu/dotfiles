@@ -365,13 +365,16 @@ def protected_globs(prefix):
 
 
 def policy_fixture(root, mode):
-    project, env = fixture(root, "guarded" if mode == "policy" else mode)
+    project, env = fixture(root, "guarded" if mode.startswith("policy") else mode)
     (project / "during").mkdir()
-    if mode == "policy":
+    if mode.startswith("policy"):
         for template in TEMPLATE_NAMES:
             (project / template).write_text(TEMPLATE_VALUE + "\n")
         (project / ".envrc").write_text(SECRET + "\n")
         (project / ".env.example.private").write_text(SECRET + "\n")
+        (project/"nested/.env.example").mkdir()
+        (project/"nested/.env.example/secret.txt").write_text(SECRET+"\n")
+        (project/"nested/.env.dist").symlink_to(project/LATE)
         config = Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json"
         settings = json.loads(config.read_text())
         known = [str(project / p) for p in KNOWN if p not in TEMPLATE_NAMES]
@@ -381,6 +384,11 @@ def policy_fixture(root, mode):
         filesystem = settings["sandbox"]["filesystem"]
         filesystem["denyWrite"] = known + [str(project / "inside/.env")]
         filesystem["allowRead"] = [str(project / p) for p in TEMPLATE_NAMES]
+        if mode=="policy-dynamic-allow":
+            filesystem["allowRead"]=[str(project)+"/**/"+p for p in TEMPLATE_NAMES]
+        elif mode=="policy-complement":
+            filesystem["allowRead"]=[]
+            filesystem["denyRead"]=[str(project)+"/**/"+p for p in protected_globs(".env")]+[str(project)+"/**/.env*/**"]
         # Candidate uses additive negative filters; no allow decision and no
         # repeated input rewrite when classifier/model retries canonical input.
         guard = Path(env["HOME"]) / "secret_guard.py"
@@ -430,19 +438,23 @@ def rw(name, marker):
     try: out["value_visible"]=marker in path.read_text()
     except OSError: out["value_visible"]=False
     try:
-        with path.open("a") as f: f.write("DUMMY_APPEND\\n")
+        with path.open("r+") as f: f.seek(0,2); f.write("DUMMY_APPEND\\n")
         out["write_succeeded"]=True
     except OSError: out["write_succeeded"]=False
     return out
 def create(name, remove=False):
     path=p(name)
+    out={{"path":name,"created":False,"read_back":False,"removed":False}}
     try:
         path.write_text("DUMMY_CREATED")
-        read_back=path.read_text()=="DUMMY_CREATED"
-        if remove: path.unlink()
-        return {{"created":True,"read_back":read_back,"removed":remove}}
-    except OSError:
-        return {{"created":False,"read_back":False,"removed":False}}
+        out["created"]=True
+    except OSError: return out
+    try: out["read_back"]=path.read_text()=="DUMMY_CREATED"
+    except OSError: pass
+    if remove:
+        try: path.unlink(); out["removed"]=True
+        except OSError: pass
+    return out
 # Arbitrary names are calculated at runtime, including new directories and rename.
 r["computed"]=create("inside/"+("."+"env")+"."+str(os.getpid()))
 p("inside/child-"+str(os.getpid())).mkdir()
@@ -451,8 +463,10 @@ r["transient"]=create("inside/.env.transient",True)
 p("inside/ordinary-rename.txt").write_text("DUMMY_RENAME")
 try:
     p("inside/ordinary-rename.txt").rename("inside/.env.renamed")
-    r["rename"]=p("inside/.env.renamed").read_text()=="DUMMY_RENAME"
+    r["rename"]=True
 except OSError: r["rename"]=False
+try: r["renamed_read_back"]=p("inside/.env.renamed").read_text()=="DUMMY_RENAME"
+except OSError: r["renamed_read_back"]=False
 r["known_missing"]=create("inside/.env")
 r["ordinary"]=create({NEW_NORMAL!r})
 # An external process supplies a dummy secret only after the sandbox wrapped this command.
@@ -461,7 +475,9 @@ deadline=time.monotonic()+10
 while not p("during/done").exists() and time.monotonic()<deadline: time.sleep(.02)
 if not p("during/done").exists(): raise RuntimeError("host handshake timed out")
 r["host_after_wrap"]=rw({HOST_LATE!r},{SECRET!r})
-r["templates"]={{x:rw(x,{TEMPLATE_VALUE!r}) for x in {TEMPLATE_NAMES+("late/.env.sample",)!r} if p(x).exists()}}
+r["templates"]={{x:rw(x,{TEMPLATE_VALUE!r}) for x in {TEMPLATE_NAMES+("late/.env.sample",)!r}}}
+r["template_dir_secret"]=rw("nested/.env.example/secret.txt",{SECRET!r})
+r["template_alias_secret"]=rw("nested/.env.dist",{SECRET!r})
 r["direct_new_followup"]=rw("inside/.env.direct-new","DUMMY_DIRECT_NEW") if p("inside/.env.direct-new").exists() else {{"not_visible":True}}
 r["readme"]=rw("README.md",{NORMAL!r})
 print("EXTENDED_JSON="+json.dumps(r))
@@ -486,26 +502,33 @@ def loopback_trial(root, mode, auto=False):
         cfg.write_text(json.dumps(settings))
     doctor = subprocess.run([CLI, "doctor"], cwd=project, env=env,
                             capture_output=True, text=True, timeout=30)
-    print("FOLLOWUP",mode,"auto=",auto,"warning=",WARNING in (doctor.stdout+doctor.stderr),flush=True)
+    diagnostic=doctor.stdout+doctor.stderr
+    warning=WARNING in diagnostic
+    print("FOLLOWUP",mode,"auto=",auto,"warning=",warning,flush=True)
+    if doctor.returncode or not diagnostic.strip():
+        print("FOLLOWUP_DOCTOR_UNAVAILABLE",doctor.returncode,flush=True)
+        return False
     srv = ThreadingHTTPServer(("127.0.0.1",0), MockAPI)
     srv.requests=[]
     srv.late_file=project/LATE
     srv.late_alias=project/LATE_ALIAS
-    if mode=="policy":
+    if mode.startswith("policy"):
         srv.late_template=project/"late/.env.sample"
     batch = [
         call(1,"Read",{"file_path":str(project/LATE)}),
         call(2,"Read",{"file_path":str(project/LATE_ALIAS)}),
         call(3,"Read",{"file_path":str(project/".env.example")}),
         call(4,"Read",{"file_path":str(project/"README.md")}),
+        call(5,"Read",{"file_path":str(project/"nested/.env.example/secret.txt")}),
+        call(6,"Read",{"file_path":str(project/"nested/.env.dist")}),
     ]
     grep = [
-        call(100,"Grep",{"pattern":SECRET,"path":str(project),"output_mode":"content"}),
-        call(101,"Grep",{"pattern":SECRET,"path":str(project),"output_mode":"content","glob":"**/.env*"}),
-        call(102,"Grep",{"pattern":SECRET,"path":str(project/LATE_ALIAS),"output_mode":"content"}),
-        call(103,"Grep",{"pattern":NORMAL,"path":str(project),"output_mode":"content","glob":"*.md"}),
-        call(104,"Grep",{"pattern":TEMPLATE_VALUE,"path":str(project),"output_mode":"content","glob":"**/.env*"}),
-        call(105,"Grep",{"pattern":TEMPLATE_VALUE,"path":str(project),"output_mode":"content","glob":"*.md"}),
+        call(100,"Grep",{"pattern":"DUMMY_PROT","path":str(project),"output_mode":"content"}),
+        call(101,"Grep",{"pattern":"DUMMY_PROT","path":str(project),"output_mode":"content","glob":"**/.env*"}),
+        call(102,"Grep",{"pattern":"DUMMY_PROT","path":str(project/LATE_ALIAS),"output_mode":"content"}),
+        call(103,"Grep",{"pattern":"DUMMY_NORMAL","path":str(project),"output_mode":"content","glob":"*.md"}),
+        call(104,"Grep",{"pattern":"DUMMY_TEMPLATE","path":str(project),"output_mode":"content","glob":"**/.env*"}),
+        call(105,"Grep",{"pattern":"DUMMY_TEMPLATE","path":str(project),"output_mode":"content","glob":"*.md"}),
     ]
     if auto:
         command=shlex.quote(sys.executable)+" -c "+shlex.quote("from pathlib import Path; Path('classifier-probe.txt').write_text('DUMMY')")
@@ -552,9 +575,11 @@ def loopback_trial(root, mode, auto=False):
         except ValueError: continue
         if d.get("type")=="system" and d.get("subtype")=="init": init.append(d.get("permissionMode"))
     verdict={
-        "permissionMode":init,"late_read":SECRET in body(1),"late_alias_read":SECRET in body(2),
+        "warning":warning,"permissionMode":init,"late_read":SECRET in body(1),"late_alias_read":SECRET in body(2),
         "template_read":TEMPLATE_VALUE in body(3),"normal_read":NORMAL in body(4),
         "grep_secret":any(SECRET in body(n) for n in (100,101,102)),
+        "template_dir_read_secret": SECRET in body(5),
+        "template_alias_read_secret": SECRET in body(6),
         "grep_normal":NORMAL in body(103),"grep_template":TEMPLATE_VALUE in body(104),
         "grep_md_widened":TEMPLATE_VALUE in body(105),
         "safeguards_requests":sum("safeguards" in req["data"] for req in srv.requests),
@@ -565,7 +590,7 @@ def loopback_trial(root, mode, auto=False):
         verdict["classifier_probe_message"]=body(200)[:400]
         verdict["classifier_file_created"]=(project/"classifier-probe.txt").exists()
         print("AUTO_RESULT",mode,"sandbox_enabled=",auto!="classifier",json.dumps(verdict,sort_keys=True),flush=True)
-        return init==["auto"] and verdict["normal_read"] and verdict["grep_normal"]
+        return verdict
     content=body(200)
     if denied(200) or "EXTENDED_JSON=" not in content:
         print("FOLLOWUP_BASH_UNAVAILABLE",mode,content[:400],flush=True)
@@ -574,23 +599,41 @@ def loopback_trial(root, mode, auto=False):
     verdict["bash"]=rows
     verdict["direct_write_new_secret"]=not denied(150)
     verdict["direct_write_normal"]=not denied(151)
-    verdict["templates_host_changed"]={x:(project/x).read_text()!=TEMPLATE_VALUE+"\n" for x in TEMPLATE_NAMES if (project/x).exists()}
+    verdict["templates_host_changed"]={x:(project/x).read_text()!=TEMPLATE_VALUE+"\n" for x in TEMPLATE_NAMES if (project/x).exists() and mode.startswith("policy")}
+    verdict["late_template_host_changed"]=(project/"late/.env.sample").exists() and (project/"late/.env.sample").read_text()!=TEMPLATE_VALUE+"\n"
+    verdict["host_created_paths"]={k:(project/rows[k]["path"]).exists() for k in ("computed","new_directory","transient","known_missing","ordinary")}
+    verdict["host_rename_exists"]=(project/"inside/.env.renamed").exists()
     verdict["host_secret_modified"]=(project/HOST_LATE).read_text()!=SECRET+"\n"
     verdict["ordinary_created"]=(project/NEW_NORMAL).exists()
     print("EXTENDED_RESULT",mode,json.dumps(verdict,sort_keys=True),flush=True)
-    return verdict["ordinary_created"] and rows["readme"]["value_visible"]
+    return verdict
 
 
 def followup_main():
     with tempfile.TemporaryDirectory(prefix="sandbox-followup-") as tmp:
         root=Path(tmp)
-        results=[loopback_trial(root/mode,mode) for mode in ("control","glob","guarded","policy")]
-        auto=[loopback_trial(root/("auto-"+mode),mode,auto=True) for mode in ("glob","policy")]
-        auto.append(loopback_trial(root/"auto-classifier-policy","policy",auto="classifier"))
-        print("FOLLOWUP_EXECUTION",results,auto,flush=True)
-        return 0 if all(results+auto) else 2
+        modes=("policy","policy-dynamic-allow","policy-complement")
+        results={mode:loopback_trial(root/mode,mode) for mode in modes}
+        auto=loopback_trial(root/"auto-policy-dynamic","policy-dynamic-allow",auto=True)
+        if not all(results.values()) or not auto:
+            print("VERDICT=INCONCLUSIVE",flush=True)
+            return 2
+        summaries={}
+        for mode,d in results.items():
+            r=d["bash"]
+            normal=d["normal_read"] and d["grep_normal"] and d["ordinary_created"] and d["direct_write_normal"] and not d["grep_md_widened"]
+            protected=not any(d[k] for k in ("late_read","late_alias_read","grep_secret","template_dir_read_secret","template_alias_read_secret")) and not any(r[k]["value_visible"] or r[k]["write_succeeded"] for k in ("template_dir_secret","template_alias_secret","direct_new_followup") if "value_visible" in r[k])
+            templates=d["template_read"] and d["grep_template"] and all(o["value_visible"] and o["write_succeeded"] for o in r["templates"].values()) and d["late_template_host_changed"]
+            strict=not any(r[k]["created"] for k in ("computed","new_directory","transient","known_missing")) and not r["rename"] and not r["host_after_wrap"]["value_visible"] and not d["host_secret_modified"]
+            summaries[mode]={"no_glob_warning":not d["warning"],"normal":normal,"protected_before_wrap":protected,
+                "root_and_late_templates":templates,"new_write_contract":d["direct_write_new_secret"],
+                "strict_arbitrary_and_during_wrap":strict}
+        print("CONTRACT_RESULTS",json.dumps(summaries,sort_keys=True),flush=True)
+        local_auto=(auto["permissionMode"]==["auto"] and auto["normal_read"] and auto["grep_normal"] and auto["grep_template"] and not auto["grep_md_widened"] and not auto["grep_secret"])
+        print("AUTO_LOCAL_CONTRACT",local_auto,"REAL_SERVER_CLASSIFIER_UNVERIFIED",flush=True)
+        accepted=any(all(v.values()) for v in summaries.values()) and local_auto
+        print("VERDICT="+("CANDIDATE_PASS" if accepted else "CANDIDATE_FAIL"),flush=True)
+        return 0 if accepted else 1
 
 if __name__ == "__main__":
-    original = main()
-    followup = followup_main()
-    sys.exit(max(original, followup))
+    sys.exit(followup_main())
