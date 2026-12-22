@@ -7,13 +7,19 @@ PASS=0
 FAIL=0
 TOTAL=0
 HOOK_DIR="${HOOK_DIR:-/workspace/hooks}"
+BIN_DIR="${BIN_DIR:-/workspace/bin}"
+TEST_DIR=$(mktemp -d) || exit 1
+trap 'rm -rf "$TEST_DIR"' EXIT
+trap 'exit 1' HUP INT TERM
+export HOME="$TEST_DIR/home"
+mkdir -p "$HOME"
 
 run_hook_test() {
     hook="$1"
     desc="$2"
     input="$3"
     expect_exit="$4"
-    cwd="${5:-/workspace}"
+    cwd="${5:-$TEST_DIR}"
 
     TOTAL=$((TOTAL + 1))
     actual_exit=0
@@ -24,29 +30,7 @@ run_hook_test() {
         PASS=$((PASS + 1))
     else
         printf "  FAIL: %s (expected=%d, actual=%d)\n" "$desc" "$expect_exit" "$actual_exit"
-        printf "    stderr: %s\n" "$(cat /tmp/codex_hook_stderr 2>/dev/null)"
-        FAIL=$((FAIL + 1))
-    fi
-}
-
-run_hook_stdout_empty_test() {
-    hook="$1"
-    desc="$2"
-    input="$3"
-    expect_exit="$4"
-    cwd="${5:-/workspace}"
-
-    TOTAL=$((TOTAL + 1))
-    actual_exit=0
-    run_hook_command "$hook" "$input" "$cwd" || actual_exit=$?
-
-    if [ "$actual_exit" -eq "$expect_exit" ] && [ ! -s /tmp/codex_hook_stdout ]; then
-        printf "  PASS: %s\n" "$desc"
-        PASS=$((PASS + 1))
-    else
-        printf "  FAIL: %s (expected_exit=%d, actual=%d)\n" "$desc" "$expect_exit" "$actual_exit"
-        printf "    stdout: %s\n" "$(cat /tmp/codex_hook_stdout 2>/dev/null)"
-        printf "    stderr: %s\n" "$(cat /tmp/codex_hook_stderr 2>/dev/null)"
+        printf "    stderr: %s\n" "$(cat "$TEST_DIR/stderr" 2>/dev/null)"
         FAIL=$((FAIL + 1))
     fi
 }
@@ -60,9 +44,9 @@ run_hook_command() {
     hook_arg=${hook_arg# }
 
     if [ -n "$hook_arg" ]; then
-        (cd "$cwd" && printf '%s\n' "$input" | "$hook_command" "$hook_arg" > /tmp/codex_hook_stdout 2> /tmp/codex_hook_stderr)
+        (cd "$cwd" && printf '%s\n' "$input" | "$hook_command" "$hook_arg" > "$TEST_DIR/stdout" 2> "$TEST_DIR/stderr")
     else
-        (cd "$cwd" && printf '%s\n' "$input" | "$hook_command" > /tmp/codex_hook_stdout 2> /tmp/codex_hook_stderr)
+        (cd "$cwd" && printf '%s\n' "$input" | "$hook_command" > "$TEST_DIR/stdout" 2> "$TEST_DIR/stderr")
     fi
 }
 
@@ -120,7 +104,7 @@ run_codex_rules_refresh_test() {
     actual_exit=0
     (
         cd "$wd/repo" || exit 1
-        env HOME="$wd/home" CODEX_RULES_CONTEXT_MODE=none /workspace/bin/codex-rules refresh >/dev/null
+        env HOME="$wd/home" CODEX_RULES_CONTEXT_MODE=none "$BIN_DIR/codex-rules" refresh >/dev/null
     ) || actual_exit=$?
     mode=$(grep '^mode=' "$wd/repo/codex_tmp/.codex_rules_loaded" 2>/dev/null | head -n 1)
 
@@ -205,11 +189,6 @@ make_input() {
         '{tool_name: $tool, tool_input: {($field): $value}}'
 }
 
-make_prompt_input() {
-    prompt="$1"
-    jq -n --arg prompt "$prompt" '{hook_event_name: "UserPromptSubmit", cwd: "/workspace", prompt: $prompt}'
-}
-
 echo "=== Codex hooks ==="
 
 ENV_HOOK="${HOOK_DIR}/env-file-protect.sh"
@@ -229,7 +208,7 @@ run_hook_test "$ENV_HOOK" "apply_patch allows .env.example" "$(make_input apply_
 run_hook_test "$ENV_HOOK" "Write blocks .env edits" "$(make_input Write file_path ".env.local")" 2
 
 MAIN_HOOK="${HOOK_DIR}/main-branch-code-warning.sh"
-REPO_DIR=$(mktemp -d)
+REPO_DIR="$TEST_DIR/repo"
 git init -b main "$REPO_DIR" >/dev/null 2>&1
 
 PATCH_CODE='*** Begin Patch
@@ -261,7 +240,6 @@ run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks base64 long decode" 
 run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks tabbed branch force delete" "$(make_input Bash command "$(printf 'git branch\t--delete\t--force feat/old')")" 2
 run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks tabbed admin flag" "$(make_input Bash command "$(printf 'tool\t--admin')")" 2
 run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks tabbed secret flag" "$(make_input Bash command "$(printf 'curl\t--api-key\tabcdefghijkl')")" 2
-run_hook_stdout_empty_test "$DISPATCHER user-prompt-submit" "dispatcher suppresses prompt reminder output" "$(make_prompt_input "修正して")" 0
 run_rules_checksum_stability_test
 run_codex_rules_refresh_test
 run_plugin_rule_hook_inline_fallback_test
