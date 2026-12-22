@@ -198,6 +198,20 @@ def render_routes(original: str, before: dict, after: dict) -> str:
     return updated
 
 
+def cross_family_candidates(pairs: list[tuple[str, str]], models: list[dict],
+                            plan: str, cli_version: str) -> list[str]:
+    """Compare unrepresented Codex families with the original primary route only."""
+    current, effort = pairs[0]
+    try:
+        CODEX["validate_current_model"](current, models, cli_version)
+    except ValueError:
+        return []  # The same-family selection already reports an invalid baseline.
+    represented = {match[2] for model, _ in pairs if (match := CODEX["MODEL_ID"].fullmatch(model))}
+    latest = CODEX["latest_compatible_models"](models, plan, cli_version)
+    return [model["slug"] for family, model in sorted(latest.items())
+            if family not in represented and CODEX["supports_effort"](model, effort)]
+
+
 def plan_updates(path: Path, catalog: dict, plan: str, cli_version: str,
                  claude: dict, rows: list[dict]) -> tuple[str, str]:
     if path.is_symlink():
@@ -215,28 +229,36 @@ def plan_updates(path: Path, catalog: dict, plan: str, cli_version: str,
             entries = updated["runtimes"][runtime][task]
             for index, (current, effort) in enumerate(pairs):
                 label = f"- {runtime}/{task}: `{current}` / `{effort}`"
+                targets = []
                 try:
                     target = (CODEX["replacement"](current, effort, models, plan, cli_version)
                               if runtime == "codex" else claude_replacement(current, effort, claude))
+                    if target != current:
+                        targets.append(target)
                 except ValueError as error:
                     report.append(f"{label}: {error}")
-                    continue
-                if target == current:
-                    continue
-                label += f" → `{target}`"
-                if any(entry["model"] == target and entry["effort"] == effort for entry in entries):
-                    report.append(f"{label}: duplicate route; unchanged")
-                    continue
-                result = evaluate(rows, runtime, task, current, target, effort)
-                if result is None:
-                    report.append(f"{label}: evaluation pending or gate not met")
-                    continue
-                metric = result["metric"]
-                baseline, candidate = result["baseline"], result["candidate"]
-                report.append(f"{label}: verified `{baseline['model']}` vs `{candidate['model']}`; "
-                              f"{result['scenario_count']} paired samples, 100% quality, "
-                              f"{metric} {baseline[metric]} → {candidate[metric]}")
-                entries[index]["model"] = target
+                if runtime == "codex" and index == 0:
+                    targets.extend(cross_family_candidates(pairs, models, plan, cli_version))
+                qualified = []
+                for target in targets:
+                    proposal = f"{label} → `{target}`"
+                    if any(entry["model"] == target and entry["effort"] == effort for entry in entries):
+                        report.append(f"{proposal}: duplicate route; unchanged")
+                        continue
+                    result = evaluate(rows, runtime, task, current, target, effort)
+                    if result is None:
+                        report.append(f"{proposal}: evaluation pending or gate not met")
+                        continue
+                    metric = result["metric"]
+                    baseline, candidate = result["baseline"], result["candidate"]
+                    report.append(f"{proposal}: verified `{baseline['model']}` vs `{candidate['model']}`; "
+                                  f"{result['scenario_count']} paired samples, 100% quality, "
+                                  f"{metric} {baseline[metric]} → {candidate[metric]}")
+                    qualified.append(target)
+                if len(qualified) == 1:
+                    entries[index]["model"] = qualified[0]
+                elif len(qualified) > 1:
+                    report.append(f"{label}: multiple qualified candidates; unchanged")
     if updated == json.loads(original):
         report.append("\nNo evaluated route changes.")
         return original, "\n".join(report) + "\n"
