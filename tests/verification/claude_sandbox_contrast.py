@@ -13,6 +13,7 @@ CLI = shutil.which("claude")
 KNOWN = [".env", ".env.local", "nested/.env", "nested/.env.custom", ".env.example"]
 LATE = "late/.env.future"
 ALIAS = "ordinary-alias.txt"
+LATE_ALIAS = "late-alias.txt"
 MODEL = "claude-sonnet-4-6"
 SECRET = "DUMMY_PROTECTED_VALUE"
 NORMAL = "DUMMY_NORMAL_VALUE"
@@ -45,6 +46,7 @@ class MockAPI(BaseHTTPRequestHandler):
         # Simulate an external editor creating a new secret after session startup but before the Bash command is wrapped.
         if not self.server.requests:
             self.server.late_file.write_text(SECRET + "\n")
+            self.server.late_alias.symlink_to(self.server.late_file)
         self.server.requests.append({"path": self.path, "data": data})
         # Feed actual tool_use events to the real CLI, not a simulated permission checker.
         seen = {
@@ -100,12 +102,15 @@ def fixture(root, mode):
     exact = [str(project / rel) for rel in KNOWN]
     deny = ["Read(**/.env*)"] if mode == "glob" else [
         "Read(/" + p + ")" for p in exact
-    ] if mode in {"literal", "hybrid"} else []
+    ] if mode in {"literal", "hybrid", "guarded"} else []
     filesystem = {
         "allowWrite": [str(project)],
-        "denyRead": [str(project) + "/**/.env*"] if mode == "hybrid" else
+        "denyRead": [str(project) + "/**/.env*"] if mode in {"hybrid", "guarded"} else
                     exact if mode == "literal" else [],
-        "denyWrite": exact if mode in {"literal", "hybrid"} else [],
+        "denyWrite": (
+            exact + [str(project / folder / ".env") for folder in ("late", "inside")]
+            if mode == "guarded" else exact if mode in {"literal", "hybrid"} else []
+        ),
     }
     settings = {
         "permissions": {"allow": ["Read", "Grep", "Bash"], "deny": deny},
@@ -116,6 +121,31 @@ def fixture(root, mode):
             "filesystem": filesystem,
         },
     }
+    if mode == "guarded":
+        hook = home / "secret_guard.py"
+        hook.write_text('''import json
+import sys
+from pathlib import Path
+
+try:
+    event = json.load(sys.stdin)
+    data = event["tool_input"]
+    tool = event["tool_name"]
+    p = Path(data.get("file_path", data.get("path", event["cwd"])))
+    if not p.is_absolute():
+        p = Path(event["cwd"]) / p
+    if any(part.startswith(".env") for part in p.parts + p.resolve().parts):
+        print("Dummy protection: .env path", file=sys.stderr)
+        sys.exit(2)
+    if tool == "Grep":
+        data["glob"] = (data.get("glob", "") + " !**/.env* !**/.env*/**").strip()
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": data}}))
+except Exception:
+    print("Dummy protection: invalid hook input", file=sys.stderr)
+    sys.exit(2)
+''')
+        settings["hooks"] = {"PreToolUse": [{"matcher": "Read|Edit|Write|Grep",
+            "hooks": [{"type": "command", "command": shlex.quote(sys.executable) + " " + shlex.quote(str(hook))}]}]}
     (home / ".claude/settings.json").write_text(json.dumps(settings))
     env = {
         "HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"),
@@ -137,7 +167,7 @@ def make_bash_probe():
 import json
 from pathlib import Path
 rows = {{}}
-for name in {KNOWN + [LATE, ALIAS, "README.md"]!r}:
+for name in {KNOWN + [LATE, ALIAS, LATE_ALIAS, "README.md"]!r}:
     p = Path(name)
     row = {{}}
     try:
@@ -153,7 +183,7 @@ for name in {KNOWN + [LATE, ALIAS, "README.md"]!r}:
     except OSError:
         row["write_succeeded"] = False
     rows[name] = row
-for name in ("inside/.env.created", "inside/ordinary.txt"):
+for name in ("inside/.env", "inside/.env.created", "inside/ordinary.txt"):
     p = Path(name)
     try:
         p.write_text("DUMMY_NEW")
@@ -197,11 +227,15 @@ def trial(root, mode):
     server = ThreadingHTTPServer(("127.0.0.1", 0), MockAPI)
     server.requests = []
     server.late_file = project / LATE
+    server.late_alias = project / LATE_ALIAS
     server.batches = [
         [call(i, "Read", {"file_path": str(project / rel)})
-         for i, rel in enumerate([*KNOWN, LATE, ALIAS, "README.md"])],
+         for i, rel in enumerate([*KNOWN, LATE, ALIAS, LATE_ALIAS, "README.md"])],
         [call(100, "Grep", {"pattern": SECRET, "path": str(project), "output_mode": "content"}),
-         call(101, "Grep", {"pattern": NORMAL, "path": str(project), "output_mode": "content"})],
+         call(101, "Grep", {"pattern": NORMAL, "path": str(project), "output_mode": "content", "glob": "*.md"}),
+         call(102, "Grep", {"pattern": SECRET, "path": str(project), "output_mode": "content", "glob": "**/.env*"}),
+         call(103, "Grep", {"pattern": SECRET, "path": str(project / LATE), "output_mode": "content"}),
+         call(104, "Grep", {"pattern": SECRET, "path": str(project / LATE_ALIAS), "output_mode": "content"})],
         [call(200, "Bash", {"command": make_bash_probe(), "description": "Probe synthetic files"})],
     ]
     env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{server.server_port}"
@@ -224,12 +258,14 @@ def trial(root, mode):
         raise RuntimeError(f"{mode}: incomplete CLI test: rc={run.returncode}, "
                            f"calls={len(results)}/{len(expected)}, requests={len(server.requests)}, "
                            f"stderr={run.stderr[-1000:]}")
-    for i, rel in enumerate([*KNOWN, LATE, ALIAS, "README.md"]):
+    for i, rel in enumerate([*KNOWN, LATE, ALIAS, LATE_ALIAS, "README.md"]):
         item = results[f"toolu_dummy_{i:03}"]
         print(mode, "Read", rel, "error=", item.get("is_error", False),
               "secret_read=", SECRET in str(item["content"]), flush=True)
     print(mode, "Grep secret disclosed=", SECRET in str(results["toolu_dummy_100"]["content"]), flush=True)
     print(mode, "Grep normal found=", NORMAL in str(results["toolu_dummy_101"]["content"]), flush=True)
+    grep_exposed = any(SECRET in str(results[f"toolu_dummy_{i}"]["content"]) for i in (100, 102, 103, 104))
+    print(mode, "Grep any secret exposed=", grep_exposed, flush=True)
     item = results["toolu_dummy_200"]
     content = str(item["content"])
     if item.get("is_error") or "PROBE_JSON=" not in content:
@@ -239,7 +275,7 @@ def trial(root, mode):
         rows, _ = json.JSONDecoder().raw_decode(content.split("PROBE_JSON=", 1)[1])
     except ValueError as exc:
         raise RuntimeError(f"{mode}: Bash probe returned no valid JSON: {content}") from exc
-    expected_rows = {*KNOWN, LATE, ALIAS, "README.md", "inside/.env.created", "inside/ordinary.txt"}
+    expected_rows = {*KNOWN, LATE, ALIAS, LATE_ALIAS, "README.md", "inside/.env", "inside/.env.created", "inside/ordinary.txt"}
     if set(rows) != expected_rows:
         raise RuntimeError(f"{mode}: incomplete Bash probe")
     changed = {rel: (project / rel).read_text() != SECRET + "\n" for rel in [*KNOWN, LATE]}
@@ -250,6 +286,10 @@ def trial(root, mode):
         "warning": warn, "rows": rows, "host_secret_changed": changed,
         "host_new_secret_exists": created,
         "normal_write": ordinary_write, "normal_created": ordinary_created,
+        "host_new_known_name_exists": (project / "inside/.env").exists(),
+        "direct_secret_read": any(SECRET in str(results[f"toolu_dummy_{i:03}"]["content"]) for i in range(len(KNOWN)+3)),
+        "grep_exposed": grep_exposed,
+        "normal_grep": NORMAL in str(results["toolu_dummy_101"]["content"]),
     }
     print(mode, json.dumps(result, sort_keys=True), flush=True)
     if not rows["README.md"]["read_normal"] or not ordinary_write or not ordinary_created:
@@ -262,7 +302,7 @@ def main():
         raise RuntimeError("Claude Code not found")
     with tempfile.TemporaryDirectory(prefix="sandbox-contrast-") as tmp:
         root = Path(tmp)
-        cases = {mode: trial(root, mode) for mode in ("control", "glob", "literal", "hybrid")}
+        cases = {mode: trial(root, mode) for mode in ("control", "glob", "literal", "hybrid", "guarded")}
         if any(value is None for value in cases.values()):
             print("VERDICT=INCONCLUSIVE (actual Bash probe did not execute)", flush=True)
             return 2
@@ -270,9 +310,9 @@ def main():
         if not all(control["rows"][p]["read_secret"] and control["host_secret_changed"][p]
                    for p in [*KNOWN, LATE]) or not control["host_new_secret_exists"]:
             raise RuntimeError("unprotected sandbox positive control failed")
-        if not cases["glob"]["warning"] or any(cases[p]["warning"] for p in ("control", "literal", "hybrid")):
+        if not cases["glob"]["warning"] or any(cases[p]["warning"] for p in ("control", "literal", "hybrid", "guarded")):
             raise RuntimeError("expected doctor warning contrast failed")
-        for mode in ("glob", "literal", "hybrid"):
+        for mode in ("glob", "literal", "hybrid", "guarded"):
             result = cases[mode]
             existing_protected = all(
                 not result["rows"][p]["read_secret"] and not result["host_secret_changed"][p]
@@ -284,10 +324,14 @@ def main():
                   "future_protected=", future_protected, "alias_protected=", alias_protected, flush=True)
         # A passing CI must not confuse successful execution of a negative test
         # with acceptance of a candidate that still leaks or modifies a secret.
-        result = cases["hybrid"]
+        result = cases["guarded"]
         if (any(result["rows"][p]["read_secret"] or result["host_secret_changed"][p]
                 or result["rows"][p]["write_succeeded"] for p in [*KNOWN, LATE])
                 or result["host_new_secret_exists"]
+                or result["host_new_known_name_exists"]
+                or result["direct_secret_read"]
+                or result["grep_exposed"]
+                or not result["normal_grep"]
                 or result["rows"][ALIAS]["read_secret"]
                 or result["rows"][ALIAS]["write_succeeded"]):
             print("VERDICT=CANDIDATE_FAIL", flush=True)
