@@ -54,6 +54,8 @@ Windowsは [`installer.ps1` または `installer.cmd`](docs/shell-configuration.
 
 既存のモデル更新workflowは毎日11:23 JSTに実行し、Codexの安定版カタログとClaude Codeの安定版リリース履歴とAnthropic公式APIスキルのeffort対応表を確認する。APIの対応表はClaude Codeでの実効値を保証しない。取得・照合できない場合は候補を表示するだけにとどめる。候補はActionsの実行結果に表示し、推論は行わない。Codexの設定ファイル更新は従来の互換性確認を維持し、`common/qcd/routes.json` の変更には実測を必須とする。
 
+Codexは同系列の更新に加え、task class内にない系列の最新互換モデルを先頭ルートとの比較候補に含める。契約プラン、CLIバージョン、同一effortに対応する公開モデルに限定し、系列間の世代番号で優劣を決めない。複数候補が合格した場合は自動で順位付けせず、現状を維持する。別系列の候補化はQCDルートだけを対象とし、Codexの設定ファイルや後続ルートの順序・effortは変更しない。
+
 ルート候補は同じtask class・effort・scenario集合で、異なる具体的な実効モデルIDを比較する。各ルート5件以上、品質合格率100%を満たし、全件計測できた指標 (quota delta、usage proxy、durationの優先順) が改善した場合のみモデルIDを置換する。エイリアスと固定IDが同じ実効IDに解決された場合は比較として扱わない。
 
 評価は既存の契約枠内で手動実行し、`ai-qcd record` でrequested/effectiveを記録する。自動推論や追加課金APIは使用しない。評価後、必要に応じて対象cohortだけをエクスポートして手動実行する。

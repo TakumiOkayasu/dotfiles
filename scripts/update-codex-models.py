@@ -72,8 +72,7 @@ def catalog_models(catalog: dict) -> list[dict]:
     return models
 
 
-def replacement(current: str, effort: str, models: list[dict],
-                plan: str, cli_version: str) -> str:
+def validate_current_model(current: str, models: list[dict], cli_version: str) -> re.Match[str]:
     match = MODEL_ID.fullmatch(current)
     if match is None:
         raise ValueError(f"Unsupported model ID {current!r}; select an exact Codex model ID")
@@ -84,20 +83,37 @@ def replacement(current: str, effort: str, models: list[dict],
             f"{current} requires Codex CLI >= {current_entry['minimal_client_version']} "
             f"(selected {cli_version})"
         )
-    candidates = []
+    return match
+
+
+def latest_compatible_models(models: list[dict], plan: str, cli_version: str) -> dict[str, dict]:
+    """Select the newest visible, plan/CLI-compatible model within each family."""
+    latest = {}
     for model in models:
-        candidate = MODEL_ID.fullmatch(model["slug"])
-        if (candidate is not None and candidate[2] == match[2]
-                and model["visibility"] == "list"
-                and plan in model["available_in_plans"]
-                and version(model["minimal_client_version"]) <= version(cli_version)):
-            candidates.append(model)
-    if not candidates:
+        match = MODEL_ID.fullmatch(model["slug"])
+        if (match is None or model["visibility"] != "list"
+                or plan not in model["available_in_plans"]
+                or version(model["minimal_client_version"]) > version(cli_version)):
+            continue
+        family = match[2]
+        if family not in latest or version(match[1]) > version(MODEL_ID.fullmatch(latest[family]["slug"])[1]):
+            latest[family] = model
+    return latest
+
+
+def supports_effort(model: dict, effort: str) -> bool:
+    return effort in {level["effort"] for level in model["supported_reasoning_levels"]}
+
+
+def replacement(current: str, effort: str, models: list[dict],
+                plan: str, cli_version: str) -> str:
+    match = validate_current_model(current, models, cli_version)
+    newest = latest_compatible_models(models, plan, cli_version).get(match[2])
+    if newest is None:
         raise ValueError(f"No compatible {match[2]} model for plan {plan} / CLI {cli_version}")
-    newest = max(candidates, key=lambda model: version(MODEL_ID.fullmatch(model["slug"])[1]))
     if version(MODEL_ID.fullmatch(newest["slug"])[1]) < version(match[1]):
         return current
-    if effort not in {level["effort"] for level in newest["supported_reasoning_levels"]}:
+    if not supports_effort(newest, effort):
         raise ValueError(f"{newest['slug']} does not support reasoning effort {effort!r}")
     return newest["slug"]
 
