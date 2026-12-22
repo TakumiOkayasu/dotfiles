@@ -65,6 +65,14 @@ SAFETY_RULES = r'''# Codex command safety rules for dotfile-work.
 # Markdown coding/design rules remain in *.md and must be read explicitly when applicable.
 
 prefix_rule(
+    pattern = [["ai-init-project", "ai-knowledge-keygen", "ai-qcd"]],
+    decision = "prompt",
+    justification = "These local AI tools require user approval for every invocation, including read-only options.",
+    match = [["ai-init-project"], ["ai-init-project", "--dry-run"], ["ai-knowledge-keygen"],
+             ["ai-knowledge-keygen", "--help"], ["ai-qcd", "route"], ["ai-qcd", "record"]],
+)
+
+prefix_rule(
     pattern = ["git", "commit"],
     decision = "forbidden",
     justification = "AI must not create commits. Ask the user to run git commit after reviewing the proposed message.",

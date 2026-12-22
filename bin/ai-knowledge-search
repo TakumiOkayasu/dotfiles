@@ -18,6 +18,9 @@ try:
 except ModuleNotFoundError as error:  # pragma: no cover - runtime boundary
     raise SystemExit("ai-knowledge-search requires Python 3.11+ (tomllib)") from error
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common" / "lib"))
+from ai_knowledge_key import read_redaction_key
+
 OWNER = "dotfile-work"
 INDEX_SCHEMA_VERSION = 2
 DEFAULT_REPOSITORY = Path.home() / "prog" / "ai-knowledge-private"
@@ -78,22 +81,10 @@ def find_current_project(start: Path) -> tuple[Path, str] | None:
 
 
 def load_redaction_key(path: Path) -> bytes:
-    path = path.expanduser()
-    if not path.exists():
-        raise SearchError(
-            f"redaction key not found: {path}; create it with ai-knowledge-keygen"
-        )
-    if path.is_symlink() or not path.is_file():
-        raise SearchError(f"redaction key must be a regular non-symlink file: {path}")
-    if os.name == "posix" and path.stat().st_mode & 0o077:
-        raise SearchError(f"redaction key permissions must be 0600 or stricter: {path}")
     try:
-        key = path.read_bytes().strip()
-    except OSError as error:
-        raise SearchError(f"cannot read redaction key {path}: {error}") from error
-    if len(key) < 32:
-        raise SearchError("redaction key must contain at least 32 bytes")
-    return key
+        return read_redaction_key(path)
+    except (OSError, ValueError) as error:
+        raise SearchError(str(error)) from error
 
 
 def project_ref(key: bytes, project_id: str) -> str:

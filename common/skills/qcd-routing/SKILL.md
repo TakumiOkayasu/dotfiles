@@ -38,7 +38,7 @@ main thread内で数十秒で終わる単純処理に、routingだけのため�
 ## Route選択
 
 1. task classを決める。
-2. `ai-qcd route --runtime <codex|claude> --task-class <class> --json` を使える場合は実行する。
+2. `ai-qcd route --runtime <codex|claude> --task-class <class> --json` を使える場合は、その実行についてユーザー承認を得てから実行する。全サブコマンド・オプションが承認対象。承認できない場合は既存role/defaultを使い、別の実行形式で再試行しない。
 3. `source = observed-paired` なら、paired experimentのquality gateを満たした実測winnerとして優先する。
 4. `source = baseline` なら `common/qcd/routes.json` の先頭routeを安全側の初期値として扱い、実測winnerとは呼ばない。
 5. semantic roleに合う既存subagentが同じrouteを持つなら、そのagentを優先する。
