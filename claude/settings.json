@@ -9,6 +9,11 @@
   "permissions": {
     "allow": ["Bash", "Read", "WebFetch", "Write"],
     "defaultMode": "auto",
+    "ask": [
+      "Bash(ai-init-project *)",
+      "Bash(ai-knowledge-keygen *)",
+      "Bash(ai-qcd *)"
+    ],
     "deny": [
       "Read(.env.local)",
       "Read(.env.development)",

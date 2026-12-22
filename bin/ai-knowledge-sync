@@ -22,6 +22,9 @@ try:
 except ModuleNotFoundError as error:  # pragma: no cover - runtime boundary
     raise SystemExit("ai-knowledge-sync requires Python 3.11+ (tomllib)") from error
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common" / "lib"))
+from ai_knowledge_key import read_redaction_key
+
 OWNER = "dotfile-work"
 MANIFEST_SCHEMA_VERSION = 1
 INDEX_SCHEMA_VERSION = 2
@@ -179,22 +182,10 @@ def load_manifest(path: Path) -> dict[str, object]:
 
 
 def load_redaction_key(path: Path) -> bytes:
-    path = path.expanduser()
-    if not path.exists():
-        raise SyncError(
-            f"redaction key not found: {path}; create it with ai-knowledge-keygen"
-        )
-    if path.is_symlink() or not path.is_file():
-        raise SyncError(f"redaction key must be a regular non-symlink file: {path}")
-    if os.name == "posix" and path.stat().st_mode & 0o077:
-        raise SyncError(f"redaction key permissions must be 0600 or stricter: {path}")
     try:
-        key = path.read_bytes().strip()
-    except OSError as error:
-        raise SyncError(f"cannot read redaction key {path}: {error}") from error
-    if len(key) < 32:
-        raise SyncError("redaction key must contain at least 32 bytes")
-    return key
+        return read_redaction_key(path)
+    except (OSError, ValueError) as error:
+        raise SyncError(str(error)) from error
 
 
 def digest_ref(key: bytes, namespace: str, value: str, length: int) -> str:
