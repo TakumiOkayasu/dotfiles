@@ -1,0 +1,35 @@
+name: Claude sandbox glob contrast (temporary)
+
+on:
+  push:
+    branches:
+      - test/claude-sandbox-glob-contrast-20261222
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox-contrast:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout isolated experiment branch
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Install sandbox prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          bwrap --unshare-user --unshare-net --dev-bind / / /bin/true
+
+      - name: Install pinned Claude Code in runner temporary directory
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude-glob-cli" --no-audit --no-fund @anthropic-ai/claude-code@2.1.354
+          echo "$RUNNER_TEMP/claude-glob-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/claude-glob-cli/node_modules/.bin/claude" --version | tee "$RUNNER_TEMP/claude-version"
+          grep -F '2.1.354 (Claude Code)' "$RUNNER_TEMP/claude-version"
+
+      - name: Run deterministic dummy-file contrast (no real API key)
+        run: python3 -u tests/verification/claude_sandbox_contrast.py
