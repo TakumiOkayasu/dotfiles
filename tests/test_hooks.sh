@@ -326,15 +326,21 @@ run_local_test "echo lets go" "$(make_input 'echo \"lets go\"')" 0
 run_local_test "echo added" "$(make_input 'echo added')" 0
 
 echo ""
-echo "--- コンテナ内判定 (Issue #245): 早期exit 0 ---"
+echo "--- コンテナ内外の判定 (Issue #245) ---"
 
 # TEST_MODE を解除してコンテナ検出を有効化
-unset CLAUDE_HOOK_TEST_MODE
+unset CLAUDE_HOOK_TEST_MODE REMOTE_CONTAINERS
 
-# Docker内テストでは /.dockerenv が存在するため、ブロック対象コマンドでも exit 0
-run_local_test "/.dockerenv: python3 許可" "$(make_input 'python3 script.py')" 0
-run_local_test "/.dockerenv: npm install 許可" "$(make_input 'npm install')" 0
-run_local_test "/.dockerenv: go build 許可" "$(make_input 'go build')" 0
+# 実際の環境に応じて、Docker 内では許可し、ホスト上ではブロックする。
+if [ -f /.dockerenv ]; then
+    run_local_test "/.dockerenv: python3 許可" "$(make_input 'python3 script.py')" 0
+    run_local_test "/.dockerenv: npm install 許可" "$(make_input 'npm install')" 0
+    run_local_test "/.dockerenv: go build 許可" "$(make_input 'go build')" 0
+else
+    run_local_test "host: python3 ブロック" "$(make_input 'python3 script.py')" 2
+    run_local_test "host: npm install ブロック" "$(make_input 'npm install')" 2
+    run_local_test "host: go build ブロック" "$(make_input 'go build')" 2
+fi
 
 # REMOTE_CONTAINERS 環境変数による検出 (devcontainer)
 export REMOTE_CONTAINERS=true

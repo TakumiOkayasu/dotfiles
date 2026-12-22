@@ -1,12 +1,13 @@
 #!/bin/sh
-# Focused regression tests for Simple Engineering UserPromptSubmit context injection.
-unset CLAUDE_CONFIG_DIR CODEX_HOME
+# Focused regression tests for Simple Engineering through the UserPromptSubmit dispatcher.
+unset CLAUDE_CONFIG_DIR CODEX_HOME PLUGIN_ROOT CODEX_RULES_FORCE_ENFORCED CODEX_RULES_CONTEXT_MODE CODEX_PRIMARY_SOURCE_CHECK_MODE
 
 set -eu
 
 HOOK_DIR="${HOOK_DIR:-/workspace/hooks}"
 WD=$(mktemp -d)
-trap 'rm -rf "$WD"' EXIT HUP INT TERM
+trap 'rm -rf "$WD"' EXIT
+trap 'exit 1' HUP INT TERM
 
 write_rules() {
     dir="$1"
@@ -40,29 +41,36 @@ NON_CODING_INPUT=$(jq -n --arg cwd "$WD/repo" '{
     prompt: "READMEを要約して"
 }')
 
-printf '%s\n' "$CODING_INPUT" | env HOME="$WD/home" CODEX_RULES_CONTEXT_MODE=simple-engineering \
-    "$HOOK_DIR/rules-inject.sh" > "$WD/coding.out" 2> "$WD/coding.err"
-grep -Fq '[Simple Engineering: mandatory for this coding task]' "$WD/coding.out"
-grep -Fq 'REPO_INVARIANT' "$WD/coding.out"
-! grep -Fq 'HOME_ONLY_INVARIANT' "$WD/coding.out"
-! grep -Fq 'PORTABILITY_NOISE' "$WD/coding.out"
-grep -Fq 'mode=enforced' "$WD/repo/codex_tmp/.codex_rules_loaded"
+# コーディング依頼ではプロジェクトの必須ルールだけを出力する。
+# 一次ソース確認のリマインダーや他のルール全文が混入した場合も失敗する。
+run_prompt() {
+    printf '%s\n' "$1" | env HOME="$WD/home" \
+        "$HOOK_DIR/hook-dispatcher.sh" user-prompt-submit
+}
 
-printf '%s\n' "$NON_CODING_INPUT" | env HOME="$WD/home" CODEX_RULES_CONTEXT_MODE=simple-engineering \
-    "$HOOK_DIR/rules-inject.sh" > "$WD/non-coding.out" 2> "$WD/non-coding.err"
+run_prompt "$CODING_INPUT" > "$WD/coding.out" 2> "$WD/coding.err"
+cat > "$WD/expected.out" <<'EOF_EXPECTED'
+[Simple Engineering: mandatory for this coding task]
+## Mandatory invariants
+- REPO_INVARIANT
+EOF_EXPECTED
+diff -u "$WD/expected.out" "$WD/coding.out"
+grep -Fxq 'mode=enforced' "$WD/repo/codex_tmp/.codex_rules_loaded"
+
+run_prompt "$NON_CODING_INPUT" > "$WD/non-coding.out" 2> "$WD/non-coding.err"
 [ ! -s "$WD/non-coding.out" ]
-grep -Fq 'mode=core' "$WD/repo/codex_tmp/.codex_rules_loaded"
+grep -Fxq 'mode=core' "$WD/repo/codex_tmp/.codex_rules_loaded"
 
 cat > "$WD/repo/.codex/rules/simple-engineering.md" <<'EOF_BROKEN'
 # Simple Engineering
 mandatory markers are missing
 EOF_BROKEN
 set +e
-printf '%s\n' "$CODING_INPUT" | env HOME="$WD/home" CODEX_RULES_CONTEXT_MODE=simple-engineering \
-    "$HOOK_DIR/rules-inject.sh" > "$WD/broken.out" 2> "$WD/broken.err"
+run_prompt "$CODING_INPUT" > "$WD/broken.out" 2> "$WD/broken.err"
 BROKEN_EXIT=$?
 set -e
 [ "$BROKEN_EXIT" -eq 2 ]
+[ ! -s "$WD/broken.out" ]
 [ ! -e "$WD/repo/codex_tmp/.codex_rules_loaded" ]
 grep -Fq 'missing the mandatory invariant markers' "$WD/broken.err"
 
