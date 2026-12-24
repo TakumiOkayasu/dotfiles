@@ -55,6 +55,8 @@
 - 関連するproject-defined test,lint,type check,buildを実行し,最終diffを確認する.
 - Passed,failed,skipped,unverifiedを区別し,未実行のcheckを成功と報告しない. 残るriskを明示する.
 
+<!-- review-reporting-policy -->
+
 ## Delegation
 
 - Independentでboundedな作業を並列化すると品質または速度が実質的に改善する場合にsubagentを使う. 親agentが結果を統合し,根拠,diff,検証結果を確認する.

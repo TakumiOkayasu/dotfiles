@@ -188,7 +188,8 @@ Subdirectory固有の指示が必要な場合は,対象に近い階層へ追加�
 - core pluginのrule hookはinline dispatcherを検出した場合に処理を譲り、plugin未導入時はinline hookをfallbackとして使う。
 - `.generated/ai-assets/codex/rules/` は参照資料。Codex が自動的に常時ロードする前提にはしない。
 - `codex/global_AGENTS.md` は全projectで長期的に安定する個人defaultだけを保持する. Project固有の規約はproject-local `AGENTS.md`,task固有のworkflowはskillへ置く.
-- `codex/global_AGENTS.md` は配置する `AGENTS.md` のテンプレート。生成時に [`common/rules/writing-output.md`](../common/rules/writing-output.md) を常時指示として埋め込む。
+- `codex/global_AGENTS.md` は配置する `AGENTS.md` のテンプレート。
+  生成時に [文章の校正](../common/rules/writing-output.md) と [判断に影響する問題の報告](../common/rules/review-reporting.md) を常時指示として埋め込む。
 - vendor skill の更新は自動実行しない。必要な場合のみ `~/.codex/bin/vendor-skills-update-manual.sh` を手動実行する。
 
 生成viewとplugin bundleを確認する場合は次を実行する:
