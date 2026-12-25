@@ -325,6 +325,17 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertRegex(plugin["source"]["ref"], r"^[0-9a-f]{40}$")
             self.assertEqual(plugin["policy"]["installation"], "AVAILABLE")
 
+    def test_stop_repeated_hook_rejections_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for runtime in ("claude", "plugins/dotfile-work-codex-extra"):
+                text = (generated / runtime / "skills/failure-logging/SKILL.md").read_text(encoding="utf-8")
+                for term in ('PreToolUse', '2回', '再試行', '原文', '秘密', '解除条件'):
+                    self.assertIn(term, text, runtime)
+
     def test_repository_tracks_sources_not_generated_codex_views(self) -> None:
         tracked = subprocess.run(
             ["git", "ls-files", "-z", "--", "codex/skills", "codex/rules"],
