@@ -3,13 +3,13 @@
 #
 # 責務:
 #   - 直近の実ユーザーターン以降の応答に「完了報告」表現があり、かつ
-#     同区間にテスト実行の痕跡 (Bash tool_use) が無い場合に警告する (停止はブロックしない)
+#     同区間に直近のテスト成功を確認できない場合に警告する (停止はブロックしない)
 #   - global_CLAUDE.md「テスト pass のログを示してから完了報告する」と整合させる
 #   - 実ユーザーターン判定では isMeta 行とハーネス注入 (task-notification 等) を除外する
 #
 # 出力: 該当時のみ {"systemMessage":...} を返す。それ以外は exit 0
 # 二重発火抑制: stop_hook_active が true の場合は判定を skip
-# 依存: jaq or jq
+# 依存: jaq or jq, Python 3
 #
 # 配置先: ~/.claude/hooks/completion-claim-check.sh
 
@@ -36,8 +36,8 @@ if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
     exit 0
 fi
 
-# --- 直近の実ユーザーターン以降の「応答テキスト全文」と「Bash コマンド群」を抽出 ---
-# 出力形式: text を結合し、区切り "<<<CMDS>>>" 以降に Bash command を結合 (jq で一括抽出)
+# --- 直近の実ユーザーターン以降の「応答テキスト全文」と「Bash の呼び出しと結果」を抽出 ---
+# 出力形式: text を結合し、最終行に照合用のJSONを置く。実行結果の本文は渡さない。
 # shellcheck disable=SC2016
 EXTRACT=$(tail -300 "$TRANSCRIPT_PATH" | "$JQ" -s -r '
     [ .[] | select(.isSidechain != true) ] as $rows
@@ -56,17 +56,24 @@ EXTRACT=$(tail -300 "$TRANSCRIPT_PATH" | "$JQ" -s -r '
     | $rows[$start:] as $resp
     | ([ $resp[] | select(.type == "assistant") | .message.content[]?
         | select(.type == "text") | .text ] | join("\n"))
-    + "\n<<<CMDS>>>\n"
-    + ([ $resp[] | select(.type == "assistant") | .message.content[]?
-        | select(.type == "tool_use" and .name == "Bash") | .input.command ] | join("\n"))
+    + "\n"
+    + ([ $resp[] | .type as $role | .message.content | arrays | .[]
+        | if $role == "assistant" and .type == "tool_use" and .name == "Bash"
+          then {type, id, name, input: {command: .input.command, run_in_background: .input.run_in_background}}
+          elif $role == "user" and .type == "tool_result"
+          then with_entries(select(.key == "type" or .key == "tool_use_id" or .key == "is_error"
+                                    or .key == "exit_code" or .key == "interrupted"))
+          else empty end ] | tojson)
 ' 2>/dev/null) || EXTRACT=""
 
 if [ -z "$EXTRACT" ]; then
     exit 0
 fi
 
-RESPONSE_TEXT=${EXTRACT%%<<<CMDS>>>*}
-EXTRACTED_CMDS=${EXTRACT#*<<<CMDS>>>}
+RESPONSE_TEXT=${EXTRACT%'
+'*}
+TEST_EVENTS=${EXTRACT##*'
+'}
 
 # --- 完了報告表現の検出 ---
 # 誤検知を抑えるため、明確な「完了」断定のみを対象にする
@@ -82,21 +89,13 @@ if [ -z "$CLAIM" ]; then
     exit 0
 fi
 
-# --- テスト実行痕跡の検出 (Bash command 内) ---
-# いずれかにマッチすればテストを実行したとみなしブロックしない
-HAS_TEST=0
-for tp in "pytest" "jest" "vitest" " test" "test " "go test" "cargo test" "npm t" "yarn test" "pnpm test" "gradlew" "mvn test" "dotnet test" "rspec" "phpunit" "compose" "docker run"; do
-    case "$EXTRACTED_CMDS" in
-        *"$tp"*) HAS_TEST=1; break ;;
-    esac
-done
-
-if [ "$HAS_TEST" -eq 1 ]; then
+HOOK_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+if printf '%s\n' "$TEST_EVENTS" | python3 -I "$HOOK_DIR/tdd-review.py" check-transcript; then
     exit 0
 fi
 
-# --- テスト痕跡無しの完了報告 → 警告 (停止はブロックしない) ---
-MSG="⚠️ [完了報告チェック] 完了報告「${CLAIM}」を検出しましたが、直近の応答にテスト/検証コマンドの実行痕跡がありません。global CLAUDE.md の方針: テスト pass のログを示してから完了報告する。テストを実行して pass を確認するか、検証をスキップした理由を明示してください。"
+# --- テストの成功を確認できない完了報告 → 警告 (停止はブロックしない) ---
+MSG="⚠️ [完了報告チェック] 「${CLAIM}」とありますが、直近のテストが成功したか確認できません。実行結果を確認し、未検証ならその範囲と理由を示してください。"
 
 printf '%s' "$MSG" | "$JQ" -R -s '{systemMessage: .}' 2>/dev/null || exit 0
 

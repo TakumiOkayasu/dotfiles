@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -24,6 +25,87 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 assert spec is not None
 review = importlib.util.module_from_spec(spec)
 loader.exec_module(review)
+
+
+@pytest.fixture
+def hook():
+    return runpy.run_path(str(ROOT / 'common/hooks/tdd-review.py'))
+
+
+@pytest.mark.parametrize('command,expected', [
+    ('./scripts/test', True), ('sh tests/test_hooks.sh', True), ('npm test', True),
+    ('uv run pytest tests/test_a.py', True), ('python3 -m unittest', True), ('make test', True),
+    ('make test --just-print', False), ('make test --recon', False), ('make test -Bn', False),
+    ('make test -q', False), ('make test --touch', False), ('make test --dry-run', False),
+    ('go test ./...', True), ('./gradlew test', True), ('cargo test', True),
+    ('./tools/test', True), ('/usr/bin/test -e README.md', False), ('pytest -n 2', True),
+    ('test -f file', False), ('echo pytest', False), ('docker compose ps', False),
+    ('docker run image echo pytest', False), ('npm run testdata', False),
+    ('echo "x; pytest"', False), ('true || pytest', False), ('pytest || true', False),
+    ('pytest ""', False), ('pytest "$FILE"', False), ('pytest --version', False),
+    ('pytest --collect-only', False), ('./scripts/test --help', False), ('pytest --co', False),
+])
+def test_runner_identity_and_result_are_both_required(command, expected, tmp_path, hook):
+    event = {'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'}
+    for response, passed in [({'exit_code': 0}, expected), ({'is_error': False}, expected),
+                             ({'exit_code': 1, 'is_error': False}, False), ({'exit_code': False}, False),
+                             ({'interrupted': True, 'exit_code': 0}, False), ({'stdout': 'ok'}, False),
+                             ({'is_error': True, 'exit_code': 0}, False), ({}, False), (None, False)]:
+        state = {}
+        hook['record_event'](dict(event, tool_response=response), state, command, [], tmp_path)
+        assert bool(state.get('tested')) is passed, (command, response)
+
+
+def test_claude_bash_post_tool_use_reports_completion(tmp_path, hook):
+    event = dict(tool_name='Bash', tool_use_id='run')
+    response = dict(stdout='1 passed', stderr='', interrupted=False, isImage=False)
+    for extra, expected in [({}, True), ({'interrupted': True}, False), ({'exit_code': 1}, False),
+                            ({'is_error': True}, False), ({'backgroundTaskId': 'task'}, False),
+                            ({'stdout': None}, False)]:
+        state = {}
+        record = hook['record_event']
+        record(dict(event, hook_event_name='PreToolUse'), state, 'pytest', [], tmp_path)
+        result = dict(event, hook_event_name='PostToolUse', tool_response={**response, **extra})
+        record(result, state, 'pytest', [], tmp_path)
+        assert state['tested'] is expected, extra
+    assert not hook['test_passed'](response)
+
+
+def test_pending_test_invalidates_success_and_ignores_late_result(tmp_path, hook):
+    state = {'tested': True}
+
+    def send(phase, identifier, status):
+        event = dict(hook_event_name=phase, tool_name='Bash', tool_use_id=identifier,
+                     tool_response={'exit_code': status})
+        hook['record_event'](event, state, './scripts/test', [], tmp_path)
+        return state['tested']
+
+    assert not send('PreToolUse', 'one', None)
+    assert not send('PreToolUse', 'two', None)
+    assert not send('PostToolUse', 'one', 0)
+    assert not send('PostToolUse', 'two', 1)
+    assert not send('PostToolUse', 'one', 0)
+    assert not send('PreToolUse', 'three', None)
+    assert send('PostToolUse', 'three', 0)
+    assert not send('PreToolUse', 'four', None)
+    state['requirements'] = '修正'
+    hook['record_event']({'hook_event_name': 'PreToolUse'}, state, '', ['file.py'], tmp_path)
+    assert not send('PostToolUse', 'four', 0)
+
+
+def test_transcript_requires_success_of_the_latest_test_by_id(hook):
+    passed = hook['transcript_passed']
+    call = dict(type='tool_use', name='Bash', id='one', input={'command': './scripts/test'})
+    success = dict(type='tool_result', tool_use_id='one', is_error=False)
+    assert passed([call, success])
+    background = dict(call, input={'command': './scripts/test', 'run_in_background': True})
+    assert not passed([background, success])
+    assert not passed([success, call])
+    assert not passed([call, dict(success, tool_use_id='other')])
+    assert not passed([call, dict(success, is_error=None)])
+    assert not passed([call, success, dict(call, id='two')])
+    assert not passed([call, success, dict(call, id='two'), dict(success, tool_use_id='two', is_error=True)])
+    assert not passed([call, success, dict(call, id=None)])
 
 
 def case(identifier, refs):
@@ -1494,7 +1576,7 @@ class TestClaudeReviewStop:
         subprocess.run(['git', 'add', 'example.py'], cwd=path.parent, check=True)
         path.write_text('worktree only\n')
         send('PostToolUse', 'Bash', tool_input={'command': 'git diff --cached'})
-        send('PostToolUse', 'Bash', tool_input={'command': 'pytest'})
+        send('PostToolUse', 'Bash', tool_input={'command': 'pytest'}, tool_response={'exit_code': 0})
         assert not send('Stop')
         assert not any(r.get('task') == 'final' for r in records())
         assert subprocess.check_output(['git', 'show', ':example.py'], cwd=path.parent) == b'index only\n'
@@ -1701,7 +1783,7 @@ def test_next_edit_invalidates_pr_review_before_the_first_write(workflow, pr_rep
     path.write_text('reviewed\n')
     git('commit', '-qam', 'reviewed')
     send('PostToolUse', 'Bash', tool_input={'command': 'git diff'})
-    send('PostToolUse', 'Bash', tool_input={'command': 'pytest'})
+    send('PostToolUse', 'Bash', tool_input={'command': 'pytest'}, tool_response={'exit_code': 0})
     send('Stop')
     publish(0)
     send('UserPromptSubmit', prompt='もう一つ修正して')
