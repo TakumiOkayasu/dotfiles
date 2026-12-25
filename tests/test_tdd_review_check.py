@@ -66,6 +66,12 @@ def setup(tmp_path):
     return bundle
 
 
+def test_review_guidance_localizes_prose_but_keeps_protocol_fields():
+    assert '日本語のみ' in review.GUIDANCE
+    assert '識別子' in review.GUIDANCE
+    assert '列挙値' in review.GUIDANCE
+
+
 def schema_request(phase):
     return {'schema_version': review.VERSION, 'run_id': 'run', 'snapshot_digest': 'snapshot',
             'phase': phase, 'view': 'contract', 'input_digest': 'input'}
