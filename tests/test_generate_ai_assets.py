@@ -89,6 +89,16 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(codex_instructions.count(policy.partition("\n")[2].strip()), 1)
             self.assertNotIn("<!-- writing-output-policy -->", codex_instructions)
 
+            for phrase in (
+                "直接編集", "何から何を生成", "どこに変更が反映", "食い違った", "何を優先", "推測で決めない",
+                "カタカナのほうが伝わりやすい",
+            ):
+                self.assertIn(phrase, policy)
+            for runtime in ("claude", "codex"):
+                guide = (generated / runtime / "rules/natural-japanese.md").read_text(encoding="utf-8")
+                self.assertNotIn("後で参照しない固有名", guide, runtime)
+                self.assertIn("一度しか出てこなくても書く", guide, runtime)
+
             manifest = json.loads((generated / "manifest.json").read_text(encoding="utf-8"))
             for runtime, destination in (
                 ("claude", ".claude/rules/writing-output.md"), ("codex", ".codex/AGENTS.md"),
