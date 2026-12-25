@@ -21,4 +21,4 @@
 
 - 固定round,固定人数のsubagent,全選択肢列挙等のceremonyを要求しない.
 - root causeが不明な複雑障害は`systematic-debugging`を必要に応じて使う. 通常の明白なbug fixへ強制しない.
-- 機能要否の棚卸しは`feature-pruning`,高影響なgo/no-go判断は`premise-questioning`の責務とする.
+- 機能要否の棚卸しは`feature-pruning`,高影響なgo/no-go判断は`consult`の責務とする.

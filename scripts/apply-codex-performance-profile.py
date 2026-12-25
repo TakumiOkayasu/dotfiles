@@ -169,16 +169,26 @@ CORE_SHORT = {
     "tdd": "RED-GREEN-REFACTOR test-driven workflow.",
     "systematic-debugging": "Reproduce, trace, root cause, then patch.",
     "rules-required": "Read and apply mandatory markdown rules.",
-    "consult": "Compare 2-3 implementation plans and create handoff.",
+    "consult": "設計相談で古典と最新の知見を調べ、肯定・中立・反対から利点と欠点を比較する。",
+    "arch": "契約を満たす責務の配置、依存方向、変更の影響を検討する。",
+    "interface-first-design": "利用目的と協調から最小の契約を設計する。",
     "codex-handoff": "Create compact Codex continuation handoff.",
     "implementation-router": "Classify implementation risk and route skills.",
-    "plan": "Planning-only, no file changes.",
+    "plan": "設計案を比較して推奨案を示す。ファイルは編集しない。",
     "explain": "Code explanation only, no file changes.",
     "commit-msg": "Generate commit message proposal without committing.",
     "plugin-sync": "Sync codex assets into plugin bundle.",
     "plugin-install": "Install local plugin marketplace for this user.",
-    "ui-design-review": "Review UI choices against user tasks, Japanese text and interaction.",
+    "ui-design-review": "利用者の目的、画面の状態、操作、日本語の読みやすさを確認する。",
     "semantic-generation": "Build a referent table before drafting or naming.",
+}
+
+DESIGN_NAMES = {
+    "consult": "設計相談",
+    "plan": "方針の比較",
+    "arch": "責務の配置",
+    "interface-first-design": "契約からの設計",
+    "ui-design-review": "画面設計の確認",
 }
 
 DEFAULT_PROMPTS = {
@@ -242,8 +252,10 @@ def add_openai_yaml(root: Path, skills: tuple[Path, ...]) -> None:
         name = skill.name
         implicit = "true" if allows_implicit_invocation(root, name) else "false"
         short = CORE_SHORT.get(name, "Optional workflow skill. Explicit invocation recommended.")
-        display = name.replace("-", " ").title()
+        display = DESIGN_NAMES.get(name, name.replace("-", " ").title())
         prompt = DEFAULT_PROMPTS.get(name, f"Use ${name} for this task.")
+        if name in DESIGN_NAMES:
+            prompt = f"${name} で{display}を行い、各視点の利点と欠点を日本語で示してください。"
         write_text(skill / "agents" / "openai.yaml", OPENAI_YAML_TEMPLATE.format(
             display=display,
             short=short.replace('"', "'"),

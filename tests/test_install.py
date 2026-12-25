@@ -1002,11 +1002,10 @@ class TestCodexAgentDefinitions:
         """共有skillは必要なworkflowだけhighとしxhigh/maxを常設しない"""
         expected_high = {
             "arch",
-            "design-team",
+            "consult",
             "feature-pruning",
             "optimize",
             "orchestrate",
-            "premise-questioning",
             "probe",
             "systematic-debugging",
         }
@@ -1394,6 +1393,8 @@ class TestRuleDistribution:
         aliases = {
             "architecture-design": "arch",
             "consultation": "consult",
+            "design-team": "consult",
+            "premise-questioning": "consult",
             "performance-optimization": "measure",
             "plan-and-review": "orchestrate",
         }
@@ -1408,7 +1409,7 @@ class TestRuleDistribution:
             REPO_ROOT / "scripts" / "sync-codex-plugin.py",
             GENERATED_CODEX / "skills" / "implementation-router" / "SKILL.md",
             GENERATED_CODEX / "skills" / "plan" / "SKILL.md",
-            REPO_ROOT / "common" / "skills" / "design-team" / "SKILL.md",
+            REPO_ROOT / "common" / "skills" / "consult" / "SKILL.md",
         )
         runtime_contract = "\n".join(
             path.read_text(encoding="utf-8") for path in runtime_files

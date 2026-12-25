@@ -13,7 +13,7 @@
 - methodology skill、subagent、承認stepを一律に追加しない
 - `systematic-debugging`は原因が不明、境界が複数、再現が不安定な時に使う
 - `tdd`は回帰テストを作れる振る舞い変更で使う
-- `premise-questioning`は修正方針が不可逆、高影響、または前提自体を疑う必要がある時だけ使う
+- 設計判断を伴う修正では`consult`を使い、不可逆な変更では方針の前提も検証する
 - 親が十分に調査できる場合はsubagentへ委譲しない
 
 ## 手順
