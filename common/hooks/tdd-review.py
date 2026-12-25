@@ -2,7 +2,6 @@
 """Automatically review intent in the background, then review only the resulting changes."""
 from __future__ import annotations
 
-import difflib
 import fcntl
 import getopt
 import hashlib
@@ -188,6 +187,8 @@ def before_edit(state: dict, root: Path, paths: list) -> None:
     for name in paths:
         if name not in originals:
             originals[name] = read_text(root, name)
+    state.pop('checked', None)
+    state.pop('missing_checks', None)
     state.update(tested=False, diff=False, edit=state.get('edit', 0) + 1)
 
 
@@ -218,23 +219,20 @@ def read_worktree(state: dict, root: Path) -> dict:
     return {name: read_text(root, name) for name in state.get('originals', {})}
 
 
-def worktree_diff(state: dict, files: dict) -> tuple[str, dict]:
-    parts, changes = [], {}
-    for name, original in state.get('originals', {}).items():
-        current = files[name]
-        if original == current:
-            continue
-        changes[path_id(name)] = [blob_id(original), blob_id(current)]
-        before = '/dev/null' if original is None else 'a/' + name
-        after = '/dev/null' if current is None else 'b/' + name
-        if not original and not current:
-            # unified_diff emits no headers for the creation or deletion of an empty file.
-            parts.append(f'--- {before}\n+++ {after}\n')
+def transitions(state: dict, files: dict) -> dict:
+    changes = state.get('tracked', {}).copy()
+    for name, current in files.items():
+        key = path_id(name)
+        old = blob_id(state['originals'][name])
+        first, previous = changes.get(key, (old, old))
+        if previous != old:
+            raise ValueError('セッション外の変更があります。編集履歴が一致しません。')
+        new = blob_id(current)
+        if first == new:
+            changes.pop(key, None)
         else:
-            parts.extend(difflib.unified_diff((original or '').splitlines(True), (current or '').splitlines(True),
-                                              fromfile=before, tofile=after))
-    diff = ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n' for line in parts)
-    return diff, changes
+            changes[key] = [first, new]
+    return changes
 
 
 def command_output(root: Path, *args: str) -> str:
@@ -309,16 +307,16 @@ def pr_refs(root: Path, cmd: str) -> tuple[str, str]:
     return base_oid, head_oid
 
 
-def verify_pr(root: Path, cmd: str, reviewed: dict) -> int:
+def pr_range(root: Path, cmd: str, reviewed: dict) -> tuple[str, str, str]:
     if not reviewed:
-        return block('このセッションに審査済みの差分がありません。')
+        raise ValueError('このセッションに審査済みの差分がありません。')
     base, head = pr_refs(root, cmd)
     git = ('git', '--no-replace-objects')
     if command_output(root, *git, 'rev-parse', '--is-shallow-repository') != 'false':
-        return block('浅いクローンでは PR の分岐点を確認できません。')
+        raise ValueError('浅いクローンでは PR の分岐点を確認できません。')
     start = command_output(root, *git, 'merge-base', '--all', base, head)
     if not re.fullmatch('[0-9a-f]{40}', start):
-        return block('PR の分岐点を一意に特定できません。')
+        raise ValueError('PR の分岐点を一意に特定できません。')
     raw = command_output(root, *git, 'diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames',
                          '--ignore-submodules=none', start, head, '--').split('\0')
     changes = {}
@@ -326,71 +324,46 @@ def verify_pr(root: Path, cmd: str, reviewed: dict) -> int:
         old_mode, new_mode, old, new, _ = raw[i][1:].split()
         if (old_mode, new_mode) not in {('100644', '100644'), ('100755', '100755'),
                                        ('000000', '100644'), ('100644', '000000')}:
-            return block('PR に審査対象外のファイル形式または権限変更があります。')
+            raise ValueError('PR に審査対象外のファイル形式または権限変更があります。')
         changes[path_id(raw[i + 1])] = [old, new]
     if changes != reviewed:
-        return block('PR の差分が独立審査の対象と一致しません。base、head、コミット内容を確認してください。')
-    return 0
+        raise ValueError('PR の差分が独立審査の対象と一致しません。base、head、コミット内容を確認してください。')
+    return base, start, head
 
 
-def final(state: dict, runtime: str, diff: str, changes: dict, *, creating_pr: bool) -> str | None:
-    """Return None for no change, an empty string for a clean review, or a blocking reason."""
-    if not diff:
-        return None
-    if 'tests' not in state:
-        return state.get('blocked') or '独立審査未完了。依頼の変更後に設計を再審査していません。'
-    if state.get('failed') == changes and (not creating_pr or state.get('failed_at_pr')):
-        return state.get('failure_reason') or '独立審査未完了。新しい依頼または編集後に再審査してください。'
-    if state.get('checked') == changes:
-        return state['findings']
-    try:
-        result = run_review(runtime, requirements=state['requirements'], tests=state['tests'], diff=diff)
-        state['findings'] = '\n'.join(result['findings'])
-    except REVIEW_ERRORS as error:
-        message = f'独立審査未完了。{error}'
-        state.update(failed=changes, failure_reason=message, failed_at_pr=creating_pr)
-        return message
-    state.pop('failed', None)
-    state['checked'] = changes
-    return state['findings']
+def committed_diff(root: Path, start: str, head: str) -> str:
+    # No external diff drivers, text conversion or path filtering. Include empty files.
+    diff = command_output(root, 'git', '--no-replace-objects', '-c', 'core.quotePath=false',
+                          'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color',
+                          '--ignore-submodules=none', '--text', '--src-prefix=a/', '--dst-prefix=b/',
+                          start, head, '--')
+    if not diff or '\0' in diff:
+        raise ValueError('PR の差分をテキストとして取得できません。')
+    return diff + '\n'
 
 
-def reviewed_changes(state: dict, findings: str | None) -> dict:
-    # Compose only contiguous transitions. Do not count a repeated publication check as a new edit.
-    if findings or 'blocked' in state:
-        return {}
-    reviewed = state.get('reviewed', {})
-    if not isinstance(reviewed, dict):
-        return {}
-    if findings is None:
-        return {} if 'tests' in state else reviewed
-    reviewed = reviewed.copy()
-    for path, (old, new) in state['checked'].items():
-        first, previous = reviewed.get(path, (old, old))
-        if previous != old:
-            return {}
-        if first == new:
-            reviewed.pop(path, None)
-        else:
-            reviewed[path] = [first, new]
-    return reviewed
+def checkpoint(state: dict, files: dict) -> None:
+    if state.pop('missing_checks', False):
+        warn_missing_checks()
+    if not files:
+        if not state.get('tracked'):
+            state.clear()
+        return
+    changes = transitions(state, files)
+    if changes == state.get('tracked', {}):
+        if not changes and not state.get('pending'):
+            state.clear()
+        return
+    state.pop('previously_reviewed', None)
+    state['tracked'] = changes
+    state.pop('originals')
+    if not state.get('tested') or not state.get('diff'):
+        warn_missing_checks()
 
 
-def stop(state: dict, findings: str | None) -> int:
-    issues = []
-    if findings:
-        issues.append('独立レビュー\n' + findings)
-    if findings is not None and (not state.get('tested') or not state.get('diff')):
-        issues.append('最終編集後のテストまたは差分確認を記録できませんでした。')
-    if issues:
-        print(json.dumps({'systemMessage': '\n'.join(issues)[:5000]}, ensure_ascii=False))
-        if findings:
-            return 0
-    reviewed = reviewed_changes(state, findings)
-    state.clear()
-    if reviewed:
-        state['reviewed'] = reviewed
-    return 0
+def warn_missing_checks() -> None:
+    print(json.dumps({'systemMessage': '最終編集後のテストまたは差分確認を記録できませんでした。'},
+                     ensure_ascii=False))
 
 
 def record_event(event: dict, state: dict, cmd: str, paths: list, root: Path) -> int:
@@ -410,15 +383,18 @@ def record_event(event: dict, state: dict, cmd: str, paths: list, root: Path) ->
         state.clear()
     elif event['hook_event_name'] == 'UserPromptSubmit':
         prompt = '\n'.join(filter(None, (state.get('requirements'), event.get('prompt'))))
-        reviewed = state.get('reviewed')
+        previously_reviewed = state.get('previously_reviewed')
+        tracked = state.get('tracked')
         originals = state.get('originals')
         state.clear()
         if SENSITIVE.search(prompt) or len(prompt.encode()) > LIMIT:
             state['blocked'] = '機密情報の可能性があるか、依頼が長すぎます。内容を見直してください。'
         else:
             state['requirements'] = prompt
-            if reviewed:
-                state['reviewed'] = reviewed
+        if tracked:
+            state['tracked'] = tracked
+            if previously_reviewed:
+                state['previously_reviewed'] = True
         if originals:
             state['originals'] = originals
     return 0
@@ -462,7 +438,7 @@ def current_request(path: Path, worker):
 
 
 def review_design(path: Path, worker, state: dict, runtime: str, event: str, creating_pr: bool) -> dict:
-    if 'tests' in state or not state.get('originals'):
+    if 'requirements' not in state or 'tests' in state or not (state.get('originals') or state.get('tracked')):
         return state
     if creating_pr:
         if state.get('design_retried'):
@@ -486,34 +462,38 @@ def review_design(path: Path, worker, state: dict, runtime: str, event: str, cre
             current['tests'] = tests
         if event == 'PostToolUse':
             notify_design(current, summary)
-        elif event == 'Stop' and summary is None:
-            print(json.dumps({'systemMessage': current['pending']}, ensure_ascii=False))
         return current
 
 
-def review_diff(path: Path, worker, state: dict, runtime: str, root: Path, cmd: str) -> int:
-    creating_pr = bool(PR_CREATE.search(cmd))
+def review_pr(path: Path, worker, state: dict, runtime: str, root: Path, cmd: str) -> int:
     files = read_worktree(state, root)
-    diff, changes = worktree_diff(state, files)
-    findings = final(state, runtime, diff, changes, creating_pr=creating_pr)
-    status = 0
-    if creating_pr and not findings:
+    tracked = transitions(state, files)
+    if files and state.get('previously_reviewed') and tracked == state.get('tracked'):
+        return block('編集結果を確認できません。変更を確認してください。')
+    base, start, head = pr_range(root, cmd, tracked)
+    key = [base, head]
+    if state.get('checked') == key:
+        findings = state['findings']
+    else:
+        if not state.get('tests') or not state.get('requirements'):
+            return block('PR の対象が変わりました。新しい依頼で再審査してください。')
+        diff = committed_diff(root, start, head)
         try:
-            status = verify_pr(root, cmd, reviewed_changes(state, findings))
+            result = run_review(runtime, requirements=state['requirements'], tests=state['tests'], diff=diff)
+            findings = '\n'.join(result['findings'])
         except REVIEW_ERRORS as error:
-            status = block(f'PR の差分を確認できません。{error}')
-
+            findings = f'独立審査未完了。{error}'
+        if pr_refs(root, cmd) != (base, head):
+            raise ValueError('審査中に PR の対象が変わりました。')
     with current_request(path, worker) as current:
         if current.get('edit') != state.get('edit') or read_worktree(current, root) != files:
             raise ValueError('審査中に差分が変わりました。再審査が必要です。')
-        for key in ('checked', 'findings', 'failed', 'failure_reason', 'failed_at_pr'):
-            if key in state:
-                current[key] = state[key]
-            else:
-                current.pop(key, None)
-        if not cmd:
-            return stop(current, findings)
-    return block(findings) if findings else status
+        if not findings:
+            missing_checks = current.get('missing_checks') or bool(files and not (current.get('tested') and current.get('diff')))
+            current.clear()
+            current.update(tracked=tracked, previously_reviewed=True, missing_checks=missing_checks)
+        current.update(checked=key, findings=findings)
+    return block(findings) if findings else 0
 
 
 def review_job(path: Path, runtime: str, root: Path, event: str, cmd: str) -> int:
@@ -533,12 +513,16 @@ def review_job(path: Path, runtime: str, root: Path, event: str, cmd: str) -> in
         with current_request(path, worker) as state:
             if state.get('blocked'):
                 return block(state['blocked']) if publishing else 0
-        state = review_design(path, worker, state, runtime, event, bool(publishing and PR_CREATE.search(cmd)))
+        if event == 'Stop':
+            with current_request(path, worker) as current:
+                checkpoint(current, read_worktree(current, root))
+            return 0
+        state = review_design(path, worker, state, runtime, event, publishing)
         if event == 'PostToolUse':
             return 0
         if state.get('pending'):
-            return block(state['pending']) if publishing else 0
-        return review_diff(path, worker, state, runtime, root, cmd if publishing else '')
+            return block(state['pending'])
+        return review_pr(path, worker, state, runtime, root, cmd)
 
 
 def main(runtime: str, *, design_only: bool) -> int:
@@ -562,6 +546,8 @@ def main(runtime: str, *, design_only: bool) -> int:
     cmd = args.get('command', '').strip() if tool == 'Bash' else ''
     paths = edit_paths(tool, args, cwd, root, runtime) if name == 'PreToolUse' else []
     publishing = name == 'PreToolUse' and (PR_CREATE.search(cmd) or GIT_PUBLISH.search(cmd))
+    if publishing and GIT_PUBLISH.search(cmd):
+        return block('git commit と git push はユーザーが実行してください。')
     if paths and publishing:
         return block('編集とコミット・公開は別の操作に分けてください。')
     if name != 'UserPromptSubmit' and not path.exists():

@@ -698,34 +698,30 @@ def require_python() -> None:
             'then run this command with `uv run --python 3.14` or `python3.14`.')
 
 
-def automatic_design(runtime: str, requirements: str) -> dict:
-    """Re-use both the full protocol and offline replay, without a persistent source bundle."""
-    with tempfile.TemporaryDirectory(prefix='tdd-review-design-') as directory:
-        bundle = Path(directory) / 'bundle.json'
-        output = Path(directory) / 'review'
-        bundle.write_text(encoded({'requirements': requirements, 'sources': []}))
-        run(bundle, output, cli_worker(runtime))
-        result = verify(bundle, output)
-        # Preserve the original counterexample even if integration merges or rejects it.
-        challenges = read_json(output / f'expectations-{VIEWS[CHALLENGE_VIEW]}.output.json')['items']
-        decisions = {d['ref']: d for d in result['dispositions']}
-        return {'tests': result['tests'], 'challenges': [
-            {'failure': item['failure'], 'outcome': decisions[item['id']]['status'],
-             'reason': decisions[item['id']]['reason']} for item in challenges]}
-
-
-def automatic_final(runtime: str, requirements: str, tests: list, diff: str) -> dict:
-    """Fresh worker. Never supply the parent agent's assessment of the implementation."""
-    require(nonempty(diff) and unique_ids(tests), 'missing diff or independent expectations')
-    frozen = {'requirements': requirements, 'sources': [{'id': 'change.diff', 'content': diff}]}
+def automatic_report(runtime: str, frozen: dict, phase: str, view: str, **extra) -> dict:
     base = {'schema_version': VERSION, 'run_id': str(uuid.uuid4()), 'snapshot_digest': digest(frozen)}
-    request = phase_request(base, frozen, 'review', 'final', task='final', candidates=tests, expectations=[])
-    require(len(encoded(request).encode()) <= LIMIT, 'final review input too large')
+    request = phase_request(base, frozen, phase, view, **extra)
+    require(len(encoded(request).encode()) <= LIMIT, 'automatic review input too large')
     with ExitStack() as resources:
         worker = cli_worker(runtime)
         if hasattr(worker, 'close'):
             resources.callback(worker.close)
-        report = validate(worker(request), request)
+        return validate(worker(request), request)
+
+
+def automatic_design(runtime: str, requirements: str) -> dict:
+    frozen = {'requirements': requirements, 'sources': []}
+    report = automatic_report(runtime, frozen, 'expectations', 'contract-boundaries-and-failures',
+                              task='counterexample')
+    return {'tests': report['items'], 'challenges': [
+        {'failure': item['failure'], 'outcome': 'candidate', 'reason': item['then']}
+        for item in report['items']]}
+
+
+def automatic_final(runtime: str, requirements: str, tests: list, diff: str) -> dict:
+    require(nonempty(diff) and unique_ids(tests), 'missing diff or independent expectations')
+    frozen = {'requirements': requirements, 'sources': [{'id': 'change.diff', 'content': diff}]}
+    report = automatic_report(runtime, frozen, 'review', 'final', task='final', candidates=tests, expectations=[])
     return {'findings': [item['detail'] for item in report['items']], 'rationale': report['rationale']}
 
 
