@@ -24,10 +24,91 @@ SENSITIVE = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_\w{22,}|g
 EDIT_TOOLS = {'Edit', 'MultiEdit', 'Write', 'apply_patch', 'ApplyPatch', 'NotebookEdit'}
 GIT_PUBLISH = re.compile(r'(?:^|[;&|\n]\s*)git\s+(?:commit|push)\b')
 PR_CREATE = re.compile(r'(?:^|[;&|\n]\s*)gh\s+pr\s+create\b')
-TEST = re.compile(r'(?:^|[;&|]\s*)(?:uv run )?(?:python[\d.]* -m )?(?:pytest|unittest|vitest|jest|ctest|'
-                  r'(?:npm|pnpm|bun|go|cargo|dotnet) (?:run )?test|(?:sh|bash|pwsh|python[\d.]*) [^\s;&|]*test[_-]\w+)\b')
 PRIVATE = re.compile(r'(^|/)(?:\.git/|\.env(?:\.|$)|\.ssh/)|secret|credential|\.pem$|\.key$', re.I)
 PENDING = '要件に未確定の点があります。'
+
+
+def strip_container(words: list[str]) -> tuple[list[str], bool]:
+    compose = True
+    if words[:2] == ['docker', 'compose']:
+        words = words[2:]
+    elif words[:1] == ['docker-compose']:
+        words = words[1:]
+    elif words[:1] == ['docker']:
+        compose = False
+        words = words[1:]
+    else:
+        return words, False
+    while words and words[0] in ('-f', '--file', '--project-name', '-p', '--profile', '--env-file'):
+        words = words[2:]
+    if not words or words[0] not in ('run', 'exec'):
+        return [], False
+    run = words[0] == 'run'
+    words = words[1:]
+    while words and words[0].startswith('-'):
+        option = words.pop(0)
+        if option in ('-e', '--env', '-w', '--workdir', '-u', '--user', '-v', '--volume', '--name'):
+            words = words[1:]
+        elif option not in ('--rm', '--build', '-T', '-i', '-t', '-it', '--no-deps', '--no-TTY'):
+            return [], False
+    if not words:
+        return [], False
+    return words[1:], compose and run and len(words) == 1 and words[0] in {
+        'hooks-test', 'codex-hooks-test', 'bin-test', 'install-test', 'shell-test'}
+
+
+def test_command(command: str) -> str:
+    if not command or any(c in command for c in '\n;&|<>$' + chr(96)):
+        return 'unknown'
+    try:
+        words, service = strip_container(shlex.split(command))
+    except ValueError:
+        return 'unknown'
+    if service:
+        return 'test'
+    if words[:2] == ['uv', 'run']:
+        words = words[2:]
+    if not words:
+        return 'unknown'
+    binary = Path(words[0]).name
+    args = words[1:]
+    if binary == 'php':
+        if args[:2] == ['artisan', 'test']:
+            binary, args = 'phpunit', args[2:]
+        elif args and Path(args[0]).name == 'phpunit':
+            binary, args = 'phpunit', args[1:]
+    if binary == 'phpunit' and ('' in args or '--filter=' in args):
+        return 'empty'
+    if any(a in ('--version', '--help', '-h', '--list-tests', '--list-tests-xml', '--list-groups', '--collect-only', '--co') for a in args):
+        return 'unknown'
+    if re.fullmatch(r'python[\d.]*', binary) and args[:1] == ['-m'] and len(args) >= 2:
+        binary, args = args[1], args[2:]
+    if binary in ('phpunit', 'pytest', 'unittest', 'vitest', 'jest', 'ctest', 'rspec'):
+        return 'test'
+    if binary in ('npm', 'pnpm', 'bun', 'yarn') and (args[:1] in (['test'], ['t']) or args[:2] == ['run', 'test']):
+        return 'test'
+    if binary in ('go', 'cargo', 'dotnet', 'gradlew', 'gradle', 'mvn', 'mvnw') and args[:1] == ['test']:
+        return 'test'
+    if args and re.fullmatch(r'(?:sh|bash|pwsh|python[\d.]*)', binary) and re.match(r'test[_-]\w+', Path(args[0]).name):
+        return 'test'
+    return 'unknown'
+
+
+def test_passed(response: object) -> bool:
+    if not isinstance(response, dict) or response.get('is_error') or response.get('interrupted'):
+        return False
+    if 'exit_code' in response:
+        return response['exit_code'] == 0
+    return response.get('is_error') is False or (response.get('interrupted') is False and 'stdout' in response)
+
+
+def transcript_passed(rows: list) -> bool:
+    results = {item.get('tool_use_id'): item for item in rows if item.get('type') == 'tool_result'}
+    for item in reversed(rows):
+        if item.get('type') == 'tool_use' and item.get('name') == 'Bash' and item.get('id'):
+            if test_command(item.get('input', {}).get('command', '')) == 'test':
+                return test_passed(results.get(item['id']))
+    return False
 
 
 def block(message: str) -> int:
@@ -402,8 +483,8 @@ def record_event(event: dict, state: dict, cmd: str, paths: list, root: Path) ->
         response = event.get('tool_response') or {}
         ok = (not (response.get('is_error') or response.get('exit_code') or response.get('interrupted'))
               if isinstance(response, dict) else not re.search(r'exited with code [1-9]', str(response)))
-        if TEST.search(cmd):
-            state['tested'] = ok
+        if test_command(cmd) == 'test':
+            state['tested'] = test_passed(event.get('tool_response'))
         if re.match(r'git diff\b', cmd):
             state['diff'] = ok
     elif event['hook_event_name'] == 'SessionEnd':
@@ -560,6 +641,8 @@ def main(runtime: str, *, design_only: bool) -> int:
     tool = event.get('tool_name')
     args = event.get('tool_input') or {}
     cmd = args.get('command', '').strip() if tool == 'Bash' else ''
+    if name == 'PreToolUse' and test_command(cmd) == 'empty':
+        return block('テスト対象が空です。対象ファイルを指定するか、全件実行なら空の引数を外してください。')
     paths = edit_paths(tool, args, cwd, root, runtime) if name == 'PreToolUse' else []
     publishing = name == 'PreToolUse' and (PR_CREATE.search(cmd) or GIT_PUBLISH.search(cmd))
     if paths and publishing:
@@ -587,6 +670,8 @@ def main(runtime: str, *, design_only: bool) -> int:
 
 if __name__ == '__main__':
     try:
+        if sys.argv[1:] == ['check-transcript']:
+            sys.exit(0 if transcript_passed(json.load(sys.stdin)) else 1)
         sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else 'codex', design_only=sys.argv[2:] == ['design']))
     except REVIEW_ERRORS as error:  # A failed hook must return a blocking exit status.
         sys.exit(block(f'独立審査未完了。{error}'))

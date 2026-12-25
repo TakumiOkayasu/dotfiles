@@ -3,13 +3,13 @@
 #
 # 責務:
 #   - 直近の実ユーザーターン以降の応答に「完了報告」表現があり、かつ
-#     同区間にテスト実行の痕跡 (Bash tool_use) が無い場合に警告する (停止はブロックしない)
+#     同区間に直近のテスト成功を確認できない場合に警告する (停止はブロックしない)
 #   - global_CLAUDE.md「テスト pass のログを示してから完了報告する」と整合させる
 #   - 実ユーザーターン判定では isMeta 行とハーネス注入 (task-notification 等) を除外する
 #
 # 出力: 該当時のみ {"systemMessage":...} を返す。それ以外は exit 0
 # 二重発火抑制: stop_hook_active が true の場合は判定を skip
-# 依存: jaq or jq
+# 依存: jaq or jq, Python 3
 #
 # 配置先: ~/.claude/hooks/completion-claim-check.sh
 
@@ -57,8 +57,9 @@ EXTRACT=$(tail -300 "$TRANSCRIPT_PATH" | "$JQ" -s -r '
     | ([ $resp[] | select(.type == "assistant") | .message.content[]?
         | select(.type == "text") | .text ] | join("\n"))
     + "\n<<<CMDS>>>\n"
-    + ([ $resp[] | select(.type == "assistant") | .message.content[]?
-        | select(.type == "tool_use" and .name == "Bash") | .input.command ] | join("\n"))
+    + ([ $resp[] | .message.content | arrays | .[]
+        | select(.type == "tool_use" or .type == "tool_result")
+        | {type, id, name, input: {command: .input.command}, tool_use_id, is_error}] | tojson)
 ' 2>/dev/null) || EXTRACT=""
 
 if [ -z "$EXTRACT" ]; then
@@ -82,21 +83,13 @@ if [ -z "$CLAIM" ]; then
     exit 0
 fi
 
-# --- テスト実行痕跡の検出 (Bash command 内) ---
-# いずれかにマッチすればテストを実行したとみなしブロックしない
-HAS_TEST=0
-for tp in "pytest" "jest" "vitest" " test" "test " "go test" "cargo test" "npm t" "yarn test" "pnpm test" "gradlew" "mvn test" "dotnet test" "rspec" "phpunit" "compose" "docker run"; do
-    case "$EXTRACTED_CMDS" in
-        *"$tp"*) HAS_TEST=1; break ;;
-    esac
-done
-
-if [ "$HAS_TEST" -eq 1 ]; then
+HOOK_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
+if printf '%s\n' "$EXTRACTED_CMDS" | python3 -I "$HOOK_DIR/tdd-review.py" check-transcript; then
     exit 0
 fi
 
 # --- テスト痕跡無しの完了報告 → 警告 (停止はブロックしない) ---
-MSG="⚠️ [完了報告チェック] 完了報告「${CLAIM}」を検出しましたが、直近の応答にテスト/検証コマンドの実行痕跡がありません。global CLAUDE.md の方針: テスト pass のログを示してから完了報告する。テストを実行して pass を確認するか、検証をスキップした理由を明示してください。"
+MSG="⚠️ [完了報告チェック] 完了報告「${CLAIM}」を検出しましたが、直近のテスト成功を確認できません。global CLAUDE.md の方針: テスト pass のログを示してから完了報告する。テストを実行して pass を確認するか、検証をスキップした理由を明示してください。"
 
 printf '%s' "$MSG" | "$JQ" -R -s '{systemMessage: .}' 2>/dev/null || exit 0
 

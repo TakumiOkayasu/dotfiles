@@ -26,6 +26,54 @@ review = importlib.util.module_from_spec(spec)
 loader.exec_module(review)
 
 
+@pytest.mark.parametrize('command,expected', [
+    ('vendor/bin/phpunit tests/One.php', True), ('php vendor/bin/phpunit tests/One.php', True),
+    ('php artisan test tests/One.php', True), ('docker compose exec -T app vendor/bin/phpunit tests/One.php', True),
+    ('docker-compose -f compose.yml run --rm app php artisan test', True),
+    ('docker compose run --rm hooks-test', True), ('docker run --rm image pytest', True),
+    ('uv run pytest tests/test_a.py', True), ('npm test', True), ('sh tests/test_hooks.sh', True),
+    ('docker run hooks-test', False), ('docker compose run --build --rm install-test', True),
+    ('./gradlew test', True), ('mvn test', True), ('docker compose run --rm shell-lint-test', False),
+    ('phpunit --filter=', False), ('phpunit --list-tests-xml tests.xml', False),
+    ('docker compose ps', False), ('docker compose logs hooks-test', False), ('echo phpunit', False),
+    ('docker run image echo pytest', False), ('npm run testdata', False),
+    ('echo "x; pytest"', False), ('true || pytest', False), ('pytest || true', False),
+    ('phpunit ""', False), ('php artisan test "$FILE"', False), ('phpunit --version', False),
+])
+def test_runner_identity_and_result_are_both_required(command, expected, tmp_path):
+    import runpy
+    hook = runpy.run_path(str(ROOT / 'common/hooks/tdd-review.py'))
+    event = {'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'}
+    for response, passed in [({'exit_code': 0}, expected), ({'exit_code': 1}, False),
+                             ({'interrupted': True}, False), ({}, False), (None, False)]:
+        state = {}
+        hook['record_event'](dict(event, tool_response=response), state, command, [], tmp_path)
+        assert bool(state.get('tested')) is passed, (command, response)
+
+
+def test_transcript_requires_success_of_the_latest_test_by_id():
+    import runpy
+    passed = runpy.run_path(str(ROOT / 'common/hooks/tdd-review.py'))['transcript_passed']
+    call = dict(type='tool_use', name='Bash', id='one', input={'command': 'vendor/bin/phpunit tests/A.php'})
+    success = dict(type='tool_result', tool_use_id='one', is_error=False)
+    assert passed([call, success])
+    assert not passed([call, dict(success, tool_use_id='other')])
+    assert not passed([call, success, dict(call, id='two')])
+    assert not passed([call, success, dict(call, id='two'), dict(success, tool_use_id='two', is_error=True)])
+
+
+def test_empty_phpunit_target_blocks_only_the_invalid_command(tmp_path):
+    for command, code in [('phpunit ""', 2), ("docker compose exec -T app php artisan test ''", 2),
+                          ('phpunit', 0), ('echo "phpunit"', 0), ('vendor/bin/phpunit tests/Test.php', 0)]:
+        payload = dict(hook_event_name='PreToolUse', session_id='test', cwd=str(tmp_path), tool_name='Bash',
+                       tool_input={'command': command})
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'common/hooks/tdd-review.py'), 'claude'],
+                                input=json.dumps(payload), capture_output=True, text=True, env={'HOME': str(tmp_path)})
+        assert result.returncode == code
+        if code:
+            assert '空' in result.stderr
+
+
 def case(identifier, refs):
     return {'id': identifier, 'given': 'empty cart', 'when': 'add one item',
             'then': 'one item exists', 'failure': 'invalid quantity rejected', 'evidence': refs}

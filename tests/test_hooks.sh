@@ -412,9 +412,20 @@ run_output_test "完了報告+テストなし → 警告" "$COMP" \
 echo "--- completion: テスト痕跡あり → 許可 ---"
 run_output_test "完了報告+テストあり → 無出力" "$COMP" \
 "$USER_LINE
-{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"docker compose -f tests/compose.yml run --rm hooks-test\"}}]},\"isSidechain\":false}
+{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"docker compose -f tests/compose.yml run --rm hooks-test\"}}]},\"isSidechain\":false}
+{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call1\",\"is_error\":false}]}}
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。テスト pass。\"}]},\"isSidechain\":false}" \
 ""
+
+for command in "docker compose ps" "echo phpunit" "vendor/bin/phpunit tests/One.php"; do
+    failed=false
+    if [ "$command" = "vendor/bin/phpunit tests/One.php" ]; then failed=true; fi
+    run_output_test "テストの成功を証明できない: $command" "$COMP" \
+"$USER_LINE
+{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"$command\"}}]},\"isSidechain\":false}
+{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call1\",\"is_error\":$failed}]}}
+{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]}}" "完了報告チェック"
+done
 
 echo "--- completion: 完了報告なし → 許可 ---"
 run_output_test "完了報告なし → 無出力" "$COMP" \
@@ -435,7 +446,8 @@ run_output_test "実装できました+テストなし → 警告 (限定形)" "
 echo "--- completion: ハーネス注入行を実ユーザー誤判定しない (root cause 回帰) ---"
 run_output_test "task-notification で区間が切れない → 無出力" "$COMP" \
 "$USER_LINE
-{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"docker compose -f tests/compose.yml run --rm hooks-test\"}}]},\"isSidechain\":false}
+{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"docker compose -f tests/compose.yml run --rm hooks-test\"}}]},\"isSidechain\":false}
+{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call1\",\"is_error\":false}]}}
 {\"type\":\"user\",\"isMeta\":false,\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>x</task-id> completed\"}}
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]},\"isSidechain\":false}" \
 ""
