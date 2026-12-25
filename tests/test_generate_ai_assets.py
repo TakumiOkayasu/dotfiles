@@ -384,7 +384,6 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(repeated.returncode, 0, repeated.stderr)
             self.assertEqual(tree_digest(generated), first_digest)
 
-    @unittest.skipUnless(os.name == "posix", "Requires POSIX directory symlink replacement")
     def test_check_comments_against_behavior_in_both_runtimes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
@@ -401,6 +400,7 @@ class TestGenerateAiAssets(unittest.TestCase):
                     for term in ('JSDoc', '呼び出し側', '例外', '実害'):
                         self.assertIn(term, section)
 
+    @unittest.skipUnless(os.name == "posix", "Requires POSIX directory symlink replacement")
     def test_dads_rule_reaches_both_runtimes_and_core_plugin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
