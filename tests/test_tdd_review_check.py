@@ -1481,7 +1481,7 @@ class TestClaudeReviewStop:
         subprocess.run(['git', 'add', 'example.py'], cwd=path.parent, check=True)
         path.write_text('worktree only\n')
         send('PostToolUse', 'Bash', tool_input={'command': 'git diff --cached'})
-        send('PostToolUse', 'Bash', tool_input={'command': 'pytest'})
+        send('PostToolUse', 'Bash', tool_input={'command': 'pytest'}, tool_response={'exit_code': 0})
         assert not send('Stop')
         diff = records()[-1]['snapshot']['sources'][0]['content']
         assert '-old' in diff and '+worktree only' in diff and 'index only' not in diff
@@ -1685,7 +1685,7 @@ def test_next_edit_invalidates_pr_review_before_the_first_write(workflow, pr_rep
     path.write_text('reviewed\n')
     git('commit', '-qam', 'reviewed')
     send('PostToolUse', 'Bash', tool_input={'command': 'git diff'})
-    send('PostToolUse', 'Bash', tool_input={'command': 'pytest'})
+    send('PostToolUse', 'Bash', tool_input={'command': 'pytest'}, tool_response={'exit_code': 0})
     send('Stop')
     publish(0)
     send('UserPromptSubmit', prompt='もう一つ修正して')
