@@ -11,6 +11,7 @@
 - subagentを使えなくても、親が対象を十分に読めるならレビューを継続する
 - セキュリティ、正しさ、データ整合性、性能、保守性、テスト、運用影響をリスクに応じて選ぶ
 - 推測、一般論、差分外の既存問題をfindingへ混ぜない
+- 判断に影響する既存問題と検証の限界は `review-reporting.md` に従い、findingとは別に伝える
 - 修正案はactionableにする。安全で正確なcode snippetを示せない場合は、変更すべき契約・条件・検証方法を示す
 - linter/formatterで決定できるstyleは人間レビューの主要findingにしない
 
@@ -104,4 +105,5 @@ Human review: required | not required | approved
 
 ### Checks performed
 ### Checks not performed
+### 判断に影響する既存問題と検証の限界 (該当時)
 ```

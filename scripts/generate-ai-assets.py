@@ -35,7 +35,7 @@ PIPELINE = (
     ("verify-codex-plugin.py",),
 )
 MANAGED_MARKER = b"codex-port: managed"
-WRITING_POLICY_MARKER = "<!-- writing-output-policy -->"
+GLOBAL_POLICIES = ("writing-output", "review-reporting")
 
 
 def parse_args() -> argparse.Namespace:
@@ -167,7 +167,7 @@ def render_claude_runtime_paths(stage: Path) -> None:
 def build_codex_shared_runtime(stage: Path) -> None:
     common = stage / "common"
     codex = stage / "codex"
-    render_codex_writing_policy(codex / "global_AGENTS.md", common / "rules/writing-output.md")
+    render_codex_policies(codex / "global_AGENTS.md", common / "rules")
     overlay_tree(common / "hooks", codex / "hooks")
     overlay_tree(
         common / "qa-nightmare" / "checklists",
@@ -178,14 +178,18 @@ def build_codex_shared_runtime(stage: Path) -> None:
         copy_file(manifest, codex / "agents" / "qa-nightmare" / "manifest.json")
 
 
-def render_codex_writing_policy(instructions: Path, policy: Path) -> None:
+def render_codex_policies(instructions: Path, rules: Path) -> None:
     source = instructions.read_text(encoding="utf-8")
-    if source.count(WRITING_POLICY_MARKER) != 1:
-        raise RuntimeError(f"expected one writing policy marker in {instructions}")
-    section = policy.read_text(encoding="utf-8").strip()
-    if not section.startswith("# "):
-        raise RuntimeError(f"expected a writing policy heading in {policy}")
-    instructions.write_text(source.replace(WRITING_POLICY_MARKER, f"#{section}"), encoding="utf-8")
+    for name in GLOBAL_POLICIES:
+        marker = f"<!-- {name}-policy -->"
+        if source.count(marker) != 1:
+            raise RuntimeError(f"expected one {name} marker in {instructions}")
+        policy = rules / f"{name}.md"
+        section = policy.read_text(encoding="utf-8").strip()
+        if not section.startswith("# "):
+            raise RuntimeError(f"expected a heading in {policy}")
+        source = source.replace(marker, f"#{section}")
+    instructions.write_text(source, encoding="utf-8")
 
 
 def run_pipeline(stage: Path) -> None:

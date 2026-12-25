@@ -99,6 +99,51 @@ class TestGenerateAiAssets(unittest.TestCase):
             ):
                 self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
 
+    def test_known_risks_are_in_both_default_instructions_and_review_workflows(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            generated = repo / ".generated/ai-assets"
+            targets = json.loads((generated / "manifest.json").read_text(encoding="utf-8"))["targets"]
+            files = {
+                entry["destination"]: generated / entry["source"]
+                for runtime in ("claude", "codex")
+                for entry in targets[runtime]
+            }
+            rule = "review-reporting.md"
+            policy = (repo / "common/rules" / rule).read_text(encoding="utf-8").strip()
+            self.assertTrue(policy.startswith("# "))
+            self.assertNotIn("paths:", policy)
+            self.assertIn("見つけた時点でユーザーに伝える", policy)
+            self.assertRegex(policy, r"PR作成前.*完了報告.*照合")
+            self.assertRegex(policy, r"CI.*検出できない")
+            claude = files[f".claude/rules/{rule}"].read_text(encoding="utf-8")
+            self.assertEqual(claude.strip(), policy)
+            instructions = files[".codex/AGENTS.md"].read_text(encoding="utf-8")
+            self.assertEqual(instructions.count(f"#{policy}"), 1)
+            self.assertNotIn("<!-- review-reporting-policy -->", instructions)
+            for workflow in (
+                ".claude/commands/deep-review.md",
+                ".codex/plugins/dotfile-work-codex/skills/deep-review/SKILL.md",
+            ):
+                with self.subTest(workflow=workflow):
+                    self.assertIn(rule, files[workflow].read_text(encoding="utf-8"))
+
+    def test_rejects_missing_or_duplicate_reporting_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            template = repo / "codex/global_AGENTS.md"
+            original = template.read_text(encoding="utf-8")
+            marker = "<!-- review-reporting-policy -->"
+            for count in (0, 2):
+                with self.subTest(count=count):
+                    template.write_text(original.replace(marker, marker * count), encoding="utf-8")
+                    result = run_generator(repo)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("expected one review-reporting marker", result.stderr)
+
     def test_ui_design_review_is_required_for_screen_work_in_both_runtimes(self) -> None:
         """両環境で画面作業の必須指示から手順と判断例をたどれることを確認する。"""
         with tempfile.TemporaryDirectory() as directory:
