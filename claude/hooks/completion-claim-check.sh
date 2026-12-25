@@ -83,7 +83,7 @@ if [ -z "$CLAIM" ]; then
     exit 0
 fi
 
-HOOK_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
+HOOK_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 if printf '%s\n' "$EXTRACTED_CMDS" | python3 -I "$HOOK_DIR/tdd-review.py" check-transcript; then
     exit 0
 fi
