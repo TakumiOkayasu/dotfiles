@@ -486,6 +486,25 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertIn("unsupported Claude skill resource: tdd/invalid.bin", result.stderr)
             self.assertEqual(list(home.iterdir()), [])
 
+    def test_measure_outcomes_without_guessing_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for relative in (
+                "claude/skills/instruction-surface-audit/SKILL.md",
+                "plugins/dotfile-work-codex-extra/skills/instruction-surface-audit/SKILL.md",
+            ):
+                with self.subTest(relative=relative):
+                    content = (generated / relative).read_text(encoding="utf-8")
+                    section = content.partition("## 1.")[2].partition("\n##")[0]
+                    for term in (
+                        "初回承認率", "要件の再説明", "人が発見した見落とし", "同一原因の再発",
+                        "フックの誤拒否率", "完了時間", "分母が0", "不明", "重複", "中央値",
+                    ):
+                        self.assertIn(term, section)
+
     def test_generated_manifest_lists_link_sources_for_ai_targets(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
