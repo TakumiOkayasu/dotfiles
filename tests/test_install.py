@@ -1889,6 +1889,46 @@ def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 class TestFreshInstallationReadback:
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_installed_local_command_boundaries(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
+        hooks = installed_home / f".{runtime}" / "hooks"
+        env = {"HOME": str(installed_home), "PATH": os.environ["PATH"]}
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "npm install"}})
+
+        def invoke(hook: Path, expected: int, **variables: str) -> str:
+            result = subprocess.run([str(hook)], input=payload, capture_output=True, text=True,
+                                    cwd=tmp_path, env={**env, **variables}, timeout=10)
+            assert result.returncode == expected, (hook.name, result.stderr)
+            return result.stderr
+
+        # Exercise host, devcontainer and Docker independently even when CI runs inside Docker.
+        local = hooks / "local-command-block.sh"
+        probe = tmp_path / local.name
+        probe.write_text(local.read_text().replace("/.dockerenv", "./.dockerenv"))
+        probe.chmod(0o700)
+        assert "ローカルコマンド禁止" in invoke(probe, 2)
+        invoke(probe, 0, REMOTE_CONTAINERS="1")
+        (tmp_path / ".dockerenv").touch()
+        invoke(probe, 0)
+        assert "Docker推奨" in invoke(hooks / "docker-build-check.sh", 2)
+
+    def test_installed_prompt_injects_only_mandatory_rules(self, installed_home: Path, tmp_path: Path) -> None:
+        config = tomllib.loads((installed_home / ".codex/config.toml").read_text())
+        commands = [hook["command"] for group in config["hooks"]["UserPromptSubmit"] for hook in group["hooks"]
+                    if "hook-dispatcher.sh" in hook["command"]]
+        command, = commands
+        source = (REPO_ROOT / "common/rules/simple-engineering.md").read_text()
+        rules = source.split("<!-- simple-engineering-invariants:start -->")[1].split(
+            "<!-- simple-engineering-invariants:end -->")[0].strip()
+        for prompt, expected in [("バグを修正して", f"[Simple Engineering: mandatory for this coding task]\n{rules}\n"),
+                                 ("READMEを要約して", "")]:
+            payload = {"hook_event_name": "UserPromptSubmit", "prompt": prompt, "cwd": str(tmp_path)}
+            result = subprocess.run(["sh", "-c", command], cwd=tmp_path, input=json.dumps(payload, ensure_ascii=False),
+                                    text=True, capture_output=True, timeout=10,
+                                    env={"HOME": str(installed_home), "PATH": os.environ["PATH"]})
+            assert result.returncode == 0, result.stderr
+            assert result.stdout == expected
+
     def test_install_creates_direct_shell_symlinks(
         self, installed_home: Path
     ) -> None:
