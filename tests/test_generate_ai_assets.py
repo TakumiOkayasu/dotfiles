@@ -83,6 +83,10 @@ class TestGenerateAiAssets(unittest.TestCase):
             generated = repo / ".generated/ai-assets"
             relative = Path("rules/writing-output.md")
             policy = (repo / "common" / relative).read_text(encoding="utf-8")
+            for term in ("日本語のみ", "進捗", "質問", "委譲", "識別子", "既存のコメント"):
+                self.assertIn(term, policy)
+            instructions = (generated / "codex/global_AGENTS.md").read_text(encoding="utf-8")
+            self.assertNotIn("別の言語を指定しない限り", instructions)
             self.assertNotIn("paths:", policy)
             self.assertEqual((generated / "claude" / relative).read_text(encoding="utf-8"), policy)
             codex_instructions = (generated / "codex/global_AGENTS.md").read_text(encoding="utf-8")
