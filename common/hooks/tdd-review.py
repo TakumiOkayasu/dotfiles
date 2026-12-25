@@ -24,10 +24,67 @@ SENSITIVE = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_\w{22,}|g
 EDIT_TOOLS = {'Edit', 'MultiEdit', 'Write', 'apply_patch', 'ApplyPatch', 'NotebookEdit'}
 GIT_PUBLISH = re.compile(r'(?:^|[;&|\n]\s*)git\s+(?:commit|push)\b')
 PR_CREATE = re.compile(r'(?:^|[;&|\n]\s*)gh\s+pr\s+create\b')
-TEST = re.compile(r'(?:^|[;&|]\s*)(?:uv run )?(?:python[\d.]* -m )?(?:pytest|unittest|vitest|jest|ctest|'
-                  r'(?:npm|pnpm|bun|go|cargo|dotnet) (?:run )?test|(?:sh|bash|pwsh|python[\d.]*) [^\s;&|]*test[_-]\w+)\b')
 PRIVATE = re.compile(r'(^|/)(?:\.git/|\.env(?:\.|$)|\.ssh/)|secret|credential|\.pem$|\.key$', re.I)
 PENDING = '要件に未確定の点があります。'
+
+
+def is_test_command(command: str) -> bool:
+    """Recognize a single direct invocation, without evaluating shell input."""
+    if not command or re.search(r'[\n;&|<>$`]', command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if words[:2] == ['uv', 'run']:
+        words = words[2:]
+    if not words or '' in words:
+        return False
+    binary, args = Path(words[0]).name, words[1:]
+    info = {'-h', '--help', '--version', '--collect-only', '--co', '--list-tests', '--listTests',
+            '--dry-run', '--no-run', '--list', '--dryrun'}
+    if any(arg.partition('=')[0] in info for arg in args):
+        return False
+    if binary in {'pytest', 'unittest', 'jest', 'vitest', 'ctest', 'rspec', 'phpunit'}:
+        return True
+    if binary == 'test':
+        return '/' in words[0] and not Path(words[0]).is_absolute()
+    if binary in {'npm', 'pnpm', 'bun', 'yarn'}:
+        return args[:1] in (['test'], ['t']) or args[:2] == ['run', 'test']
+    if binary == 'make' and '-n' in args:
+        return False
+    if binary in {'go', 'cargo', 'dotnet', 'make', 'gradlew', 'gradle', 'mvn', 'mvnw'}:
+        return args[:1] == ['test']
+    if re.fullmatch(r'python[\d.]*', binary) and args[:1] == ['-m']:
+        return args[1:2] in (['pytest'], ['unittest'])
+    if args and re.fullmatch(r'sh|bash|pwsh|python[\d.]*', binary):
+        return bool(re.match(r'test[_-]\w+', Path(args[0]).name))
+    return False
+
+
+def test_passed(response: object) -> bool:
+    if not isinstance(response, dict):
+        return False
+    if response.get('interrupted', False) is not False or response.get('is_error', False) is not False:
+        return False
+    if 'exit_code' in response:
+        code = response['exit_code']
+        return type(code) is int and code == 0
+    return response.get('is_error') is False
+
+
+def transcript_passed(rows: list[dict]) -> bool:
+    latest = None
+    passed = False
+    for item in rows:
+        if item['type'] == 'tool_use' and item.get('name') == 'Bash':
+            if is_test_command(item['input'].get('command', '')):
+                latest = None if item['input'].get('run_in_background') else item.get('id')
+                passed = False
+        elif item['type'] == 'tool_result' and latest and item.get('tool_use_id') == latest:
+            passed = test_passed(item)
+            latest = None
+    return passed
 
 
 def block(message: str) -> int:
@@ -398,14 +455,17 @@ def record_event(event: dict, state: dict, cmd: str, paths: list, root: Path) ->
         if not state.get('requirements'):
             return block(state.get('blocked') or '依頼を確認できません。編集前にこの作業ツリーで依頼を送信してください。')
         before_edit(state, root, paths)
+        state.pop('test_id', None)
+    elif event['hook_event_name'] == 'PreToolUse' and is_test_command(cmd):
+        state.update(tested=False, test_id=event.get('tool_use_id'))
     elif event['hook_event_name'] == 'PostToolUse':
         response = event.get('tool_response') or {}
-        ok = (not (response.get('is_error') or response.get('exit_code') or response.get('interrupted'))
-              if isinstance(response, dict) else not re.search(r'exited with code [1-9]', str(response)))
-        if TEST.search(cmd):
-            state['tested'] = ok
+        if is_test_command(cmd) and state.get('test_id') == event.get('tool_use_id'):
+            background = (event.get('tool_input') or {}).get('run_in_background')
+            state['tested'] = not background and test_passed(response)
         if re.match(r'git diff\b', cmd):
-            state['diff'] = ok
+            state['diff'] = (not (response.get('is_error') or response.get('exit_code') or response.get('interrupted'))
+                             if isinstance(response, dict) else not re.search(r'exited with code [1-9]', str(response)))
     elif event['hook_event_name'] == 'SessionEnd':
         state.clear()
     elif event['hook_event_name'] == 'UserPromptSubmit':
@@ -587,6 +647,8 @@ def main(runtime: str, *, design_only: bool) -> int:
 
 if __name__ == '__main__':
     try:
+        if sys.argv[1:] == ['check-transcript']:
+            sys.exit(0 if transcript_passed(json.load(sys.stdin)) else 1)
         sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else 'codex', design_only=sys.argv[2:] == ['design']))
     except REVIEW_ERRORS as error:  # A failed hook must return a blocking exit status.
         sys.exit(block(f'独立審査未完了。{error}'))

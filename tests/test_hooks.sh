@@ -409,12 +409,20 @@ run_output_test "完了報告+テストなし → 警告" "$COMP" \
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]},\"isSidechain\":false}" \
 "完了報告チェック"
 
-echo "--- completion: テスト痕跡あり → 許可 ---"
-run_output_test "完了報告+テストあり → 無出力" "$COMP" \
+echo "--- completion: テスト結果を実行IDで照合 ---"
+check_completion() {
+    run_output_test "$1" "$COMP" \
 "$USER_LINE
-{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"docker compose -f tests/compose.yml run --rm hooks-test\"}}]},\"isSidechain\":false}
-{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。テスト pass。\"}]},\"isSidechain\":false}" \
-""
+{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"$2\"}}]}}
+{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$3\",\"is_error\":$4}]}}
+{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]}}" "$5"
+}
+check_completion "成功 → 無出力" "./scripts/test" call1 false ""
+check_completion "状態の確認 → 警告" "docker compose ps" call1 false "完了報告チェック"
+check_completion "コマンド名の表示 → 警告" "echo pytest" call1 false "完了報告チェック"
+check_completion "テスト失敗 → 警告" "pytest" call1 true "完了報告チェック"
+check_completion "別の実行の成功 → 警告" "pytest" call2 false "完了報告チェック"
+check_completion "成否不明 → 警告" "pytest" call1 null "完了報告チェック"
 
 echo "--- completion: 完了報告なし → 許可 ---"
 run_output_test "完了報告なし → 無出力" "$COMP" \
@@ -435,7 +443,8 @@ run_output_test "実装できました+テストなし → 警告 (限定形)" "
 echo "--- completion: ハーネス注入行を実ユーザー誤判定しない (root cause 回帰) ---"
 run_output_test "task-notification で区間が切れない → 無出力" "$COMP" \
 "$USER_LINE
-{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"docker compose -f tests/compose.yml run --rm hooks-test\"}}]},\"isSidechain\":false}
+{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"./scripts/test\"}}]},\"isSidechain\":false}
+{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call1\",\"is_error\":false}]}}
 {\"type\":\"user\",\"isMeta\":false,\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>x</task-id> completed\"}}
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]},\"isSidechain\":false}" \
 ""
