@@ -36,6 +36,9 @@
 - architecture / responsibility / unnecessary abstraction
 - tests / observability / rollback
 
+変更に関わるコメントとJSDocを、実装、呼び出し側、テストと照合する。引数の制約、戻り値、例外、副作用、処理の理由が今も正しいかを確かめる。
+たとえば「失敗時はnull」と書かれた関数が例外を投げるなら、呼び出し側が見落とす失敗と根拠を示す。仕様と実装のどちらが正しいか不明なら確認する。実害のない表記の好みは指摘に含めない。
+
 独立した専門調査で検出力が上がる時だけ、該当観点をsubagentへ分ける。
 
 ### 3. Findingを検証する
