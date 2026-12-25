@@ -35,6 +35,8 @@ def hook():
 @pytest.mark.parametrize('command,expected', [
     ('./scripts/test', True), ('sh tests/test_hooks.sh', True), ('npm test', True),
     ('uv run pytest tests/test_a.py', True), ('python3 -m unittest', True), ('make test', True),
+    ('make test --just-print', False), ('make test --recon', False), ('make test -Bn', False),
+    ('make test -q', False), ('make test --touch', False), ('make test --dry-run', False),
     ('go test ./...', True), ('./gradlew test', True), ('cargo test', True),
     ('./tools/test', True), ('/usr/bin/test -e README.md', False), ('pytest -n 2', True),
     ('test -f file', False), ('echo pytest', False), ('docker compose ps', False),
@@ -52,6 +54,21 @@ def test_runner_identity_and_result_are_both_required(command, expected, tmp_pat
         state = {}
         hook['record_event'](dict(event, tool_response=response), state, command, [], tmp_path)
         assert bool(state.get('tested')) is passed, (command, response)
+
+
+def test_claude_bash_post_tool_use_reports_completion(tmp_path, hook):
+    event = dict(tool_name='Bash', tool_use_id='run')
+    response = dict(stdout='1 passed', stderr='', interrupted=False, isImage=False)
+    for extra, expected in [({}, True), ({'interrupted': True}, False), ({'exit_code': 1}, False),
+                            ({'is_error': True}, False), ({'backgroundTaskId': 'task'}, False),
+                            ({'stdout': None}, False)]:
+        state = {}
+        record = hook['record_event']
+        record(dict(event, hook_event_name='PreToolUse'), state, 'pytest', [], tmp_path)
+        result = dict(event, hook_event_name='PostToolUse', tool_response={**response, **extra})
+        record(result, state, 'pytest', [], tmp_path)
+        assert state['tested'] is expected, extra
+    assert not hook['test_passed'](response)
 
 
 def test_pending_test_invalidates_success_and_ignores_late_result(tmp_path, hook):

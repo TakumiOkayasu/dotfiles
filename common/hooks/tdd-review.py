@@ -51,9 +51,9 @@ def is_test_command(command: str) -> bool:
         return '/' in words[0] and not Path(words[0]).is_absolute()
     if binary in {'npm', 'pnpm', 'bun', 'yarn'}:
         return args[:1] in (['test'], ['t']) or args[:2] == ['run', 'test']
-    if binary == 'make' and '-n' in args:
-        return False
-    if binary in {'go', 'cargo', 'dotnet', 'make', 'gradlew', 'gradle', 'mvn', 'mvnw'}:
+    if binary == 'make':
+        return args == ['test']
+    if binary in {'go', 'cargo', 'dotnet', 'gradlew', 'gradle', 'mvn', 'mvnw'}:
         return args[:1] == ['test']
     if re.fullmatch(r'python[\d.]*', binary) and args[:1] == ['-m']:
         return args[1:2] in (['pytest'], ['unittest'])
@@ -62,15 +62,20 @@ def is_test_command(command: str) -> bool:
     return False
 
 
-def test_passed(response: object) -> bool:
-    if not isinstance(response, dict):
+def test_passed(response: object, *, bash_post: bool = False) -> bool:
+    if not isinstance(response, dict) or response.get('backgroundTaskId'):
         return False
     if response.get('interrupted', False) is not False or response.get('is_error', False) is not False:
         return False
     if 'exit_code' in response:
         code = response['exit_code']
         return type(code) is int and code == 0
-    return response.get('is_error') is False
+    if 'is_error' in response:
+        return response['is_error'] is False
+    # Claude emits PostToolUse on success and PostToolUseFailure on failure.
+    return (bash_post and response.get('interrupted') is False
+            and isinstance(response.get('stdout'), str) and isinstance(response.get('stderr'), str)
+            and isinstance(response.get('isImage'), bool))
 
 
 def transcript_passed(rows: list[dict]) -> bool:
@@ -462,7 +467,7 @@ def record_event(event: dict, state: dict, cmd: str, paths: list, root: Path) ->
         response = event.get('tool_response') or {}
         if is_test_command(cmd) and state.get('test_id') == event.get('tool_use_id'):
             background = (event.get('tool_input') or {}).get('run_in_background')
-            state['tested'] = not background and test_passed(response)
+            state['tested'] = not background and test_passed(response, bash_post=True)
         if re.match(r'git diff\b', cmd):
             state['diff'] = (not (response.get('is_error') or response.get('exit_code') or response.get('interrupted'))
                              if isinstance(response, dict) else not re.search(r'exited with code [1-9]', str(response)))
