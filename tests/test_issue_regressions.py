@@ -41,7 +41,6 @@ TEST_COVERAGE_GUARD = (
 )
 
 EXPLICIT_ONLY_SKILLS = (
-    "consult",
     "measure",
     "orchestrate",
     "probe",
@@ -215,6 +214,32 @@ def test_methodology_skills_are_not_keyword_injected() -> None:
     assert "methodology-skill-reminder.sh" not in dispatcher
     assert not CLAUDE_METHODOLOGY_HOOK.exists()
     assert not CODEX_METHODOLOGY_HOOK.exists()
+
+
+@pytest.mark.usefixtures("generate_install_time_ai_assets")
+def test_design_decisions_are_discoverable_and_have_one_shared_source() -> None:
+    assets = GENERATED_CODEX.parent
+    core = assets / "plugins/dotfile-work-codex/skills"
+    for directory in (assets / "claude/skills", core, GENERATED_CODEX / "skills"):
+        skill = (directory / "consult/SKILL.md").read_text(encoding="utf-8")
+        assert "disable-model-invocation: true" not in skill
+        for term in ("設計相談", "肯定", "中立", "反対", "古典", "最新", "一次資料", "利点", "欠点", "未確認", "引き継ぎ"):
+            assert term in skill, (term, directory)
+    for retired in ("design-team", "premise-questioning"):
+        assert not (REPO_ROOT / "common/skills" / retired / "SKILL.md").exists()
+        assert not list(assets.glob(f"**/skills/{retired}/SKILL.md"))
+    metadata = (core / "consult/agents/openai.yaml").read_text(encoding="utf-8")
+    assert "allow_implicit_invocation: true" in metadata
+    assert "設計相談" in metadata and "$consult" in metadata
+    for entry in ("arch", "interface-first-design", "ui-design-review"):
+        for runtime in ("claude", "codex"):
+            text = (assets / runtime / "skills" / entry / "SKILL.md").read_text(encoding="utf-8")
+            assert "consult" in text, (runtime, entry)
+    for path in ("claude/agents/design-consultant.md", "codex/agents/design_consultant.toml"):
+        agent = (REPO_ROOT / path).read_text(encoding="utf-8")
+        assert "consult" in agent and "日本語" in agent and "実装は行わない" in agent
+        assert "必ず2案" not in agent
+    assert "consult" in (core / "plan/SKILL.md").read_text(encoding="utf-8")
 
 
 def test_advisory_methodology_skills_are_explicit_only() -> None:

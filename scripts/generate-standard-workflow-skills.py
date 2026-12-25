@@ -24,7 +24,7 @@ WORKFLOWS: dict[str, tuple[str, str, str]] = {
     "feat": (
         "Implement new features or change product behavior. Do not use for bug fixes, general file creation, or explanation-only tasks.",
         "Feature Implementation",
-        """## Goal\nImplement a feature with minimal scope and risk-gated TDD.\n\n## Steps\n\n1. Read and apply only the rules applicable to this task. If a required rule cannot be read, report the blocker before editing.\n2. Classify risk:\n   - small: <=50 changed lines, no DB/API/dependency/auth/secrets changes\n   - normal: existing architecture, limited files\n   - high-risk: DB schema, public API, auth, secrets, dependency changes, destructive data, 100+ changed lines, unclear requirements\n3. For high-risk tasks, present a short plan and use `premise-questioning` / `feature-pruning` only when the trigger actually applies.\n4. For new modules/classes, use `interface-first-design` before code.\n5. Use `tdd` for behavior changes: test list -> RED -> GREEN -> REFACTOR.\n6. Keep diffs minimal. Do not add unrelated cleanup.\n7. Run project-defined test/lint/build when available.\n\n## Output\n- Risk classification\n- Changed files\n- Tests/checks run\n- Unverified risks\n- Follow-up candidates\n""",
+        """## Goal\nImplement a feature with minimal scope and risk-gated TDD.\n\n## Steps\n\n1. Read and apply only the rules applicable to this task. If a required rule cannot be read, report the blocker before editing.\n2. Classify risk:\n   - small: <=50 changed lines, no DB/API/dependency/auth/secrets changes\n   - normal: existing architecture, limited files\n   - high-risk: DB schema, public API, auth, secrets, dependency changes, destructive data, 100+ changed lines, unclear requirements\n3. 設計判断は `consult` で比較する。高リスクの場合は短い計画を示し、前提を検証する。機能の棚卸しには `feature-pruning` を使う。\n4. For new modules/classes, use `interface-first-design` before code.\n5. Use `tdd` for behavior changes: test list -> RED -> GREEN -> REFACTOR.\n6. Keep diffs minimal. Do not add unrelated cleanup.\n7. Run project-defined test/lint/build when available.\n\n## Output\n- Risk classification\n- Changed files\n- Tests/checks run\n- Unverified risks\n- Follow-up candidates\n""",
     ),
     "fix": (
         "Diagnose and fix bugs, regressions, runtime errors, or failing tests. Do not use for new features.",
@@ -72,9 +72,9 @@ WORKFLOWS: dict[str, tuple[str, str, str]] = {
         """## Routing\n- New behavior -> `feat`\n- Bug/failing test/runtime error -> `fix`\n- Behavior-preserving cleanup -> `refactor`\n- Test-only -> `test`\n- Planning/no edit -> `consult`\n- Code review -> `review` / `deep-review`\n\nAlways apply rules first and escalate high-risk tasks.\n""",
     ),
     "plan": (
-        "Planning-only mode for 2-3 options and a recommendation. Do not edit files.",
+        "設計や技術選定の比較と推奨案を提示する。ファイルは編集しない。",
         "Plan",
-        """Use `consult`. File edits are forbidden. Output options, comparison, recommendation, and handoff.\n""",
+        """`consult` で比較し、推奨案、各視点の利点と欠点、引き継ぎを日本語で示す。ファイルは編集しない。\n""",
     ),
     "explain": (
         "Explain code structure, data flow, dependencies, and change points. Do not edit files.",

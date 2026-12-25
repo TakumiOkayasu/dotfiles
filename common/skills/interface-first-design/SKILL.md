@@ -5,6 +5,8 @@ description: 個人開発・greenfield・設計裁量のある変更で使用。
 
 # Interface-First Small Development
 
+設計を判断するときは `consult` の共通手順で比較する。同じ判断の調査と比較は一度にまとめ、ここで確認する固有の条件を反映する。
+
 **完成形を先に設計するな。現在の1ユースケースを成立させる最小の理想契約だけを作り、必要になった時だけ育てよ。**
 
 常時守る不変条件は `contract-driven-object-collaboration` rule を正本とする。本スキルは、その原則を個人開発・greenfield・設計裁量のある変更へ適用するための設計手順を扱う。

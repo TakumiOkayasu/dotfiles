@@ -242,4 +242,4 @@ subagentへ分ける。人数と観点は差分のリスク、利用可能なtoo
 - `systematic-debugging`: 発見済みバグの根本原因分析と修正
 - `tdd`: 確定バグを失敗テストで固定して修正
 - `test-coverage-guard`: 修正後の回帰テストとカバレッジ確認
-- `premise-questioning`: 修正方針の妥当性を独立検証
+- `consult`: 修正方針の妥当性を独立検証
