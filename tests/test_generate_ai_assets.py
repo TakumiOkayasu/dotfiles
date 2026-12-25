@@ -453,7 +453,6 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(generated.readlink(), previous_target)
             self.assertEqual(tree_digest(generated), before)
 
-    @unittest.skipUnless(os.name == "posix", "install.sh requires POSIX (use WSL on Windows)")
     def test_scope_php_lint_to_project_runtime_in_both_runtimes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
@@ -465,6 +464,7 @@ class TestGenerateAiAssets(unittest.TestCase):
                 for term in ('.php', '.ctp', 'php -l', 'コンテナ', '未検証'):
                     self.assertIn(term, text, runtime)
 
+    @unittest.skipUnless(os.name == "posix", "install.sh requires POSIX (use WSL on Windows)")
     def test_installer_stops_before_home_changes_when_generation_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
