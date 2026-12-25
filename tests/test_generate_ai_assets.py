@@ -384,6 +384,22 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(repeated.returncode, 0, repeated.stderr)
             self.assertEqual(tree_digest(generated), first_digest)
 
+    def test_check_comments_against_behavior_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for relative in (
+                "claude/commands/deep-review.md",
+                "plugins/dotfile-work-codex/skills/deep-review/references/claude-command.md",
+            ):
+                with self.subTest(relative=relative):
+                    content = (generated / relative).read_text(encoding="utf-8")
+                    section = content.partition("### 2.")[2].partition("\n##")[0]
+                    for term in ("コメント", "APIドキュメント", "実装", "呼び出し側", "テスト", "影響"):
+                        self.assertIn(term, section)
+
     @unittest.skipUnless(os.name == "posix", "Requires POSIX directory symlink replacement")
     def test_dads_rule_reaches_both_runtimes_and_core_plugin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
