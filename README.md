@@ -21,7 +21,7 @@ Windowsは [`installer.ps1` または `installer.cmd`](docs/shell-configuration.
 | `config/vim/` | `~/` | .vimrc |
 | `claude/` | `~/.claude/` | Claude Code固有の入力 (agent, hook, settings) |
 | `codex/` | `~/.codex/` | Codex固有の入力 (AGENTS.md, SUBAGENTS.md, agent, hook) |
-| `common/` | install時にClaude/Codex形式へ変換 | command/rule/skillの共有正本 |
+| `common/` | install時にClaude/Codex形式へ変換 | コマンド、ルール、スキル、フックの共有ファイル |
 | `bin/` | `~/.local/bin/` | CLIツール (後述) |
 
 ## ドキュメント

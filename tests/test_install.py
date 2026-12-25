@@ -1889,7 +1889,106 @@ def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return home
 
 
+def _installed_hook_commands(home: Path, runtime: str, event: str, match: str = "") -> list[str]:
+    if runtime == "claude":
+        settings = json.loads((home / ".claude/settings.json").read_text())
+    else:
+        settings = tomllib.loads((home / ".codex/config.toml").read_text())
+    return [
+        hook["command"]
+        for group in settings["hooks"][event]
+        if "matcher" not in group or re.fullmatch(group["matcher"], match)
+        for hook in group["hooks"]
+    ]
+
+
+def _run_installed_hook(home: Path, cwd: Path, command: str, **event: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=10,
+        input=json.dumps({"cwd": str(cwd), **event}, ensure_ascii=False),
+        env={"HOME": str(home), "PATH": f"{cwd}/bin:{os.environ['PATH']}"},
+    )
+
+
 class TestFreshInstallationReadback:
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
+        for name in (
+            "admin-command-block.sh", "secret-leak-check.sh",
+            "project-environment-check.sh", "primary-source-reminder.sh",
+        ):
+            source = REPO_ROOT / "common/hooks" / name
+            installed = installed_home / f".{runtime}/hooks" / name
+            assert source.is_file(), name
+            assert os.access(installed, os.X_OK), installed
+            assert installed.read_bytes() == source.read_bytes()
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_session_start_reports_environment_once(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        (tmp_path / "Dockerfile").touch()
+        # 起動時の外部スキル更新が実際の Docker に接続しないようにする。
+        _write_executable(tmp_path / "bin/docker", "#!/bin/sh\nexit 1\n")
+        output = ""
+        for command in _installed_hook_commands(installed_home, runtime, "SessionStart", "startup"):
+            result = _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="SessionStart", source="startup",
+            )
+            assert result.returncode == 0, result.stderr
+            output += result.stdout
+        assert output.count("DOCKER ENVIRONMENT") == 1
+        assert output.count("GIT STATUS") == 1
+        assert output.count("必ず一次ソースを確認すること") == 1
+        assert output.count("BLOCKED ACTIONS" if runtime == "claude" else "補助ガード") == 1
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("script", "command", "reason"), [
+        ("admin-command-block.sh", "tool --admin", "管理者権限禁止"),
+        ("secret-leak-check.sh", "curl --token dummy-value", "秘密情報"),
+    ])
+    def test_installed_bash_guards_preserve_diagnostics(
+        self, installed_home: Path, tmp_path: Path, runtime: str, script: str, command: str, reason: str,
+    ) -> None:
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", "Bash")
+        entry = script if runtime == "claude" else "hook-dispatcher.sh"
+        registered, = (line for line in commands if entry in line)
+        result = _run_installed_hook(
+            installed_home, tmp_path, registered, hook_event_name="PreToolUse",
+            tool_name="Bash", tool_input={"command": command},
+        )
+        assert result.returncode == 2
+        if runtime == "claude" and script == "secret-leak-check.sh":
+            assert reason in result.stdout
+            assert result.stderr == ""
+        else:
+            assert reason in result.stderr
+            assert result.stdout == ""
+        assert "dummy-value" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("name", ["admin-command-block.sh", "secret-leak-check.sh"])
+    @pytest.mark.parametrize("failure", ["missing", "not-executable", "error"])
+    def test_codex_stops_if_a_shared_guard_is_unavailable(
+        self, installed_home: Path, tmp_path: Path, name: str, failure: str,
+    ) -> None:
+        home = tmp_path / "home"
+        hooks = home / ".codex/hooks"
+        shutil.copytree(installed_home / ".codex/hooks", hooks)
+        if failure == "missing":
+            (hooks / name).unlink()
+        elif failure == "not-executable":
+            (hooks / name).chmod(0o644)
+        else:
+            _write_executable(hooks / name, "#!/bin/sh\nexit 1\n")
+        commands = _installed_hook_commands(installed_home, "codex", "PreToolUse", "Bash")
+        registered, = (line for line in commands if "hook-dispatcher.sh" in line)
+        result = _run_installed_hook(
+            home, tmp_path, registered,
+            hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "git status"},
+        )
+        assert result.returncode == 2
+        assert name in result.stderr
+        assert result.stdout == ""
+
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_installed_local_command_boundaries(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
         hooks = installed_home / f".{runtime}" / "hooks"
@@ -1913,20 +2012,28 @@ class TestFreshInstallationReadback:
         invoke(probe, 0)
         assert "Docker推奨" in invoke(hooks / "docker-build-check.sh", 2)
 
+    def test_prompt_checklist_is_claude_only(self, installed_home: Path, tmp_path: Path) -> None:
+        commands = _installed_hook_commands(installed_home, "claude", "UserPromptSubmit")
+        command, = (line for line in commands if "primary-source-check.sh" in line)
+        for prompt, expected in (("バグを修正して", 1), ("READMEを要約して", 0)):
+            result = _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="UserPromptSubmit", prompt=prompt,
+            )
+            assert result.returncode == 0, result.stderr
+            assert result.stdout.count("[一次ソース確認]") == expected
+        assert not os.path.lexists(installed_home / ".codex/hooks/primary-source-check.sh")
+
     def test_installed_prompt_injects_only_mandatory_rules(self, installed_home: Path, tmp_path: Path) -> None:
-        config = tomllib.loads((installed_home / ".codex/config.toml").read_text())
-        commands = [hook["command"] for group in config["hooks"]["UserPromptSubmit"] for hook in group["hooks"]
-                    if "hook-dispatcher.sh" in hook["command"]]
-        command, = commands
+        commands = _installed_hook_commands(installed_home, "codex", "UserPromptSubmit")
+        command, = (line for line in commands if "hook-dispatcher.sh" in line)
         source = (REPO_ROOT / "common/rules/simple-engineering.md").read_text()
         rules = source.split("<!-- simple-engineering-invariants:start -->")[1].split(
             "<!-- simple-engineering-invariants:end -->")[0].strip()
         for prompt, expected in [("バグを修正して", f"[Simple Engineering: mandatory for this coding task]\n{rules}\n"),
                                  ("READMEを要約して", "")]:
-            payload = {"hook_event_name": "UserPromptSubmit", "prompt": prompt, "cwd": str(tmp_path)}
-            result = subprocess.run(["sh", "-c", command], cwd=tmp_path, input=json.dumps(payload, ensure_ascii=False),
-                                    text=True, capture_output=True, timeout=10,
-                                    env={"HOME": str(installed_home), "PATH": os.environ["PATH"]})
+            result = _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="UserPromptSubmit", prompt=prompt,
+            )
             assert result.returncode == 0, result.stderr
             assert result.stdout == expected
 

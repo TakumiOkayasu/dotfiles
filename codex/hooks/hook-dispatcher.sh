@@ -30,7 +30,11 @@ fi
 
 run_hook() {
     _hook="$1"
-    [ -x "${SCRIPT_DIR}/${_hook}" ] || return 0
+    if [ ! -f "${SCRIPT_DIR}/${_hook}" ] || [ ! -x "${SCRIPT_DIR}/${_hook}" ]; then
+        [ "${2:-}" = required ] || return 0
+        echo "hook-dispatcher.sh: ${_hook} を実行できません。フックの配置と実行権限を確認してください。" >&2
+        exit 2
+    fi
 
     if [ -n "$INPUT" ]; then
         printf '%s\n' "$INPUT" | "${SCRIPT_DIR}/${_hook}"
@@ -42,6 +46,10 @@ run_hook() {
     # exit 2 は Codex/Claude hook の明示ブロックとして扱う。
     [ "$_status" -eq 2 ] && exit 2
     if [ "$_status" -ne 0 ]; then
+        if [ "${2:-}" = required ]; then
+            echo "hook-dispatcher.sh: ${_hook} の検査に失敗しました (終了コード ${_status})。" >&2
+            exit 2
+        fi
         echo "hook-dispatcher.sh: ${_hook} exited with ${_status}; continuing" >&2
     fi
     return 0
@@ -58,8 +66,8 @@ case "$EVENT" in
                 run_hook docker-build-check.sh
                 run_hook language-version-check.sh
                 run_hook local-command-block.sh
-                run_hook admin-command-block.sh
-                run_hook secret-leak-check.sh
+                run_hook admin-command-block.sh required
+                run_hook secret-leak-check.sh required >&2
                 ;;
         esac
         run_hook tdd-review.py
@@ -74,10 +82,6 @@ case "$EVENT" in
         export CODEX_RULES_CONTEXT_MODE
         run_hook rules-inject.sh
         unset CODEX_RULES_CONTEXT_MODE
-        CODEX_PRIMARY_SOURCE_CHECK_MODE=quiet
-        export CODEX_PRIMARY_SOURCE_CHECK_MODE
-        run_hook primary-source-check.sh
-        unset CODEX_PRIMARY_SOURCE_CHECK_MODE
         ;;
     pre-compact)
         run_hook pre-compact-backup.sh

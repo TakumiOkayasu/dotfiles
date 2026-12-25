@@ -5,7 +5,6 @@
 #   - セッション開始メッセージの表示
 #   - リマインダーの表示
 #   - claude-config-info.sh の呼び出し
-#   - project-environment-check.sh の呼び出し
 #
 # 配置先: claude-config/hooks/session-start-reminder.sh
 #         -> ~/.claude/hooks/session-start-reminder.sh (symlink)
@@ -90,8 +89,9 @@ if [ -x "$SKILLS_UPDATE" ]; then
     fi
 fi
 
-# プロジェクト環境チェック（Docker/Git/hookルール）
-SCRIPT_DIR=$(dirname "$0")
-if [ -x "$SCRIPT_DIR/project-environment-check.sh" ]; then
-    "$SCRIPT_DIR/project-environment-check.sh"
-fi
+echo "🚫 BLOCKED ACTIONS (hooks enforced):"
+echo "  • python/node/php直接実行 → docker run --rm 使用"
+echo "  • git commit/push → ユーザーが実行"
+echo "  • sudo/admin権限 → 常に禁止"
+echo "  • mainブランチ編集 → feature branch作成"
+echo ""

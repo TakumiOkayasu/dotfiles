@@ -70,3 +70,11 @@ if [ -d "$RULES_DIR" ]; then
 fi
 
 # スキル一覧は codex-config-info.sh が .agents / .codex を集約して表示する。
+
+echo "🚫 補助ガード:"
+echo "  • hook は完全な安全境界ではなく補助機構"
+echo "  • 素のランタイム直接実行は project runner / container を優先"
+echo "  • git commit/push はユーザーが実行"
+echo "  • sudo/admin権限は使わない"
+echo "  • mainブランチ編集は作業ブランチを作成"
+echo ""
