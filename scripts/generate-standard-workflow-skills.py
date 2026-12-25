@@ -82,9 +82,9 @@ WORKFLOWS: dict[str, tuple[str, str, str]] = {
         """Read relevant files and explain: overview, entry points, data flow, dependencies, risks, and where to change. No edits.\n""",
     ),
     "commit-msg": (
-        "Generate Conventional Commits message proposals from staged diff. Never run git commit.",
+        "Propose Conventional Commits messages from staged changes or a read-only split plan when requested. Never run git commit.",
         "Commit Message",
-        """Check `git status --short` and `git diff --staged`. If staged diff is empty, stop. Suggest 1-3 Conventional Commits messages. Do not commit.\n""",
+        """Check `git status --short` and `git diff --staged`. For a requested split plan, follow the command reference even with an empty index. Include in-scope unstaged changes and permitted untracked files. Group tests with their changes in dependency order. Otherwise suggest 1-3 messages for staged changes only, stopping if none exist. Do not stage, unstage, modify files or commit.\n""",
     ),
     "plugin-sync": (
         "Synchronize codex assets into the local plugin bundle and verify plugin packaging.",

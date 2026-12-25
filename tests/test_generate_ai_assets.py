@@ -463,6 +463,26 @@ class TestGenerateAiAssets(unittest.TestCase):
                     )
                 self.assertEqual(source.read_text(), expected)
 
+    def test_keep_commit_planning_read_only_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for relative in (
+                "claude/commands/commit.md",
+                "plugins/dotfile-work-codex/skills/commit-msg/references/claude-command.md",
+            ):
+                with self.subTest(relative=relative):
+                    content = (generated / relative).read_text(encoding="utf-8")
+                    section = content.partition("### 1.")[2].partition("\n##")[0]
+                    for term in ('分割案', '未ステージ', '未追跡', '依存順', 'git add', 'git reset'):
+                        self.assertIn(term, section)
+            native = (generated / "plugins/dotfile-work-codex/skills/commit-msg/SKILL.md").read_text()
+            self.assertIn("split plan", native)
+            self.assertIn("Do not stage", native)
+            self.assertNotIn("If staged diff is empty, stop.", native)
+
     def test_failed_generation_preserves_last_complete_tree(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
