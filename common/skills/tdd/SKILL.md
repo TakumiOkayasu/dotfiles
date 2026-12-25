@@ -82,6 +82,8 @@ runner は project code を編集せず、`ready.json` は品質ではなく手�
 
 対象テスト、関連テスト、lint、buildをproject commandで実行する。実行していないcheckを成功扱いしない。
 
+テストリストに要件IDがある場合は、各IDにテスト名、結果、根拠を追記し、元の要件と突き合わせる。失敗と未検証を分け、確認できなかった範囲と理由を残す。既存の表や実行ログを再利用する。
+
 修正前の再現REDは、その不具合への検出力の証拠として再利用する。検出力に疑いが残る場合、または重大なcontractを扱う場合に限り、`test-coverage-guard` の手順で対象を絞った契約破壊・mutationを検討する。全件mutationや追加reviewを一律に要求しない。
 
 ## Test doubles
