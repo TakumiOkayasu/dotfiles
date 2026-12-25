@@ -454,6 +454,17 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(tree_digest(generated), before)
 
     @unittest.skipUnless(os.name == "posix", "install.sh requires POSIX (use WSL on Windows)")
+    def test_scope_php_lint_to_project_runtime_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for runtime in ("claude", "plugins/dotfile-work-codex"):
+                text = (generated / runtime / "skills/tdd/SKILL.md").read_text(encoding="utf-8")
+                for term in ('.php', '.ctp', 'php -l', 'コンテナ', '未検証'):
+                    self.assertIn(term, text, runtime)
+
     def test_installer_stops_before_home_changes_when_generation_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
