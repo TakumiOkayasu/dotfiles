@@ -221,6 +221,24 @@ class TestGenerateAiAssets(unittest.TestCase):
             ):
                 self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
 
+    def test_link_acceptance_to_observations_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for relative in (
+                "claude/skills/test-analysis/SKILL.md",
+                "plugins/dotfile-work-codex/skills/test-analysis/SKILL.md",
+            ):
+                with self.subTest(relative=relative):
+                    content = (generated / relative).read_text(encoding="utf-8")
+                    section = content.partition("## ケースとレビュー")[2].partition("\n##")[0]
+                    for term in ('要件ID', 'テスト名', '根拠', '未検証', '受付', '配信'):
+                        self.assertIn(term, section)
+                    verify = (generated / relative.replace("/test-analysis/", "/tdd/")).read_text()
+                    self.assertIn("要件ID", verify.partition("### VERIFY")[2].partition("\n##")[0])
+
     def test_renamed_asset_manifest_preserves_default_pipeline_contract(self) -> None:
         """default生成は正本manifestのcommandとtier分類に従う。"""
 
