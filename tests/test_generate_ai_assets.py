@@ -145,6 +145,22 @@ class TestGenerateAiAssets(unittest.TestCase):
                         self.assertIn("allow_implicit_invocation: true", policy)
                         self.assertNotIn("Explicit invocation recommended.", policy)
 
+    def test_reconcile_schema_before_design_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for relative in (
+                "claude/commands/feat.md",
+                "plugins/dotfile-work-codex/skills/feat/references/claude-command.md",
+            ):
+                with self.subTest(relative=relative):
+                    content = (generated / relative).read_text(encoding="utf-8")
+                    section = content.partition("### 2.")[2].partition("\n##")[0]
+                    for term in ('DB設計案', 'ER図', 'マイグレーション', 'エンティティ', '新設', '無効状態', '矛盾'):
+                        self.assertIn(term, section)
+
     def test_should_distribute_grilling_with_provenance_as_an_explicit_extra_skill(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
