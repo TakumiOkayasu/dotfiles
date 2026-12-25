@@ -453,6 +453,22 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(generated.readlink(), previous_target)
             self.assertEqual(tree_digest(generated), before)
 
+    def test_check_test_scope_and_report_results_in_both_runtimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = copy_repository(Path(directory))
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            for runtime in ("claude", "plugins/dotfile-work-codex"):
+                text = (generated / runtime / "skills/tdd/SKILL.md").read_text(encoding="utf-8")
+                with self.subTest(runtime=runtime):
+                    red = text.partition("### RED")[2].partition("\n##")[0]
+                    verify = text.partition("### VERIFY")[2].partition("\n##")[0]
+                    for term in ("実行前", "展開後", "存在", "全件実行"):
+                        self.assertIn(term, red)
+                    for term in ("構文検査", "振る舞いのテスト", "0件"):
+                        self.assertIn(term, verify)
+
     @unittest.skipUnless(os.name == "posix", "install.sh requires POSIX (use WSL on Windows)")
     def test_installer_stops_before_home_changes_when_generation_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
