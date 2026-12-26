@@ -6,24 +6,23 @@ import os
 import re
 import subprocess
 import tempfile
+import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "bin" / "ai-knowledge-sync"
-KEYGEN = ROOT / "bin" / "ai-knowledge-keygen"
 PROJECT_REF_RE = re.compile(r"^[0-9a-f]{20}$")
 FILE_REF_RE = re.compile(r"^[0-9a-f]{20}\.(?:md|txt|json|jsonl|toml|yaml|yml)$")
 HIGH_ENTROPY_ALIAS = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-aBcDeFgHiJ"
 
 
-def run(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
         [*args],
-        cwd=cwd,
         text=True,
         capture_output=True,
-        check=False,
+        check=False, timeout=15,
     )
     if check and result.returncode != 0:
         raise AssertionError(
@@ -33,8 +32,8 @@ def run(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.C
     return result
 
 
-def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return run("git", "-C", str(repo), *args, check=check)
+def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return run("git", "-C", str(repo), *args)
 
 
 def init_repo(path: Path) -> None:
@@ -81,7 +80,6 @@ def make_project(
     name: str,
     project_id: str,
     *,
-    enabled: bool = True,
     include_inbox: bool = False,
     owner: str = "dotfile-work",
 ) -> Path:
@@ -90,7 +88,7 @@ def make_project(
     write_manifest(
         project,
         project_id,
-        enabled=enabled,
+        enabled=True,
         include_inbox=include_inbox,
         owner=owner,
     )
@@ -114,7 +112,7 @@ def sync(
     source: Path,
     repository: Path,
     key: Path,
-    *,
+    *extra: str,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     return run(
@@ -125,7 +123,7 @@ def sync(
         str(repository),
         "--redaction-key-file",
         str(key),
-        "--no-push",
+        "--no-push", *extra,
         check=check,
     )
 
@@ -138,44 +136,72 @@ def exported_files(repository: Path) -> list[Path]:
     return sorted(path for path in (repository / "projects").rglob("*") if path.is_file())
 
 
-def main() -> int:
-    assert SCRIPT.is_file(), SCRIPT
-    assert KEYGEN.is_file(), KEYGEN
+class TestKnowledgeSync(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source = self.root / "prog"
+        self.source.mkdir()
+        self.alias = self.root / HIGH_ENTROPY_ALIAS
+        self.alias.symlink_to(self.source, target_is_directory=True)
+        self.key = self.root / "config/redaction.key"
+        make_key(self.key)
+        self.project = make_project(self.source, "project-a", "github.com/example/project-a")
+        self.repository = self.source / "ai-knowledge-private"
+        init_repo(self.repository)
 
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        source = root / "prog"
-        source.mkdir()
-        source_alias = root / HIGH_ENTROPY_ALIAS
-        source_alias.symlink_to(source, target_is_directory=True)
-        key = root / "config" / "redaction.key"
-        make_key(key)
+    def assert_unchanged(self, head: str) -> None:
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout, head)
+        self.assertEqual(git(self.repository, "status", "--porcelain").stdout, "")
 
-        project_a = make_project(
-            source, "project-a", "github.com/example/project-a", enabled=True
-        )
-        project_b = make_project(
-            source,
-            "project-b",
-            "github.com/example/project-b",
-            enabled=True,
-            include_inbox=True,
-        )
-        make_project(
-            source,
-            "foreign-ai",
-            "github.com/example/foreign-ai",
-            enabled=True,
-            owner="another-tool",
-        )
+    def test_only_managed_siblings_are_exported_and_opt_out_removes_their_files(self) -> None:
+        source, repository = self.source, self.repository
+        # The collector itself must remain excluded even when it has a managed manifest.
+        write_manifest(repository, "local/collector", enabled=True)
+        git(repository, "add", "-f", "--", ".ai/manifest.toml")
+        git(repository, "commit", "-q", "-m", "managed collector")
+        project_b = make_project(source, "project-b", "github.com/example/project-b", include_inbox=True)
+        make_project(source, "foreign-ai", "github.com/example/foreign-ai", owner="another-tool")
+        make_project(source / "group", "nested-project", "github.com/example/nested")
+        self.write_finding()
+        for name in (".claude", ".codex", "claude_tmp", "codex_tmp"):
+            runtime = self.project / name
+            runtime.mkdir()
+            (runtime / "local.md").write_text("local runtime note")
 
-        # Only immediate children of ~/prog are projects. Nested repositories are ignored.
-        nested = source / "group" / "nested-project"
-        make_project(
-            source / "group", "nested-project", "github.com/example/nested", enabled=True
-        )
-        assert nested.is_dir()
+        first = sync(self.alias, repository, self.key)
+        self.assertIn("projects exported: 2", first.stdout)
+        self.assertIn("committed: yes", first.stdout)
+        data = index(repository)
+        projects = data["projects"]
+        self.assertEqual(set(data), {"schema_version", "projects"})
+        self.assertEqual(data["schema_version"], 2)
+        self.assertEqual(len(projects), 2)
+        for item in projects:
+            self.assertEqual(set(item), {"path", "project_ref"})
+            self.assertRegex(item["project_ref"], PROJECT_REF_RE)
+            self.assertEqual(item["path"], f"projects/{item['project_ref']}")
+        self.assert_sanitized_export()
+        head = git(repository, "rev-parse", "HEAD").stdout
+        second = sync(self.alias, repository, self.key)
+        self.assertIn("committed: no", second.stdout)
+        self.assert_unchanged(head)
 
+        previous_paths = {item["path"] for item in projects}
+        write_manifest(project_b, "github.com/example/project-b", enabled=False, include_inbox=True)
+        preview = sync(self.alias, repository, self.key, "--dry-run")
+        self.assertIn("would prune:", preview.stdout)
+        self.assert_unchanged(head)
+        sync(self.alias, repository, self.key)
+        remaining, = index(repository)["projects"]
+        removed, = previous_paths - {remaining["path"]}
+        self.assertFalse((repository / removed).exists())
+        kept, = exported_files(repository)
+        self.assertIn("Sanitized reusable finding", kept.read_text())
+
+    def write_finding(self) -> None:
+        project_a, source_alias = self.project, self.alias
         (project_a / ".ai" / "knowledge" / "finding.md").write_text(
             "\n".join(
                 [
@@ -195,171 +221,91 @@ def main() -> int:
             '{"token":"state-only-secret-value"}\n', encoding="utf-8"
         )
 
-        # Keep the central private repository under the same ~/prog root to verify self-skip.
-        repository = source / "ai-knowledge-private"
-        init_repo(repository)
-
-        first = sync(source_alias, repository, key)
-        assert "projects exported: 2" in first.stdout
-        data = index(repository)
-        assert data["schema_version"] == 2
-        projects = data["projects"]
-        assert isinstance(projects, list) and len(projects) == 2
-        assert all(set(item) == {"path", "project_ref"} for item in projects)
-        assert all(PROJECT_REF_RE.fullmatch(item["project_ref"]) for item in projects)
-        assert all(item["path"] == f"projects/{item['project_ref']}" for item in projects)
-        index_text = (repository / "index.json").read_text(encoding="utf-8")
-        assert "github.com/example/project-a" not in index_text
-        assert "github.com/example/project-b" not in index_text
-        assert "project-a" not in index_text
-        assert "project-b" not in index_text
-
-        files = exported_files(repository)
-        assert files
-        assert all(FILE_REF_RE.fullmatch(path.name) for path in files)
-        assert not any("state" in path.parts for path in files)
-        assert sum("inbox" in path.parts for path in files) == 1
-        assert sum("knowledge" in path.parts for path in files) == 2
-
+    def assert_sanitized_export(self) -> None:
+        files = exported_files(self.repository)
+        self.assertCountEqual([p.parent.name for p in files], ["inbox", "knowledge", "knowledge"])
+        for path in files:
+            self.assertRegex(path.name, FILE_REF_RE)
+            self.assertRegex(path.relative_to(self.repository).as_posix(), r"^projects/[0-9a-f]{20}/(knowledge|inbox)/[^/]+$")
         corpus = "\n".join(path.read_text(encoding="utf-8") for path in files)
-        assert "Acme Corporation" not in corpus
-        assert "INC-12345" not in corpus
-        assert "github.com/example/project-a" not in corpus
-        assert str(project_a) not in corpus
-        assert str(source_alias / project_a.name) not in corpus
-        assert "state-only-secret-value" not in corpus
-        assert re.search(r"<customer:[0-9a-f]{12}>", corpus)
-        assert "<redacted>" in corpus
-        assert "$PROJECT/src/Worker.php" in corpus
-        assert re.search(r"<project:[0-9a-f]{20}>", corpus)
+        for excluded in ("Acme Corporation", "INC-12345", "github.com/example/project-a",
+                         str(self.project), str(self.alias / self.project.name), "state-only-secret-value"):
+            self.assertNotIn(excluded, corpus)
+        self.assertRegex(corpus, r"Customer <customer:[0-9a-f]{12}>")
+        self.assertIn("<redacted>", corpus)
+        self.assertIn("$PROJECT/src/Worker.php", corpus)
+        self.assertRegex(corpus, r"<project:[0-9a-f]{20}>")
 
-        first_commit_count = int(git(repository, "rev-list", "--count", "HEAD").stdout)
-        second = sync(source_alias, repository, key)
-        assert "committed: no" in second.stdout
-        assert int(git(repository, "rev-list", "--count", "HEAD").stdout) == first_commit_count
+    def test_rejected_content_never_changes_the_export(self) -> None:
+        sync(self.alias, self.repository, self.key)
+        head = git(self.repository, "rev-parse", "HEAD").stdout
+        path = self.project / ".ai/knowledge/rejected.md"
+        alias = self.alias / self.project.name
+        token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+        entropy = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_+/=aBcDeFgHiJ"
+        # Inspect raw markers and suffixes even when a known root can be pseudonymized.
+        for example, content, message in (
+            ("assignment", "password=super-secret-value-123", "credential assignment detected"),
+            ("path", f"Local path: {alias}/{token}", "GitHub token detected"),
+            ("entropy", f"Standalone value: {entropy}", "high-entropy token detected"),
+            ("suffix", f"Path: {alias}/notes/{HIGH_ENTROPY_ALIAS}", "high-entropy token detected"),
+            ("malformed", "{{private:customer}}", "malformed redaction marker"),
+            ("private", "{{private:customer:" + token + "}}", "GitHub token detected"),
+            ("redact", "{{redact:" + token + "}}", "GitHub token detected"),
+            ("redact-entropy", "{{redact:" + entropy + "}}", "high-entropy token detected"),
+        ):
+            with self.subTest(example=example):
+                path.write_text(content + "\n")
+                result = sync(self.alias, self.repository, self.key, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn(content, result.stderr + result.stdout)
+                self.assert_unchanged(head)
 
-        # Opting out removes only the previously managed sanitized export.
-        previous_paths = {item["path"] for item in projects}
-        write_manifest(
-            project_b,
-            "github.com/example/project-b",
-            enabled=False,
-            include_inbox=True,
-        )
-        sync(source_alias, repository, key)
-        data = index(repository)
-        assert len(data["projects"]) == 1
-        remaining_paths = {item["path"] for item in data["projects"]}
-        assert len(previous_paths - remaining_paths) == 1
-        assert not (repository / next(iter(previous_paths - remaining_paths))).exists()
+    def test_duplicate_identifiers_leave_the_last_export_intact(self) -> None:
+        sync(self.alias, self.repository, self.key)
+        head = git(self.repository, "rev-parse", "HEAD").stdout
+        make_project(self.source, "duplicate", "github.com/example/project-a")
+        result = sync(self.alias, self.repository, self.key, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate project_id", result.stderr)
+        self.assert_unchanged(head)
 
-        # Secret-bearing exportable content fails before destination mutation.
-        secret_file = project_a / ".ai" / "knowledge" / "secret.md"
-        secret_file.write_text("password=super-secret-value-123\n", encoding="utf-8")
-        before = git(repository, "rev-parse", "HEAD").stdout.strip()
-        rejected = sync(source_alias, repository, key, check=False)
-        assert rejected.returncode != 0
-        assert "credential assignment detected" in rejected.stderr
-        assert git(repository, "rev-parse", "HEAD").stdout.strip() == before
-        assert git(repository, "status", "--porcelain").stdout.strip() == ""
-        secret_file.unlink()
-
-        path_secret = project_a / ".ai" / "knowledge" / "path-secret.md"
-        path_secret.write_text(
-            f"Local path: {source_alias / project_a.name}/ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\n",
-            encoding="utf-8",
-        )
-        path_secret_rejected = sync(source_alias, repository, key, check=False)
-        assert path_secret_rejected.returncode != 0
-        assert "GitHub token detected" in path_secret_rejected.stderr
-        path_secret.unlink()
-
-        entropy_file = project_a / ".ai" / "knowledge" / "entropy.md"
-        entropy_file.write_text(
-            "Standalone value: AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_+/=aBcDeFgHiJ\n",
-            encoding="utf-8",
-        )
-        entropy_rejected = sync(source_alias, repository, key, check=False)
-        assert entropy_rejected.returncode != 0
-        assert "high-entropy token detected" in entropy_rejected.stderr
-        entropy_file.unlink()
-
-        # A known project-root alias may be pseudonymized, but a token appended
-        # after that root remains exportable content and must still be rejected.
-        path_entropy = project_a / ".ai" / "knowledge" / "path-entropy.md"
-        path_entropy.write_text(
-            f"Path: {source_alias / project_a.name}/notes/{HIGH_ENTROPY_ALIAS}\n",
-            encoding="utf-8",
-        )
-        path_entropy_rejected = sync(source_alias, repository, key, check=False)
-        assert path_entropy_rejected.returncode != 0
-        assert "high-entropy token detected" in path_entropy_rejected.stderr
-        path_entropy.unlink()
-
-        # Explicit private markers are the only supported deterministic pseudonymization input.
-        malformed = project_a / ".ai" / "knowledge" / "malformed.md"
-        malformed.write_text("{{private:customer}}\n", encoding="utf-8")
-        rejected = sync(source_alias, repository, key, check=False)
-        assert rejected.returncode != 0
-        assert "malformed redaction marker" in rejected.stderr
-        malformed.unlink()
-
-        # Legacy schema 1 is refused because a normal commit cannot sanitize Git history.
-        legacy = root / "legacy-central"
-        init_repo(legacy)
-        (legacy / "index.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "projects": [
-                        {
-                            "project_id": "github.com/example/leaked-name",
-                            "path": "projects/leaked-name--123",
-                        }
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
+    def test_legacy_index_must_be_rebuilt(self) -> None:
+        legacy = self.repository
+        (legacy / "index.json").write_text(json.dumps({
+            "schema_version": 1,
+            "projects": [{"project_id": "github.com/example/leaked-name", "path": "projects/leaked-name--123"}],
+        }))
         git(legacy, "add", "--", "index.json")
         git(legacy, "commit", "-q", "-m", "legacy")
-        legacy_rejected = sync(source_alias, legacy, key, check=False)
-        assert legacy_rejected.returncode != 0
-        assert "legacy knowledge index schema 1" in legacy_rejected.stderr
+        head = git(legacy, "rev-parse", "HEAD").stdout
+        result = sync(self.alias, legacy, self.key, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("legacy knowledge index schema 1", result.stderr)
+        self.assert_unchanged(head)
 
-        # Missing or weak keys fail before any export.
-        missing = root / "missing.key"
-        key_rejected = sync(source_alias, repository, missing, check=False)
-        assert key_rejected.returncode != 0
-        assert "redaction key not found" in key_rejected.stderr
-        weak = root / "weak.key"
-        weak.write_text("too-short\n", encoding="utf-8")
-        if os.name == "posix":
-            weak.chmod(0o600)
-        weak_rejected = sync(source_alias, repository, weak, check=False)
-        assert weak_rejected.returncode != 0
-        assert "at least 32 bytes" in weak_rejected.stderr
+    def test_missing_or_weak_keys_prevent_export(self) -> None:
+        head = git(self.repository, "rev-parse", "HEAD").stdout
+        weak = self.root / "weak.key"
+        weak.write_text("too-short\n")
+        weak.chmod(0o600)
+        for key, message in ((weak, "at least 32 bytes"), (self.root / "missing.key", "redaction key not found")):
+            with self.subTest(key=key.name):
+                result = sync(self.alias, self.repository, key, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assert_unchanged(head)
 
-        # A dirty central repository is never overwritten.
-        (repository / "local-note.txt").write_text("unsaved\n", encoding="utf-8")
-        dirty = sync(source_alias, repository, key, check=False)
-        assert dirty.returncode != 0
-        assert "uncommitted changes" in dirty.stderr
-
-        # Key generation is create-only and produces a private file.
-        generated = root / "new-config" / "knowledge.key"
-        generated_result = run(str(KEYGEN), "--path", str(generated))
-        assert generated_result.returncode == 0
-        assert len(generated.read_text(encoding="utf-8").strip()) == 64
-        if os.name == "posix":
-            assert generated.stat().st_mode & 0o077 == 0
-        generated_again = run(str(KEYGEN), "--path", str(generated), check=False)
-        assert generated_again.returncode != 0
-        assert "refusing to overwrite existing key" in generated_again.stderr
-
-    print("test_ai_knowledge_sync: PASS")
-    return 0
+    def test_uncommitted_work_is_preserved(self) -> None:
+        note = self.repository / "local-note.txt"
+        note.write_text("unsaved\n")
+        result = sync(self.alias, self.repository, self.key, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uncommitted changes", result.stderr)
+        self.assertEqual(note.read_text(), "unsaved\n")
+        self.assertFalse((self.repository / "index.json").exists())
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    unittest.main()

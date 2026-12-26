@@ -7,23 +7,12 @@ import json
 import os
 import subprocess
 import tempfile
+import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "bin" / "ai-knowledge-search"
-
-
-def run(*args: str, cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        [*args], cwd=cwd, env=env, text=True, capture_output=True, check=False
-    )
-    if check and result.returncode != 0:
-        raise AssertionError(
-            f"command failed ({result.returncode}): {' '.join(args)}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-    return result
 
 
 def make_ai(project: Path, project_id: str) -> None:
@@ -48,19 +37,23 @@ def project_ref(key: bytes, project_id: str) -> str:
     return hmac.new(key, payload, hashlib.sha256).hexdigest()[:20]
 
 
-def main() -> int:
-    assert SCRIPT.is_file(), SCRIPT
-
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
+class TestKnowledgeSearch(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = self.root = Path(directory.name)
         key_file = root / "redaction.key"
         key = make_key(key_file)
-        current_id = "github.com/example/current"
-        other_id = "github.com/example/other"
-        current_ref = project_ref(key, current_id)
-        other_ref = project_ref(key, other_id)
+        self.current_id = "github.com/example/current"
+        self.other_ref = project_ref(key, "github.com/example/other")
 
-        current = root / "current"
+        self.current = root / "current"
+        self.repository = root / "central"
+        self.prepare_sources(project_ref(key, self.current_id))
+
+    def prepare_sources(self, current_ref: str) -> None:
+        current, repository = self.current, self.repository
+        current_id, other_ref = self.current_id, self.other_ref
         make_ai(current, current_id)
         (current / ".ai" / "knowledge" / "local.md").write_text(
             "# Atomic publish\n\nUse an atomic tree after validation.\n",
@@ -71,7 +64,6 @@ def main() -> int:
             encoding="utf-8",
         )
 
-        repository = root / "central"
         other = repository / "projects" / other_ref
         (other / "knowledge").mkdir(parents=True)
         (other / "knowledge" / "a1b2c3d4e5f6a7b8c9d0.md").write_text(
@@ -91,119 +83,70 @@ def main() -> int:
             encoding="utf-8",
         )
 
-        (repository / "index.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": 2,
-                    "projects": [
-                        {"project_ref": other_ref, "path": f"projects/{other_ref}"},
-                        {"project_ref": current_ref, "path": f"projects/{current_ref}"},
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
+        (repository / "index.json").write_text(json.dumps({
+            "schema_version": 2,
+            "projects": [{"project_ref": ref, "path": f"projects/{ref}"} for ref in (other_ref, current_ref)],
+        }))
 
-        result = run(
-            str(SCRIPT),
-            "atomic",
-            "generation",
-            "--repository",
-            str(repository),
-            "--redaction-key-file",
-            str(key_file),
-            "--json",
-            cwd=current,
-        )
-        data = json.loads(result.stdout)
-        ids = {item["project_id"] for item in data}
-        assert current_id in ids
-        assert other_ref in ids
-        assert current_ref not in ids
-        assert len([item for item in data if item["project_id"] == current_id]) == 1
-        assert all(item["kind"] == "knowledge" for item in data)
-
-        inbox = run(
-            str(SCRIPT),
-            "candidate",
-            "--repository",
-            str(repository),
-            "--redaction-key-file",
-            str(key_file),
-            "--include-inbox",
-            "--json",
-            cwd=current,
-        )
-        inbox_data = json.loads(inbox.stdout)
-        assert any(item["kind"] == "inbox" for item in inbox_data)
-        assert any(item["project_id"] == other_ref for item in inbox_data)
-
+    def search(self, *args: str, repository: Path | None = None,
+               key: str = "redaction.key", from_env: bool = False, error: str = "") -> list[dict]:
+        folder = str(repository or self.repository)
+        key_file = str(self.root / key)
         env = os.environ.copy()
-        env["AI_KNOWLEDGE_REPOSITORY"] = str(repository)
-        env["AI_KNOWLEDGE_REDACTION_KEY_FILE"] = str(key_file)
-        from_env = run(
-            str(SCRIPT), "partial", "state", "--json", cwd=current, env=env
-        )
-        assert any(item["project_id"] == other_ref for item in json.loads(from_env.stdout))
+        command = [str(SCRIPT), *args, "--json"]
+        if from_env:
+            env.update(AI_KNOWLEDGE_REPOSITORY=folder, AI_KNOWLEDGE_REDACTION_KEY_FILE=key_file)
+        else:
+            command.extend(["--repository", folder, "--redaction-key-file", key_file])
+        result = subprocess.run(command, cwd=self.current, env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1 if error else 0, result.stderr)
+        if error:
+            self.assertIn(error, result.stderr)
+            self.assertEqual(result.stdout, "")
+            return []
+        return json.loads(result.stdout)
 
-        # Central search requires the local HMAC key; local-only search remains usable.
-        missing_key = run(
-            str(SCRIPT),
-            "atomic",
-            "--repository",
-            str(repository),
-            "--redaction-key-file",
-            str(root / "missing.key"),
-            "--json",
-            cwd=current,
-            check=False,
-        )
-        assert missing_key.returncode != 0
-        assert "redaction key not found" in missing_key.stderr
+    def test_ranked_results_exclude_inbox_and_current_project_copy(self) -> None:
+        results = self.search("atomic", "generation")
+        self.assertEqual([(r["project_id"], r["kind"]) for r in results],
+                         [(self.other_ref, "knowledge"), (self.current_id, "knowledge")])
+        self.assertEqual(results[0]["line"], 3)
+        self.assertEqual(results[0]["snippet"], "Atomic generation prevents partial state.")
+        self.assertEqual(self.search("atomic", "generation", "--limit", "1"), results[:1])
+        self.search("atomic", "--limit", "0", error="--limit must be positive")
 
-        local_only = run(
-            str(SCRIPT),
-            "atomic",
-            "--repository",
-            str(root / "no-central"),
-            "--redaction-key-file",
-            str(root / "missing.key"),
-            "--json",
-            cwd=current,
-        )
-        assert any(item["project_id"] == current_id for item in json.loads(local_only.stdout))
+    def test_inbox_requires_opt_in_for_both_sources(self) -> None:
+        self.assertEqual(self.search("candidate"), [])
+        results = self.search("candidate", "--include-inbox")
+        self.assertCountEqual([(r["project_id"], r["kind"]) for r in results],
+                              [(self.current_id, "inbox"), (self.other_ref, "inbox")])
 
+    def test_environment_selects_central_knowledge(self) -> None:
+        results = self.search("partial", "state", from_env=True)
+        self.assertEqual([r["project_id"] for r in results], [self.other_ref])
+
+    def test_missing_key_only_blocks_central_search(self) -> None:
+        self.search("atomic", key="missing.key", error="redaction key not found")
+        results = self.search("atomic", key="missing.key", repository=self.root / "no-central")
+        self.assertEqual([r["project_id"] for r in results], [self.current_id])
+
+    def test_rejects_legacy_index(self) -> None:
         # Legacy central indexes are deliberately refused rather than exposing raw identifiers.
-        legacy = root / "legacy"
+        legacy = self.root / "legacy"
         legacy.mkdir()
         (legacy / "index.json").write_text(
             json.dumps(
                 {
                     "schema_version": 1,
                     "projects": [
-                        {"project_id": other_id, "path": "projects/other--123"}
+                        {"project_id": "github.com/example/other", "path": "projects/other--123"}
                     ],
                 }
             ),
             encoding="utf-8",
         )
-        legacy_result = run(
-            str(SCRIPT),
-            "atomic",
-            "--repository",
-            str(legacy),
-            "--redaction-key-file",
-            str(key_file),
-            "--json",
-            cwd=current,
-            check=False,
-        )
-        assert legacy_result.returncode != 0
-        assert "legacy knowledge index schema 1" in legacy_result.stderr
-
-    print("test_ai_knowledge_search: PASS")
-    return 0
+        self.search("atomic", repository=legacy, error="legacy knowledge index schema 1")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    unittest.main()
