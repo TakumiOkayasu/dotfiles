@@ -69,4 +69,22 @@ jobs:
         run: ./tests/compose.sh run --build --rm shell-lint-test
 
       - name: Run installer and asset pipeline tests
-        run: ./tests/compose.sh run --build --rm install-test
+        shell: bash
+        run: |
+          ./tests/compose.sh build install-test
+
+          # HOME と生成物を分け、同じイメージで 2 組を並行実行する。
+          suites=(tests/test_tdd_review_check.py tests/test_runtime_directories.py)
+          exclude=()
+          for suite in "${suites[@]}"; do
+            exclude+=("--deselect=${suite}::")
+          done
+          review_log=$(mktemp)
+          ./tests/compose.sh run -T --rm --entrypoint python install-test -m pytest -v "${suites[@]}" >"$review_log" 2>&1 &
+          review_pid=$!
+
+          status=0
+          ./tests/compose.sh run -T --rm install-test "${exclude[@]}" || status=1
+          wait "$review_pid" || status=1
+          cat "$review_log"
+          exit "$status"
