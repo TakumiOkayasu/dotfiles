@@ -364,6 +364,9 @@ class TestCodexCliAdapter:
         monkeypatch.setenv('TDD_CODEX_FIXTURE_MODE', 'unsupported-version')
         ready = review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('codex'))
         assert ready['procedural_status'] == 'ready'
+        commands = [entry['args'] for entry in codex_entries(calls) if entry['kind'] == 'command']
+        assert commands.count(['--version']) == 1
+        assert json.loads((tmp_path / 'out/runtime.json').read_text())['cli_version'] == 'codex-cli 9.0.0'
         assert any(entry['request']['method'] == 'thread/start' for entry in codex_requests(calls))
 
     @pytest.mark.parametrize('mode', ['oversized-version-output', 'oversized-mcp-output'])
@@ -1019,6 +1022,8 @@ class TestReleaseLifecycle:
         assert json.loads((tmp_path / 'out/error.json').read_text())['procedural_status'] == 'blocked'
 
     def test_download_deadline_is_checked_between_partial_reads(self, tmp_path, monkeypatch):
+        import urllib.request
+
         clock = [0]
         reads = []
         class Response:
@@ -1029,7 +1034,7 @@ class TestReleaseLifecycle:
                 clock[0] += 100
                 return b'x'
         monkeypatch.setattr(review.time, 'monotonic', lambda: clock[0])
-        monkeypatch.setattr(review.urllib.request, 'urlopen', lambda *args, **kwargs: Response())
+        monkeypatch.setattr(urllib.request, 'urlopen', lambda *args, **kwargs: Response())
         with pytest.raises(ValueError, match='time limit'):
             review.release_download('https://example.com/synthetic', tmp_path / 'archive', 10)
         assert len(reads) == 2

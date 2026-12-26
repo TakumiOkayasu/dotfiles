@@ -15,7 +15,6 @@ import sys
 import tarfile
 import tempfile
 import time
-import urllib.request
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
@@ -421,6 +420,8 @@ def codex_output(command: list) -> str:
 
 
 def release_download(url: str, target: Path, limit: int) -> None:
+    import urllib.request
+
     require(url.startswith('https://'), 'release transport must use HTTPS')
     deadline = time.monotonic() + 180
     request = urllib.request.Request(url, headers={'User-Agent': 'tdd-review-check'})
@@ -478,9 +479,9 @@ def latest_codex(directory: Path) -> tuple[str, dict]:
     return str(executable), {'release': tag, 'asset_url': url, 'archive_sha256': actual, 'executable_sha256': binary_digest}
 
 
-def codex_command(executable: str) -> list:
-    version = codex_output([executable, '--version'])
-    require(re.fullmatch(r'codex-cli [\w.\-]+', version.strip()) is not None, 'invalid Codex version response')
+def codex_preflight(executable: str) -> tuple[list[str], str]:
+    version = codex_output([executable, '--version']).strip()
+    require(re.fullmatch(r'codex-cli [\w.\-]+', version) is not None, 'invalid Codex version response')
     servers = json.loads(codex_output([executable, 'mcp', 'list', '--json']))
     require(isinstance(servers, list), 'invalid Codex MCP configuration')
     command = [executable, 'app-server', '--strict-config']
@@ -494,7 +495,7 @@ def codex_command(executable: str) -> list:
         if not (isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_-]+', name)):
             reject('unsupported Codex MCP server name')
         command.extend(['-c', 'mcp_servers.' + name + '={command="false",enabled=false}'])
-    return command
+    return command, version
 
 
 class CodexWorker:
@@ -512,8 +513,7 @@ class CodexWorker:
             directory = self._resources.enter_context(tempfile.TemporaryDirectory(prefix='tdd-codex-release-'))
             executable, provenance = latest_codex(Path(directory))
             self.provenance.update(provenance)
-            self._command = codex_command(executable)
-            self.provenance['cli_version'] = codex_output([executable, '--version']).strip()
+            self._command, self.provenance['cli_version'] = codex_preflight(executable)
         with Path(self._command[0]).open('rb') as source:
             require(hashlib.file_digest(source, 'sha256').hexdigest() == self.provenance['executable_sha256'],
                     'Codex executable changed during run')
