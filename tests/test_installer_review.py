@@ -471,3 +471,59 @@ def test_codex_reinstall_skips_unverifiable_attributes(tmp_path: Path, monkeypat
     updater["main"](path, ROOT / "codex/config.toml.template", tmp_path / "backup", "apply")
     assert "属性" in capsys.readouterr().out
     assert path.stat().st_ino == before.st_ino and list(tmp_path.iterdir()) == [path]
+
+
+DIRECT_REVIEW = r'\"${CODEX_HOME:-$HOME/.codex}/hooks/tdd-review.py\"'
+PINNED_REVIEW = r'\"${CODEX_HOME:-$HOME/.codex}/hooks/run-python.sh\" tdd-review.py'
+POST_REVIEW = f'''[[hooks.PostToolUse]]
+matcher = "Bash|apply_patch|Edit|Write|MultiEdit|ApplyPatch"
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "{DIRECT_REVIEW} codex design" # keep
+async = true
+timeout = 3600
+'''
+STOP_REVIEW = f'''[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "{DIRECT_REVIEW} codex"
+async = true
+timeout = 4200
+'''
+
+
+def test_codex_reinstall_migrates_only_distributed_async_commands(tmp_path: Path) -> None:
+    dest = tmp_path / "home/.codex/config.toml"
+    dest.parent.mkdir(parents=True)
+    personal = PINNED_REVIEW.replace("tdd-review.py", "personal.py")
+    other = f'[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "{personal}"\n'
+    original = 'model = "local"\n' + POST_REVIEW + STOP_REVIEW + other
+    dest.write_text(original)
+    preview = run_installer_functions(tmp_path, "MODE_DRY_RUN=true\n_codex_generate_config_from_template")
+    assert preview.returncode == 0 and "更新" in preview.stdout
+    assert dest.read_text() == original
+    assert list(dest.parent.iterdir()) == [dest]
+    for _ in range(2):
+        applied = run_installer_functions(tmp_path, "_codex_generate_config_from_template")
+        assert applied.returncode == 0, applied.stderr
+        assert dest.read_text() == original.replace(DIRECT_REVIEW, PINNED_REVIEW)
+        assert dest.with_suffix(".toml.bak").read_text() == original
+    assert not dest.with_suffix(".toml.bak.1").exists()
+
+
+@pytest.mark.parametrize("custom", [
+    POST_REVIEW.replace("3600", "3599"),
+    POST_REVIEW.replace("design", "design --custom"),
+    POST_REVIEW.replace("Bash|", ""),
+    POST_REVIEW.replace("async = true", "async = 1"),
+    POST_REVIEW.replace("async = true", "async = false"),
+    POST_REVIEW + POST_REVIEW.replace(DIRECT_REVIEW, PINNED_REVIEW),
+])
+def test_codex_reinstall_preserves_individual_async_settings(tmp_path: Path, custom: str) -> None:
+    dest = tmp_path / "home/.codex/config.toml"
+    dest.parent.mkdir(parents=True)
+    dest.write_text(custom + STOP_REVIEW)
+    result = run_installer_functions(tmp_path, "_codex_generate_config_from_template")
+    assert result.returncode == 0, result.stderr
+    assert "個別設定または重複" in result.stdout
+    assert dest.read_text() == custom + STOP_REVIEW.replace(DIRECT_REVIEW, PINNED_REVIEW)

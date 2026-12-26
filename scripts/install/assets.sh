@@ -21,6 +21,12 @@ generate_ai_assets() {
     [ "$CLAUDE_SELECTED" = "true" ] || [ "$CODEX_SELECTED" = "true" ] || return 0
 
     configure_ai_asset_profile
+    # 両方を導入済みでも、片方だけの更新で他方のリンク先を切り替えない。
+    case "$CLAUDE_SELECTED:$CODEX_SELECTED" in
+        true:false) AI_ASSET_ROOT_REL="$AI_ASSET_ROOT_REL-claude" ;;
+        false:true) AI_ASSET_ROOT_REL="$AI_ASSET_ROOT_REL-codex" ;;
+    esac
+    AI_ASSET_ROOT="$DOTFILES_DIR/$AI_ASSET_ROOT_REL"
     _generator="${DOTFILES_DIR}/${AI_ASSET_GENERATOR_REL}"
     [ -f "$_generator" ] || die "AI asset generator が見つかりません: $_generator"
     if [ "$MODE_DRY_RUN" = "true" ]; then

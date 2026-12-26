@@ -64,7 +64,7 @@ statusMessage = "Recording session context and checking rules compliance"
 
 [[hooks.PostToolUse.hooks]]
 type = "command"
-command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/tdd-review.py\" codex design"
+command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/run-python.sh\" tdd-review.py codex design"
 async = true
 timeout = 3600
 
@@ -102,7 +102,7 @@ statusMessage = "Final rules compliance check"
 
 [[hooks.Stop.hooks]]
 type = "command"
-command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/tdd-review.py\" codex"
+command = "\"${CODEX_HOME:-$HOME/.codex}/hooks/run-python.sh\" tdd-review.py codex"
 async = true
 timeout = 4200
 

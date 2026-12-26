@@ -386,7 +386,7 @@ def format_report(violations: Sequence[Violation]) -> str:
         if v.evidence:
             body.append(f"  evidence: {v.evidence}")
     if len(violations) > MAX_REPORT_ITEMS:
-        body.append(f"- ... {len(violations) - MAX_REPORT_ITEMS} more omitted. Fix above first or run `codex/hooks/rules-enforce.sh --report`.")
+        body.append(f"- ... {len(violations) - MAX_REPORT_ITEMS} more omitted. Fix the reported violations and repeat the scan.")
     body.append("Use a narrower fix, or add `codex-rule-ignore: <specific reason>` only when a project rule explicitly permits an exception.")
     return "\n".join(body)
 

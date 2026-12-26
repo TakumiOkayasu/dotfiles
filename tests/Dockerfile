@@ -24,6 +24,7 @@ COPY bin/ /workspace/bin/
 COPY tests/test_hooks.sh /workspace/test_hooks.sh
 COPY tests/test_bin.sh /workspace/test_bin.sh
 
+RUN printf '%s\n' "$(command -v python3)" "$PYTHON_VERSION" > /workspace/hooks/python-runtime
 RUN chmod +x /workspace/hooks/*.sh /workspace/bin/* \
     /workspace/test_hooks.sh /workspace/test_bin.sh
 

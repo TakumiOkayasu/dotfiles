@@ -248,7 +248,7 @@ def sync_core(root: Path, clean: bool, skills_to_copy: tuple[Path, ...]) -> None
     if hooks_dir.exists():
         shutil.rmtree(hooks_dir)
     hooks_dir.mkdir(parents=True, exist_ok=True)
-    for name in ["rules-lib.sh", "rules-inject.sh", "rules-guard.sh"]:
+    for name in ["rules-lib.sh", "rules-inject.sh", "rules-guard.sh", "run-python.sh", "python-runtime"]:
         src = codex / "hooks" / name
         if src.exists():
             copy_file(src, hooks_dir / name)

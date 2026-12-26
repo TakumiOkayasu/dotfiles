@@ -1921,7 +1921,7 @@ def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """One real install for observers that never mutate the installed HOME."""
     home = tmp_path_factory.mktemp("fresh-install") / "home"
     home.mkdir()
-    result = _run_install_sh(REPO_ROOT, home)
+    result = _run_install_sh(REPO_ROOT, home, env_overrides={"DOTFILES_PYTHON": sys.executable})
     assert result.returncode == 0, result.stdout + result.stderr
     return home
 
@@ -1957,6 +1957,54 @@ def _run_installed_hook(home: Path, cwd: Path, command: str, **event: object) ->
 
 
 class TestFreshInstallationReadback:
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_installed_hooks_ignore_project_python(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        project = tmp_path / "other project"
+        (project / "bin").mkdir(parents=True)
+        (project / ".python-version").write_text("3.13.5\n")
+        _write_executable(project / "bin/python3", "#!/bin/sh\ntouch foreign-python\nexit 61\n")
+        for event, tool, data in (
+            ("PreToolUse", "Bash", {"command": "git status"}),
+            ("PostToolUse", "Bash", {"command": "git status"}),
+            ("Stop", "", {}),
+        ):
+            commands = _installed_hook_commands(installed_home, runtime, event, tool)
+            assert commands
+            for command in commands:
+                result = _run_installed_hook(
+                    installed_home, project, command, hook_event_name=event,
+                    tool_name=tool, tool_input=data, session_id="runtime-test",
+                )
+                assert not (project / "foreign-python").exists(), command
+                assert result.returncode == 0, (command, result.stderr)
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize("fault", ["missing", "wrong-version", "missing-python"])
+    def test_broken_hook_python_stops_before_reading_input(
+        self, installed_home: Path, tmp_path: Path, runtime: str, fault: str,
+    ) -> None:
+        home = tmp_path / "home"
+        hooks = home / f".{runtime}/hooks"
+        shutil.copytree(installed_home / f".{runtime}/hooks", hooks)
+        binding = hooks / "python-runtime"
+        if fault == "missing":
+            binding.unlink(missing_ok=True)
+        elif fault == "missing-python":
+            binding.write_text(f"/missing/python\n{(REPO_ROOT / '.python-version').read_text()}")
+        else:
+            binding.write_text(f"{sys.executable}\n3.13.5\n")
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", "Read")
+        handler, = (c for c in commands if "file-protection.py" in c or "hook-dispatcher.sh" in c)
+        result = _run_installed_hook(
+            home, tmp_path, handler, hook_event_name="PreToolUse", tool_name="Read",
+            tool_input={"file_path": "synthetic-private-path.txt"},
+        )
+        assert result.returncode == 2, result.stderr
+        assert "再インストール" in result.stderr
+        assert "synthetic-private-path" not in result.stdout + result.stderr
+
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
         for name in (
@@ -2101,9 +2149,9 @@ class TestFreshInstallationReadback:
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_review_rejects_env_write_independently(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
         # ディスパッチャーは最初の拒否で止まるため、後段の独立審査も単独で確認する。
-        hook = installed_home / f".{runtime}/hooks/tdd-review.py"
+        hook = installed_home / f".{runtime}/hooks/run-python.sh"
         result = _run_installed_hook(
-            installed_home, tmp_path, f'"{hook}" {runtime}', hook_event_name="PreToolUse",
+            installed_home, tmp_path, f'"{hook}" tdd-review.py {runtime}', hook_event_name="PreToolUse",
             session_id="private-env-test", tool_name="Write",
             tool_input={"file_path": "app/.env.custom", "content": "synthetic-value"},
         )
@@ -2118,14 +2166,14 @@ class TestFreshInstallationReadback:
         )
         assert result.returncode == 2 and "hook-dispatcher.sh" in result.stderr
 
-    def test_claude_stops_if_file_guard_is_missing(self, installed_home: Path, tmp_path: Path) -> None:
+    def test_claude_stops_if_python_launcher_is_missing(self, installed_home: Path, tmp_path: Path) -> None:
         commands = _installed_hook_commands(installed_home, "claude", "PreToolUse", "Read")
         command, = (line for line in commands if "file-protection.py" in line)
         result = _run_installed_hook(
             tmp_path, tmp_path, command, hook_event_name="PreToolUse", tool_name="Read",
             tool_input={"file_path": ".env"},
         )
-        assert result.returncode == 2 and "file-protection.py" in result.stderr
+        assert result.returncode == 2 and "run-python.sh" in result.stderr
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     @pytest.mark.parametrize("name", [

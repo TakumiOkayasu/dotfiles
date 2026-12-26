@@ -17,12 +17,26 @@ except ImportError:
 
 
 DISPATCHER = '"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh"'
+DIRECT_REVIEW = '"${CODEX_HOME:-$HOME/.codex}/hooks/tdd-review.py"'
+PINNED_REVIEW = '"${CODEX_HOME:-$HOME/.codex}/hooks/run-python.sh" tdd-review.py'
 LEGACY = "$HOME/.codex/hooks/hook-dispatcher.sh"
 NARROW_MATCHER = "Bash|Read|Edit|Write|apply_patch"
 
 
+def hook_program(command: str) -> str:
+    # 同じ起動スクリプトを使う別のフックは独立して扱う。
+    if command.startswith(PINNED_REVIEW + " "):
+        return DIRECT_REVIEW
+    return command.split(" ", 1)[0]
+
+
 def previous_versions(event: str, hook: dict, matcher: str | None) -> list[tuple[dict, str | None]]:
     """配布した組み合わせだけを認める。個別に似た値を組み合わせない。"""
+    if hook["command"].startswith(PINNED_REVIEW + " "):
+        previous = hook["command"].replace(PINNED_REVIEW, DIRECT_REVIEW, 1)
+        return [({**hook, "command": previous}, matcher)]
+    if hook_program(hook["command"]) != DISPATCHER:
+        return []
     command = hook["command"].removesuffix(" || exit 2")
     original = {**hook, "command": command}
     versions = []
@@ -57,12 +71,12 @@ def replace_value(text: str, settings: dict, table: dict, key: str, value: str |
 
 def plan_entry(event: str, entries: list[tuple[dict, dict]], desired: dict, target: dict) -> tuple[str, str, list]:
     """同じイベントの登録を照合し、更新できるフィールドだけを列挙する。"""
-    program = target["command"].split(" ", 1)[0]
+    program = hook_program(target["command"])
     dispatcher = program == DISPATCHER
     name = Path(program.strip('"')).name
     label = event if dispatcher else f"{event} ({name})"
     programs = {program, LEGACY} if dispatcher else {program}
-    matches = [(g, h) for g, h in entries if h.get("command", "").split(" ", 1)[0] in programs]
+    matches = [(g, h) for g, h in entries if hook_program(h.get("command", "")) in programs]
     if not matches:
         return ("personal" if dispatcher and entries else "missing"), label, []
     group, hook = matches[0]
@@ -70,9 +84,11 @@ def plan_entry(event: str, entries: list[tuple[dict, dict]], desired: dict, targ
         return "personal", label, []
     matcher = desired.get("matcher")
     pair = hook, group.get("matcher")
+    if hook.get("async") is not target.get("async"):
+        return "personal", label, []
     if pair == (target, matcher):
         return "current", label, []
-    if not dispatcher or pair not in previous_versions(event, target, matcher):
+    if pair not in previous_versions(event, target, matcher):
         return "personal", label, []
     changes = []
     if pair[1] != matcher:

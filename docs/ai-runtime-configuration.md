@@ -112,7 +112,7 @@ Codex の `PreToolUse` は `ask` をサポートしないため、承認要求�
 `ai-init-project`、`ai-knowledge-keygen`、`ai-qcd` は、引数なし・help・dry-run・routeを含め、AIによる直接実行のたびにユーザー承認を求める。
 
 - Claude Code: `permissions.ask` を使用する。既存のdenyとsandboxは維持する。
-- Codex: `command-safety.rules` の `prompt` を使用する。実効設定で `approval_policy = "on-request"` と `approvals_reviewer = "user"` を確認する。既存のconfig.tomlはinstall時に上書きされない。既存のより厳しい管理設定を緩めない。このフックはPython 3.11以上で設定を読み取る。自動審査やgranularを含む他の構成では承認対象を停止する。承認したコマンドはsandbox外で実行される場合がある。
+- Codex: `command-safety.rules` の `prompt` を使用する。実効設定で `approval_policy = "on-request"` と `approvals_reviewer = "user"` を確認する。既存のconfig.tomlはinstall時に上書きされない。既存のより厳しい管理設定を緩めない。このフックも導入時に選んだ Python で設定を読み取る。自動審査やgranularを含む他の構成では承認対象を停止する。承認したコマンドはsandbox外で実行される場合がある。
 - 常時許可は選択しない。承認不可・拒否時は実行しない。各CLIをPATH上の名前で個別に呼ぶ。任意のシェルやPythonからの実行を封じるOS-level制御ではない。
 - WindowsではWSL2側にClaude Code/Codexとdotfilesを配置する。Windowsネイティブのinstaller.ps1にはAIツールを追加しない。
 - 鍵はWSL2のLinux ext4上に置く。Windowsドライブのマウント先は不可。WSLでの保存先確認には `findmnt` が必要。確認できない場合は鍵を生成・読み込みしない。macOS/WSL2とも鍵の生成先に第三者のアクセスを許すACLがないことを確認する。
@@ -148,7 +148,9 @@ Claude CodeとCodexは `common/hooks/language-version-check.sh` で同じ判定�
 
 ## TDD の独立審査
 
-`common/hooks/tdd-review.py` を両 CLI の hooks に配布する。Claude Code は settings.json に登録する。Codex は同期処理を hook-dispatcher.sh 経由で実行し、非同期の審査は config.toml から直接起動する。macOS / Linux / WSL で Python 3、審査用の Python 3.14.11 以降、`~/.local/bin/tdd-review-check` と利用する CLI が必要。
+`common/hooks/tdd-review.py` を両 CLI に配布する。Claude Code は settings.json、Codex は同期処理を hook-dispatcher.sh、非同期処理を config.toml に登録する。審査には `~/.local/bin/tdd-review-check` と利用する CLI が必要。
+
+両 CLI の Python フックは `hooks/run-python.sh` から起動する。生成時に `hooks/python-runtime` へ記録した実行ファイルの絶対パスと版を照合し、子プロセスの独立審査にも同じ Python を渡す。プロジェクト側の仮想環境やグローバルの Python 更新では切り替わらない。指定版を削除した場合は、[指定版を用意して再インストールする](installation.md#python-の選択)。フック自身は Python をダウンロードしない。
 
 1. `PreToolUse` は編集対象を確認し、初回の編集前の内容を保存する。モデルを待たずに編集できる。
 2. 最初の編集後、`PostToolUse` が [設計審査](../common/skills/tdd/references/test-design-review.md) をバックグラウンドで始める。読み取りだけの依頼では呼び出さない。親は届いた反例と期待結果を確認し、必要ならテストや実装を直す。
@@ -214,7 +216,7 @@ export CODEX_HOME="$HOME/.config/codex-work"
 ./install.sh -f
 ```
 
-再インストール時は Python 3.11 以上で既存の `config.toml` を検査し、過去の配布版と一致するフックだけを更新する。承認設定や `trusted_hash` は変更しない。未登録、重複、独自変更は通知する。読み取り専用のファイルや属性を保持できない場合は更新を見送る。TOML の構文エラーやリンク先への書き込みが疑われる場合は配置前に停止する。[バックアップと更新後の確認](../codex/README.md#初回と再インストール時の確認)を参照。
+再インストール時は指定版の Python で既存の `config.toml` を検査し、過去の配布版と一致するフックだけを更新する。承認設定や `trusted_hash` は変更しない。未登録、重複、独自変更は通知する。読み取り専用のファイルや属性を保持できない場合は更新を見送る。TOML の構文エラーやリンク先への書き込みが疑われる場合は配置前に停止する。[バックアップと更新後の確認](../codex/README.md#初回と再インストール時の確認)を参照。
 
 プロジェクト内の `.claude/`・`.codex/` と、ユーザー共有の `~/.agents/` は別の場所として維持する。
 

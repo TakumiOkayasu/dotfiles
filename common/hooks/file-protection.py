@@ -50,6 +50,8 @@ def check_branch(cwd: str | None) -> int:
 
 def check(event: dict) -> int:
     tool, data = event["tool_name"], event["tool_input"]
+    if not isinstance(tool, str) or not tool.strip():
+        return deny("[ファイル保護] 操作の種類を確認できません。")
     blocked = "[.env保護] .env へのアクセスを拒否しました。構造の確認には .env.example を参照してください。"
     if tool == "Bash":
         return deny(blocked) if accesses_env(data["command"]) else 0
@@ -69,6 +71,10 @@ if __name__ == "__main__":
         print(__doc__)
         sys.exit(0)
     try:
-        sys.exit(check(json.load(sys.stdin)))
+        event = json.load(sys.stdin)
+        status = check(event)
+        if status == 0 and sys.argv[1:] == ["--tool-kind"]:
+            sys.stdout.write("command\n" if event["tool_name"] == "Bash" else "file\n")
+        sys.exit(status)
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
         sys.exit(deny("[ファイル保護] 検査に失敗しました。フックの入力と実行環境を確認してください。"))

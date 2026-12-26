@@ -98,6 +98,23 @@ class TestGenerateAiAssets(unittest.TestCase):
                 self.assertRegex(text, r"`fixture-ai`.*毎回.*承認")
                 self.assertRegex(text, r"`fixture delete`.*禁止")
 
+    def test_python_pin_is_checked_before_replacing_installed_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = copy_repository(Path(tmp))
+            result = run_generator(repo)
+            self.assertEqual(0, result.returncode, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            published = generated.resolve()
+            pin = (repo / ".python-version").read_text().strip()
+            for runtime in ("claude", "codex"):
+                binding = generated / runtime / "hooks/python-runtime"
+                self.assertEqual([str(Path(sys.executable).resolve()), pin], binding.read_text().splitlines())
+            (repo / ".python-version").write_text("3.13.5\n")
+            result = run_generator(repo)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("3.13.5", result.stderr)
+            self.assertEqual(published, generated.resolve())
+
     def test_invalid_command_policy_cannot_replace_the_last_complete_tree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = copy_repository(Path(tmp))
@@ -805,6 +822,36 @@ class TestDadsDesignPolicy(unittest.TestCase):
         for name in ("Product Design", "Claude Design", "frontend-design", "@Design"):
             self.assertNotIn(name, rule)
         self.assertIn("特定の製品名・スキル名", rule)
+
+
+class TestCodexPluginCli(unittest.TestCase):
+    def test_config_info_uses_the_bundled_launcher_and_selected_account(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = copy_repository(root)
+            result = run_generator(repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plugin = repo / ".generated/ai-assets/plugins/dotfile-work-codex"
+            cli = plugin / "bin/codex-config-info.sh"
+            home = root / "home"
+            other = root / "other account"
+            env = {"HOME": str(home), "PATH": f"{root}:{os.environ['PATH']}"}
+            (root / "python3").write_text("#!/bin/sh\nexit 81\n")
+            (root / "python3").chmod(0o755)
+            for account, name in ((home / ".codex", "default"), (other, "selected")):
+                skill = account / "skills" / name
+                skill.mkdir(parents=True)
+                (skill / "SKILL.md").touch()
+                if account == other:
+                    env["CODEX_HOME"] = str(other)
+                with self.subTest(account=name):
+                    result = subprocess.run([cli, "--skills", "--json"], cwd=root, env=env,
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["skills"]["skills"], [name])
+            invalid = subprocess.run([cli, "--hoo"], cwd=root, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(invalid.returncode, 1)
+            self.assertEqual(invalid.stderr, "Unknown option: --hoo\n")
 
 
 if __name__ == "__main__":

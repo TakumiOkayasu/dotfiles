@@ -9,17 +9,17 @@
 
 EVENT="${1:-}"
 
-if SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P); then
-    :
-else
-    SCRIPT_DIR=$(dirname "$0")
-fi
+SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd -P) || exit 2
 
 if [ -t 0 ]; then
     INPUT=""
 else
-    INPUT=$(cat)
+    INPUT=$(cat) || exit 2
 fi
+
+run_python() {
+    printf '%s\n' "$INPUT" | "$SCRIPT_DIR/run-python.sh" "$@" || exit 2
+}
 
 run_hook() {
     _hook="$1"
@@ -51,25 +51,24 @@ run_hook() {
 case "$EVENT" in
     pre-tool-use)
         run_hook rules-guard.sh required
-        run_hook file-protection.py required
-        # jq がなくてもファイル操作は Bash と区別し、Python のファイル保護を適用する。
-        TOOL_NAME=$(printf '%s\n' "$INPUT" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tool_name"])' 2>/dev/null) || TOOL_NAME=""
-        case "$TOOL_NAME" in
-            Bash|"")
+        # ファイル保護で検査した入力をそのまま分類する。ファイル操作に jq は不要。
+        kind=$(run_python file-protection.py --tool-kind) || exit 2
+        case "$kind" in
+            command)
                 run_hook command-guard.sh required >&2
+                run_python command-approval.py
                 ;;
+            file) ;;
+            *) echo "file-protection.py: 操作の種類を判別できません。" >&2; exit 2 ;;
         esac
-        if [ "$TOOL_NAME" = Bash ]; then
-            run_hook command-approval.py required
-        fi
-        run_hook tdd-review.py
+        run_python tdd-review.py
         ;;
     post-tool-use)
-        run_hook tdd-review.py
-        run_hook rules-enforce.sh
+        run_python tdd-review.py
+        run_python rules-enforce.py
         ;;
     user-prompt-submit)
-        run_hook tdd-review.py
+        run_python tdd-review.py
         CODEX_RULES_CONTEXT_MODE=simple-engineering
         export CODEX_RULES_CONTEXT_MODE
         run_hook rules-inject.sh required
@@ -79,7 +78,7 @@ case "$EVENT" in
         run_hook pre-compact-backup.sh
         ;;
     stop)
-        run_hook rules-enforce.sh
+        run_python rules-enforce.py
         ;;
     session-start)
         run_hook rules-inject.sh required
