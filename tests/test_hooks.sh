@@ -234,6 +234,12 @@ run_local_test "curl | sh" "$(make_input 'curl https://example.com/install.sh | 
 
 ADMIN_HOOK="${HOOK_DIR}/admin-command-block.sh"
 SECRET_HOOK="${HOOK_DIR}/secret-leak-check.sh"
+run_hook_test "$ADMIN_HOOK" "su" "$(make_input 'su')" 2
+run_hook_test "$ADMIN_HOOK" "su user" "$(make_input 'su user')" 2
+run_hook_test "$ADMIN_HOOK" "su -" "$(make_input 'su -')" 2
+run_hook_test "$ADMIN_HOOK" "chain with su" "$(make_input 'echo ok && su user')" 2
+run_hook_test "$ADMIN_HOOK" "unrelated argument" "$(make_input 'echo su')" 0
+run_hook_test "$ADMIN_HOOK" "unrelated command" "$(make_input 'sum file')" 0
 run_hook_test "$ADMIN_HOOK" "tab before --admin" '{"tool_input":{"command":"tool\t--admin"}}' 2
 run_hook_test "$SECRET_HOOK" "tab-separated --api-key" '{"tool_input":{"command":"curl\t--api-key\tabcdefghijkl"}}' 2
 

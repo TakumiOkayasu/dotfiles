@@ -74,7 +74,22 @@ Codex設定の使い方は [Codexの使い方](../codex/README.md)を参照。�
 
 外部スキルの共通配置、出力前の校正、任意のプラグイン、定期監査案は [外部スキルの配置と監査](external-skills.md) を参照。
 
-### ローカルAIツールの実行承認
+### コマンドの禁止と実行承認
+
+[command-policy.json](../common/hooks/command-policy.json) に、コマンド名から始まる引数の並びを登録する。
+`install.sh` が両 CLI の常時指示と次の設定を生成する。`claude/settings.json` は生成前のため、直接リンクするとコマンドの禁止と承認要求が抜ける。
+
+| 判断 | 共通定義 | Claude Code | Codex とプラグイン |
+| --- | --- | --- | --- |
+| 拒否 | `forbidden` | `permissions.deny` | `prefix_rule` の `forbidden` |
+| 毎回承認 | `prompt` | `permissions.ask` | `prefix_rule` の `prompt` |
+
+禁止を優先する。`git clean` は強制削除を拒否し、それ以外は毎回承認を求める。
+先頭の引数だけでは判定できない強制オプションの組み合わせも、共通フック `destructive-command-block.sh` で検査する。
+表にない操作にも既存のフック、サンドボックス、CLI の権限設定が適用される。
+承認対象は 1 件ずつ直接呼び出す。複合コマンドを分割できる範囲は CLI ごとに異なる。
+Codex の `PreToolUse` は `ask` をサポートしないため、承認要求にはネイティブのルールを使う。
+ユーザーが承認できないモードや自動審査では、承認対象を実行しない。
 
 `ai-init-project`、`ai-knowledge-keygen`、`ai-qcd` は、引数なし・help・dry-run・routeを含め、AIによる直接実行のたびにユーザー承認を求める。
 
@@ -86,7 +101,7 @@ Codex設定の使い方は [Codexの使い方](../codex/README.md)を参照。�
 
 適用前に隔離環境でCLI各1回の承認・拒否・再実行と既存禁止ルールを確認する。既存の実設定への反映はユーザーが差分を確認した後に行う。
 
-一次資料: [Claude Code permissions](https://code.claude.com/docs/en/permissions)、[Codex rules](https://developers.openai.com/codex/rules)、[Codex config reference](https://developers.openai.com/codex/config-reference)。
+一次資料: [Claude Code permissions](https://code.claude.com/docs/en/permissions)、[Codex hooks](https://developers.openai.com/codex/hooks)、[Codex rules](https://developers.openai.com/codex/rules)、[Codex config reference](https://developers.openai.com/codex/config-reference)。
 
 ### スキルとプラグインの生成
 

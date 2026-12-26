@@ -74,6 +74,60 @@ def tree_digest(root: Path) -> str:
 
 
 class TestGenerateAiAssets(unittest.TestCase):
+    def test_command_prefix_changes_reach_both_cli_rules_and_instructions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = copy_repository(Path(tmp))
+            path = repo / "common/hooks/command-policy.json"
+            policy = json.loads(path.read_text())
+            policy["prompt"].append(["fixture-ai"])
+            policy["forbidden"].append(["fixture", "delete"])
+            path.write_text(json.dumps(policy))
+            result = run_generator(repo)
+            self.assertEqual(0, result.returncode, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            permissions = json.loads((generated / "claude/settings.json").read_text())["permissions"]
+            self.assertIn("Bash(fixture-ai *)", permissions["ask"])
+            self.assertIn("Bash(fixture delete *)", permissions["deny"])
+            rules = (generated / "codex/rules/command-safety.rules").read_text()
+            self.assertIn('pattern = ["fixture-ai"],\n    decision = "prompt"', rules)
+            self.assertIn('pattern = ["fixture", "delete"],\n    decision = "forbidden"', rules)
+            for instructions in ("claude/global_CLAUDE.md", "codex/global_AGENTS.md"):
+                text = (generated / instructions).read_text()
+                self.assertNotIn("<!-- command-policy -->", text)
+                self.assertRegex(text, r"`fixture-ai`.*毎回.*承認")
+                self.assertRegex(text, r"`fixture delete`.*禁止")
+
+    def test_invalid_command_policy_cannot_replace_the_last_complete_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = copy_repository(Path(tmp))
+            result = run_generator(repo)
+            self.assertEqual(0, result.returncode, result.stderr)
+            generated = repo / ".generated/ai-assets"
+            last = generated.resolve()
+            path = repo / "common/hooks/command-policy.json"
+            policy = json.loads(path.read_text())
+            for prefixes in ([], [[]], ["tool"], [["tool *"]], [["git", "commit"]]):
+                with self.subTest(prefixes=prefixes):
+                    path.write_text(json.dumps({**policy, "prompt": prefixes}))
+                    result = run_generator(repo)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("command-policy", result.stderr)
+                    self.assertEqual(last, generated.resolve())
+
+    def test_direct_claude_command_exceptions_cannot_diverge_from_codex(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = copy_repository(Path(tmp))
+            path = repo / "claude/settings.json"
+            original = path.read_text()
+            for key in ("allow", "ask", "deny"):
+                with self.subTest(key=key):
+                    settings = json.loads(original)
+                    settings["permissions"].setdefault(key, []).append("Bash(fixture-ai *)")
+                    path.write_text(json.dumps(settings))
+                    result = run_generator(repo)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("command-policy", result.stderr)
+
     def test_should_apply_the_same_output_review_to_both_runtimes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))

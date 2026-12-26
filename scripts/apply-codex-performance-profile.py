@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import stat
 import sys
@@ -20,6 +21,7 @@ from codex_rule_renderer import (
     render_rule_bundle,
     render_rule_index,
 )
+from command_policy import load_command_policy
 
 ASSET_MANIFEST_PATH = Path(__file__).with_name("ai-assets-manifest.json")
 CORE_SKILLS = load_asset_manifest(ASSET_MANIFEST_PATH).core_skills
@@ -43,7 +45,7 @@ When instructions conflict, follow the higher-priority source and report the con
 - Read and apply the full applicable rules before editing files, running mutating commands, reviewing code, or giving implementation conclusions.
 - Do not edit unread files.
 - Do not overwrite user changes or unrelated diffs.
-- Do not run destructive commands, dependency changes, DB/API changes, `sudo`, commit, push, deploy, or external writes without explicit user approval.
+- Never run forbidden commands. Other destructive commands, dependency changes, DB/API changes, deploys, and external writes require explicit user approval.
 - Prefer existing project conventions, pinned tool versions, and project-defined test/lint/build commands.
 - Do not invent APIs, options, packages, paths, environment variables, schemas, or test results. Verify or mark `[要確認: reason]`.
 - Report verification honestly: passed, failed, skipped with reason, and remaining risk.
@@ -59,96 +61,6 @@ When instructions conflict, follow the higher-priority source and report the con
 
 Treat as high-risk: DB schema, public API/SDK/CLI contract, auth/authorization, secrets, payments, dependency add/remove/update, data migration/destructive change, 100+ changed lines, multiple services, or unclear requirements.
 """
-
-SAFETY_RULES = r'''# Codex command safety rules for dotfile-work.
-# These are official Codex command execution rules, not markdown coding rules.
-# Markdown coding/design rules remain in *.md and must be read explicitly when applicable.
-
-prefix_rule(
-    pattern = [["ai-init-project", "ai-knowledge-keygen", "ai-qcd"]],
-    decision = "prompt",
-    justification = "These local AI tools require user approval for every invocation, including read-only options.",
-    match = [["ai-init-project"], ["ai-init-project", "--dry-run"], ["ai-knowledge-keygen"],
-             ["ai-knowledge-keygen", "--help"], ["ai-qcd", "route"], ["ai-qcd", "record"]],
-)
-
-prefix_rule(
-    pattern = ["git", "commit"],
-    decision = "forbidden",
-    justification = "AI must not create commits. Ask the user to run git commit after reviewing the proposed message.",
-    match = [["git", "commit", "-m", "msg"]],
-)
-
-prefix_rule(
-    pattern = ["git", "push"],
-    decision = "forbidden",
-    justification = "AI must not push changes. Ask the user to push after review.",
-    match = [["git", "push"]],
-)
-
-prefix_rule(
-    pattern = ["git", "reset", "--hard"],
-    decision = "forbidden",
-    justification = "git reset --hard can destroy user changes. Use non-destructive inspection or ask the user.",
-    match = [["git", "reset", "--hard"]],
-)
-
-prefix_rule(
-    pattern = ["git", "clean"],
-    decision = "prompt",
-    justification = "git clean can delete untracked files. Require user approval.",
-    match = [["git", "clean", "-fd"]],
-)
-
-prefix_rule(
-    pattern = ["rm", "-rf"],
-    decision = "forbidden",
-    justification = "rm -rf is destructive. Ask the user or use targeted non-recursive deletion with approval.",
-    match = [["rm", "-rf", "tmp"]],
-)
-
-prefix_rule(
-    pattern = ["sudo"],
-    decision = "forbidden",
-    justification = "Do not run privileged commands from Codex. Ask the user to execute them manually.",
-    match = [["sudo", "apt", "update"]],
-)
-
-prefix_rule(
-    pattern = ["su"],
-    decision = "forbidden",
-    justification = "Do not switch users from Codex. Ask the user.",
-    match = [["su", "-", "root"]],
-)
-
-prefix_rule(
-    pattern = ["doas"],
-    decision = "forbidden",
-    justification = "Do not run privileged commands from Codex. Ask the user.",
-    match = [["doas", "pkg", "install", "x"]],
-)
-
-prefix_rule(
-    pattern = ["docker", "system", "prune"],
-    decision = "forbidden",
-    justification = "docker system prune can remove images, containers, networks, or cache. Ask the user.",
-    match = [["docker", "system", "prune", "-af"]],
-)
-
-prefix_rule(
-    pattern = ["docker", "volume", "rm"],
-    decision = "forbidden",
-    justification = "docker volume rm can delete persistent data. Ask the user.",
-    match = [["docker", "volume", "rm", "db"]],
-)
-
-prefix_rule(
-    pattern = ["gh", "repo", "delete"],
-    decision = "forbidden",
-    justification = "Repository deletion is destructive. Ask the user.",
-    match = [["gh", "repo", "delete", "owner/repo"]],
-)
-'''
 
 OPENAI_YAML_TEMPLATE = """interface:
   display_name: "{display}"
@@ -209,11 +121,34 @@ def sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def render_command_rules(root: Path) -> str:
+    rules = ["""# Codex command safety rules for dotfile-work.
+# Generated from common/hooks/command-policy.json.
+# Markdown coding/design rules remain in *.md and must be read explicitly when applicable.
+"""]
+    reasons = {
+        "prompt": "Require user approval for every invocation, including read-only options.",
+        "forbidden": "AI must not run this command. Ask the user to run it manually if needed.",
+    }
+    for decision, prefixes in load_command_policy(root).items():
+        for prefix in prefixes:
+            pattern = json.dumps(prefix)
+            rules.append(f"""prefix_rule(
+    pattern = {pattern},
+    decision = "{decision}",
+    justification = "{reasons[decision]}",
+    match = [{pattern}],
+)
+""")
+    return "\n".join(rules)
+
+
 def generate_rules(root: Path) -> None:
+    command_rules = render_command_rules(root)
     rules_dir = root / "codex" / "rules"
     rules_dir.mkdir(parents=True, exist_ok=True)
     write_text(rules_dir / "RULES_CORE.md", RULES_CORE)
-    write_text(rules_dir / "command-safety.rules", SAFETY_RULES)
+    write_text(rules_dir / "command-safety.rules", command_rules)
 
     documents = load_rule_documents(root)
     write_text(rules_dir / RULE_INDEX_NAME, render_rule_index(documents))

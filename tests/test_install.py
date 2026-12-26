@@ -106,6 +106,9 @@ def _run_bashrc(
 
 
 def _run_performance_profile(repo: Path) -> subprocess.CompletedProcess[str]:
+    policy = Path("common/hooks/command-policy.json")
+    (repo / policy).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO_ROOT / policy, repo / policy)
     return subprocess.run(
         ["python3", str(PERFORMANCE_PROFILE_SCRIPT), "--repo", str(repo)],
         check=False,
@@ -1287,7 +1290,7 @@ class TestRuleDistribution:
         module = runpy.run_path(
             str(REPO_ROOT / "scripts" / "apply-codex-performance-profile.py")
         )
-        expected = module["SAFETY_RULES"].rstrip() + "\n"
+        expected = module["render_command_rules"](REPO_ROOT)
         actual = (GENERATED_CODEX / "rules" / "command-safety.rules").read_text(
             encoding="utf-8"
         )
@@ -2597,7 +2600,7 @@ class TestIntegrationInstallUninstall:
     ) -> None:
         """profileはtracked sourceから配置し、既存configとは別に管理する"""
         env_overrides = _create_tracked_paths_index_env(
-            tmp_path / "git-index", MODEL_PROFILE_PATHS
+            tmp_path / "git-index", (*MODEL_PROFILE_PATHS, "common/hooks/command-policy.json")
         )
         fake_git_dir, clone_env_log = _create_vendor_clone_probe(tmp_path)
         real_git = shutil.which("git")

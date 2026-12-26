@@ -39,7 +39,9 @@ COMMAND=$(printf '%s\n' "$INPUT" | "$JQ" -r '.tool_input.command // ""' 2>/dev/n
 
 ADMIN_PATTERN='(^|[[:space:]])(sudo|su[[:space:]]+-|doas|pkexec)([[:space:]]|$)|(^|[[:space:]])--admin([[:space:]]|=|$)|(^|[[:space:]])-u[[:space:]]+root([[:space:]]|$)|(^|[[:space:]])--user(=|[[:space:]]+)root([[:space:]]|$)'
 
-if printf '%s\n' "$COMMAND" | grep -qE "$ADMIN_PATTERN"; then
+# 引数に su があるだけのコマンドを除き、従来の su - に加えて単独の su と su USER も拒否する。
+SU_COMMAND='(^|[;&|])[[:space:]]*su([[:space:];&|]|$)'
+if printf '%s\n' "$COMMAND" | grep -qE "$ADMIN_PATTERN|$SU_COMMAND"; then
     echo "[管理者権限禁止] このコマンドには管理者権限が含まれています。ユーザーに確認してください。" >&2
     exit 2
 fi

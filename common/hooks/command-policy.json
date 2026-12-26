@@ -1,0 +1,24 @@
+{
+  "prompt": [
+    ["ai-init-project"],
+    ["ai-knowledge-keygen"],
+    ["ai-qcd"],
+    ["git", "clean"]
+  ],
+  "forbidden": [
+    ["git", "commit"],
+    ["git", "push"],
+    ["git", "reset", "--hard"],
+    ["git", "clean", "-f"],
+    ["git", "clean", "-fd"],
+    ["git", "clean", "-xfd"],
+    ["git", "clean", "--force"],
+    ["rm", "-rf"],
+    ["sudo"],
+    ["su"],
+    ["doas"],
+    ["docker", "system", "prune"],
+    ["docker", "volume", "rm"],
+    ["gh", "repo", "delete"]
+  ]
+}
