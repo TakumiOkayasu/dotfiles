@@ -462,9 +462,10 @@ def test_session_backup_keeps_only_user_text_in_own_checkpoint(tmp_path: Path, r
     assert not (tmp_path / f".{other}").exists()
     # 復元時に表示される先頭40行より後ろも保存内容の検査対象。
     saved = (tmp_path / f".{runtime}/checkpoints/latest.md").read_text()
-    assert saved.count("依頼") == 1
-    assert "tool output" not in saved and "reply" not in saved
-    assert run_session_hook("session-resume.sh", runtime, tmp_path, source="compact").count("依頼") == 1
+    restored = run_session_hook("session-resume.sh", runtime, tmp_path, source="compact")
+    for content in (saved, restored):
+        assert content.count("依頼") == 1
+        assert "tool output" not in content and "reply" not in content
 
 
 @pytest.mark.parametrize("runtime", ["claude", "codex"])

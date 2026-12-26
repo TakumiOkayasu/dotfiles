@@ -1771,7 +1771,9 @@ class TestRulesEnforceScanner:
         source = tmp_path / filename
         for length in (45, 46):
             lines = [header] + [statement] * (length - 1 - len(end)) + end
-            source.write_text("\n".join(lines) + "\nother = 0\n")
+            if filename == "app.js":
+                lines.append("const other = 0;")
+            source.write_text("\n".join(lines) + "\n")
             result = self._scan(tmp_path)
             assert result.returncode == (0 if length == 45 else 2), result.stderr
             if length == 46:
