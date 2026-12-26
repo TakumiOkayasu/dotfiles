@@ -306,15 +306,19 @@ class TestQcdRouteUpdates(unittest.TestCase):
         release = {"tag_name": "v2.1.100", "draft": False, "prerelease": False}
         fetch = MODULE["fetch_claude_candidates"]
         calls = []
+        response = HTTPError("https://example.invalid/effort", 403, "Forbidden", None, None)
+        self.addCleanup(response.close)
 
         def read_text(url):
             calls.append(url)
             if url.endswith("/CHANGELOG.md"):
                 return MODELS
-            raise HTTPError(url, 403, "Forbidden", None, None)
+            raise response
 
         with patch.dict(fetch.__globals__["CODEX"], {"read_json": lambda url: ({"sha": "a" * 40} if url.endswith("/commits/main") else release), "read_text": read_text}):
             candidates, source, effort_source = fetch()
+            self.assertTrue(response.closed)
+            self.assertIsNone(effort_source)
             self.assertEqual(source, calls[0])
             self.assertIn("/v2.1.100/CHANGELOG.md", source)
             self.assertEqual(candidates["sonnet"], ("claude-sonnet-9-3", None))
