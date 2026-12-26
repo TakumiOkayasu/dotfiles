@@ -402,17 +402,25 @@ def committed_diff(root: Path, start: str, head: str) -> str:
     return diff + '\n'
 
 
+def clear_checkpoint(state: dict) -> None:
+    # Stop の応答検査とは順不同。成功の有無だけを次の依頼か SessionEnd まで残す。
+    tested = state.get('tested') is True
+    state.clear()
+    if tested:
+        state['tested'] = True
+
+
 def checkpoint(state: dict, files: dict) -> None:
     if state.pop('missing_checks', False):
         warn_missing_checks()
     if not files:
         if not state.get('tracked'):
-            state.clear()
+            clear_checkpoint(state)
         return
     changes = transitions(state, files)
     if changes == state.get('tracked', {}):
         if not changes and not state.get('pending'):
-            state.clear()
+            clear_checkpoint(state)
         return
     state.pop('previously_reviewed', None)
     state['tracked'] = changes
@@ -588,6 +596,28 @@ def review_job(path: Path, runtime: str, root: Path, event: str, cmd: str) -> in
         return review_pr(path, worker, state, runtime, root, cmd)
 
 
+def project_root(directory: str | Path) -> Path:
+    cwd = Path(directory).resolve()
+    return next((p for p in (cwd, *cwd.parents) if (p / '.git').exists()), cwd)
+
+
+def session_path(runtime: str, session: str, root: Path) -> Path:
+    key = hashlib.sha256(json.dumps([runtime, session, str(root)]).encode()).hexdigest()
+    return Path.home() / '.cache/dotfiles/tdd-review' / key
+
+
+def has_test_evidence(event: dict, runtime: str, tools: list[dict]) -> bool:
+    if tools:
+        return transcript_passed(tools)
+    if not event.get('session_id') or not event.get('cwd'):
+        return False
+    path = session_path(runtime, event['session_id'], project_root(event['cwd']))
+    if not path.is_file():
+        return False
+    with locked_state(path) as state:
+        return state.get('tested') is True
+
+
 def main(runtime: str, *, design_only: bool) -> int:
     event = json.load(sys.stdin)
     session = event.get('session_id')
@@ -599,10 +629,9 @@ def main(runtime: str, *, design_only: bool) -> int:
     cwd = Path(event['cwd']).resolve()
     if cwd.name.startswith('tdd-review-worker-') and event['hook_event_name'] == 'UserPromptSubmit':
         return 0
-    root = next((p for p in (cwd, *cwd.parents) if (p / '.git').exists()), cwd)
-    key = hashlib.sha256(json.dumps([runtime, session, str(root)]).encode()).hexdigest()
-    directory = Path.home() / '.cache/dotfiles/tdd-review'
-    path = directory / key
+    root = project_root(cwd)
+    path = session_path(runtime, session, root)
+    directory = path.parent
     name = event['hook_event_name']
     tool = event.get('tool_name')
     args = event.get('tool_input') or {}
@@ -636,8 +665,6 @@ def main(runtime: str, *, design_only: bool) -> int:
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1:] == ['check-transcript']:
-            sys.exit(0 if transcript_passed(json.load(sys.stdin)) else 1)
         sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else 'codex', design_only=sys.argv[2:] == ['design']))
     except REVIEW_ERRORS as error:  # A failed hook must return a blocking exit status.
         sys.exit(block(f'独立審査未完了。{error}'))

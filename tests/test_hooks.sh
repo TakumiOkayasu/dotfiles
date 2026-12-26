@@ -358,11 +358,11 @@ export CLAUDE_HOOK_TEST_MODE=1
 
 echo ""
 # ============================================================
-# Stop hooks: sycophancy-check.sh / completion-claim-check.sh
-# exit code でなく stdout の出力内容で判定する
+# Stop hooks: response-check.py
+# 起動の成功と stdout の警告内容の両方を確認する
 # ============================================================
 echo ""
-echo "=== sycophancy-check.sh / completion-claim-check.sh (Stop) ==="
+echo "=== response-check.py (Stop) ==="
 echo ""
 
 # Stop hook の stdout 内容を検証するヘルパ
@@ -373,9 +373,12 @@ run_output_test() {
     _tf=$(mktemp)
     printf '%s\n' "$_jsonl" > "$_tf"
     _input=$(printf '{"hook_event_name":"Stop","transcript_path":"%s","stop_hook_active":%s,"cwd":"/workspace"}' "$_tf" "$_stop_active")
-    _out=$(printf '%s' "$_input" | "$_hook" 2>/dev/null)
+    _exit=0
+    _out=$(printf '%s' "$_input" | "$_hook" 2>/dev/null) || _exit=$?
     rm -f "$_tf"
-    if [ -z "$_expect" ]; then
+    if [ "$_exit" -ne 0 ]; then
+        printf "  FAIL: %s (exit=%d)\n" "$_desc" "$_exit"; FAIL=$((FAIL + 1))
+    elif [ -z "$_expect" ]; then
         if [ -z "$_out" ]; then
             printf "  PASS: %s\n" "$_desc"; PASS=$((PASS + 1))
         else
@@ -389,35 +392,36 @@ run_output_test() {
     fi
 }
 
-SYCO="${HOOK_DIR}/sycophancy-check.sh"
-COMP="${HOOK_DIR}/completion-claim-check.sh"
+check_response() {
+    "$HOOK_DIR/run-python.sh" response-check.py claude
+}
 USER_LINE='{"type":"user","message":{"role":"user","content":"レビューして"},"isSidechain":false}'
 
 echo "--- sycophancy: 追従句検出 ---"
-run_output_test "おっしゃる通り → 警告" "$SYCO" \
+run_output_test "おっしゃる通り → 警告" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"おっしゃる通りです。直します。\"}]},\"isSidechain\":false}" \
 "おべっか検出"
-run_output_test "You're right → 警告" "$SYCO" \
+run_output_test "You're right → 警告" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"You're right, let me fix it.\"}]},\"isSidechain\":false}" \
 "おべっか検出"
 
 echo "--- sycophancy: 非該当は無警告 ---"
-run_output_test "根拠ある応答 → 無警告" "$SYCO" \
+run_output_test "根拠ある応答 → 無警告" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"3点指摘します。1つ目は型定義です。\"}]},\"isSidechain\":false}" \
 ""
 
 echo "--- completion: テスト痕跡なし完了報告 → 警告 ---"
-run_output_test "完了報告+テストなし → 警告" "$COMP" \
+run_output_test "完了報告+テストなし → 警告" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]},\"isSidechain\":false}" \
 "完了報告チェック"
 
 echo "--- completion: テスト結果を実行IDで照合 ---"
 check_completion() {
-    run_output_test "$1" "$COMP" \
+    run_output_test "$1" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"$2\"}}]}}
 {\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$3\",\"is_error\":$4}]}}
@@ -431,23 +435,23 @@ check_completion "別の実行の成功 → 警告" "pytest" call2 false "完了
 check_completion "成否不明 → 警告" "pytest" call1 null "完了報告チェック"
 
 echo "--- completion: 完了報告なし → 許可 ---"
-run_output_test "完了報告なし → 無出力" "$COMP" \
+run_output_test "完了報告なし → 無出力" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"次の手順を検討します。\"}]},\"isSidechain\":false}" \
 ""
 
 echo "--- completion: 偽陽性回避 (案A: できました単独は拾わない) ---"
-run_output_test "実証できました → 無出力 (誤検知回避)" "$COMP" \
+run_output_test "実証できました → 無出力 (誤検知回避)" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"gitignore の出典を実証できました。\"}]},\"isSidechain\":false}" \
 ""
-run_output_test "実装できました+テストなし → 警告 (限定形)" "$COMP" \
+run_output_test "実装できました+テストなし → 警告 (限定形)" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"機能を実装できました。\"}]},\"isSidechain\":false}" \
 "完了報告チェック"
 
 echo "--- completion: ハーネス注入行を実ユーザー誤判定しない (root cause 回帰) ---"
-run_output_test "task-notification で区間が切れない → 無出力" "$COMP" \
+run_output_test "task-notification で区間が切れない → 無出力" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"./scripts/test\"}}]},\"isSidechain\":false}
 {\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call1\",\"is_error\":false}]}}
@@ -456,7 +460,7 @@ run_output_test "task-notification で区間が切れない → 無出力" "$COM
 ""
 
 echo "--- completion: ループ防止 (stop_hook_active=true) → 許可 ---"
-run_output_test "stop_hook_active → 無出力" "$COMP" \
+run_output_test "stop_hook_active → 無出力" check_response \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]},\"isSidechain\":false}" \
 "" "true"
@@ -523,7 +527,7 @@ printf '%s\n' 'manual checkpoint marker' > "$_checkpoint_dir/.claude/checkpoints
 for _source in resume compact startup clear; do
     TOTAL=$((TOTAL + 1))
     _input=$(printf '{"cwd":"%s","source":"%s"}' "$_checkpoint_dir" "$_source")
-    _output=$(printf '%s\n' "$_input" | "$HOOK_DIR/session-resume.sh")
+    _output=$(printf '%s\n' "$_input" | "$HOOK_DIR/session-resume.sh" claude)
     _ok=0
     case "$_source:$_output" in
         resume:*'manual checkpoint marker'*|compact:*'manual checkpoint marker'*) _ok=1 ;;
@@ -537,9 +541,9 @@ for _source in resume compact startup clear; do
 done
 printf '%s\n' '## 現在のタスク' '- [ ] compact progress marker' > "$_checkpoint_dir/.claude/progress.md"
 _input=$(printf '{"cwd":"%s","trigger":"manual"}' "$_checkpoint_dir")
-printf '%s\n' "$_input" | "$HOOK_DIR/pre-compact-backup.sh"
+printf '%s\n' "$_input" | "$HOOK_DIR/pre-compact-backup.sh" claude
 _input=$(printf '{"cwd":"%s","source":"compact"}' "$_checkpoint_dir")
-_output=$(printf '%s\n' "$_input" | "$HOOK_DIR/session-resume.sh")
+_output=$(printf '%s\n' "$_input" | "$HOOK_DIR/session-resume.sh" claude)
 TOTAL=$((TOTAL + 1))
 case "$_output" in
     *'Pre-Compact Backup'*'compact progress marker'*)

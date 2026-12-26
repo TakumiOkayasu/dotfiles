@@ -61,6 +61,11 @@ EOF_RULE
 # Coding Conventions
 strict equality
 EOF_RULE
+    cat > "$rules_dir/simple-engineering.md" <<'EOF_RULE'
+<!-- simple-engineering-invariants:start -->
+Confirm the source before editing.
+<!-- simple-engineering-invariants:end -->
+EOF_RULE
 }
 
 run_rules_checksum_stability_test() {
@@ -82,7 +87,7 @@ run_rules_checksum_stability_test() {
     without_plugin=$(grep '^checksum=' "$wd/repo/codex_tmp/.codex_rules_loaded" | head -n 1)
     printf '%s\n' "$tool_input" | env HOME="$wd/home" PLUGIN_ROOT="$wd/plugin" "$HOOK_DIR/rules-guard.sh" >/dev/null || actual_exit=$?
 
-    if [ "$actual_exit" -eq 0 ] && [ "$with_plugin" = "$without_plugin" ]; then
+    if [ "$actual_exit" -eq 0 ] && [ -n "$with_plugin" ] && [ "$with_plugin" = "$without_plugin" ]; then
         printf "  PASS: rules checksum stable across plugin/home/repo mirrors\n"
         PASS=$((PASS + 1))
     else

@@ -117,10 +117,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/primary-source-check.sh\""
-          },
-          {
-            "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" tdd-review.py claude || exit 2"
           },
           {
@@ -135,11 +131,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/sycophancy-check.sh\""
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/completion-claim-check.sh\""
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" response-check.py claude"
           },
           {
             "type": "command",
@@ -169,8 +161,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/pre-compact-backup.sh\"",
-            "async": true
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/pre-compact-backup.sh\" claude",
+            "timeout": 30
           }
         ]
       }
@@ -180,11 +172,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-start-reminder.sh\""
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-start-reminder.sh\" claude"
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-resume.sh\""
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-resume.sh\" claude"
           },
           {
             "type": "command",
@@ -197,16 +189,6 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/rules-inject.sh\" claude || exit 2"
-          }
-        ]
-      },
-      {
-        "matcher": "startup|resume",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-start-notes-loader.sh\"",
-            "timeout": 5
           }
         ]
       }

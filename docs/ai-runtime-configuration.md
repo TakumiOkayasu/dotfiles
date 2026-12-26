@@ -11,7 +11,7 @@
 | フックの呼び出し | `settings.json` から直接実行 | `config.toml` から主に `hook-dispatcher.sh` を経由 |
 | 管理者権限と秘密情報の検査 | 違反時は終了コード2。秘密情報の警告は標準出力 | 同じ検査で終了コード2。警告は標準エラー出力 |
 | セッション開始 | DockerとGitの状態は該当時に各1回表示。一次ソースの確認も1回表示 | 同左 |
-| 実装依頼 | `rules-inject.sh` で必須ルールを表示し、一次ソースの確認事項も表示 | `rules-inject.sh` で必須ルールを表示 |
+| 実装依頼 | `rules-inject.sh` で一次ソースの確認を含む必須ルールを表示 | 同左 |
 | .envの検査 | Bash、Read、Edit、Write、MultiEdit | 左記に加えてパッチの変更元と移動先 |
 | main/masterでのコード変更 | 拒否して作業ブランチに誘導 | 同左 |
 
@@ -32,7 +32,16 @@ Bashはコマンド文字列を調べるため、展開後のパスまでは判�
 
 旧 `env-file-protect.sh` と `main-branch-code-warning.sh` を直接登録している場合は、再配置時に新しい登録へ切り替える。
 
-セッションの保存と復元は、記録形式や読み込む範囲が異なるため分けている。
+## セッションの保存と応答の確認
+
+保存と復元には共通のフックを使う。記録は作業ディレクトリの `.claude/` と `.codex/` に分け、別のCLIの記録は読み込まない。
+
+- `PreCompact` で `checkpoints/latest.md` を置き換える。手動で同じファイルに残した内容も上書きする。履歴からは `message.role` が `user` のテキストだけを抽出し、形式が不明なら省く。
+- `SessionStart` で `progress.md` の作業状況を表示する。`resume` と `compact` ではチェックポイントの先頭40行も表示する。`clear` では何も復元しない。
+- `startup` と `resume` では作業ブランチに対応する `notes/` のメモも読む。例えば `work/topic` なら `notes/work-topic.md` を使う。
+
+`Stop` で応答冒頭の追従表現と、テストの成功を確認できない完了報告を警告する。警告は完了を止めない。標準出力の文字列だけで成功とは判定しない。
+最終応答が届かない旧形式のClaude Codeでは履歴を参照する。Claude Codeの失敗ログは専用のイベント形式に依存するため、引き続きClaude Codeだけで記録する。
 
 ## ルールの有効化と変更前の検査
 
@@ -66,12 +75,6 @@ Bashはコマンド文字列を調べるため、展開後のパスまでは判�
 共有するコマンド、ルール、スキル、フックは `common/` にだけ追加する。
 Claude固有の設定、フック、エージェントは `claude/` に追加する。
 未追跡ファイルは生成入力に含めない。
-
-### セッションのチェックポイント
-
-`git commit` / `git push` は Claude の permissions と事前hookで禁止する。利用者が別のターミナルでcommitしても、Claudeのhookは発火しないため、commit後の自動checkpointは提供しない。
-
-文脈を残したい場合は `.claude/progress.md` を更新する。必要なら手動で `.claude/checkpoints/latest.md` に要点を保存できる。`PreCompact` は同じ `latest.md` をバックアップで上書きし、`SessionStart` の `resume` / `compact` 時に先頭40行を読み込む (`startup` / `clear` ではcheckpointを読み込まない)。
 
 ## Codex
 

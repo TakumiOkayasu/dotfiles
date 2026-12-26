@@ -25,6 +25,70 @@ def _runtime_env(home: Path, runtime: str, config: Path) -> dict[str, str]:
     return env
 
 
+def _link_config_info(config: Path, runtime: str) -> Path:
+    script = config / "bin" / f"{runtime}-config-info.sh"
+    generated = ROOT / ".generated/ai-assets"
+    manifest = json.loads((generated / "manifest.json").read_text())
+    required = {
+        f"bin/{script.name}", "bin/config-info.py", "hooks/run-python.sh", "hooks/python-runtime",
+        "hooks/session-start-reminder.sh",
+    }
+    for entry in manifest["targets"][runtime]:
+        destination = entry["destination"].removeprefix(f".{runtime}/")
+        if destination in required:
+            target = config / destination
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(generated / entry["source"])
+    return script
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_session_reminder_reports_once_and_keeps_vendor_update_manual_on_codex(
+    tmp_path: Path, runtime: str, generate_install_time_ai_assets: None,
+) -> None:
+    config = tmp_path / f"{runtime} account"
+    _link_config_info(config, runtime)
+    skill = config / "skills/session-sample/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.touch()
+    for name in ("skills-update.sh", "vendor-skills-update-manual.sh"):
+        updater = config / "bin" / name
+        updater.write_text('#!/bin/sh\necho "update $*"\nexit 1\n')
+        updater.chmod(0o755)
+    result = subprocess.run(
+        [config / "hooks/session-start-reminder.sh", runtime],
+        cwd=tmp_path, env=_runtime_env(tmp_path / "home", runtime, config),
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.count("session-sample") == 1
+    updates = [line for line in result.stdout.splitlines() if line.startswith("update ")]
+    assert updates == (["update --quiet"] if runtime == "claude" else [])
+    assert "main" in result.stdout and "master" in result.stdout
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_session_reminder_does_not_look_outside_runtime_for_missing_cli(
+    tmp_path: Path, runtime: str, generate_install_time_ai_assets: None,
+) -> None:
+    home = tmp_path / "home"
+    config = home / f".{runtime}"
+    hook = config / "hooks/session-start-reminder.sh"
+    hook.parent.mkdir(parents=True)
+    hook.symlink_to(ROOT / ".generated/ai-assets" / runtime / "hooks" / hook.name)
+    name = f"{runtime}-config-info.sh"
+    for directory in (tmp_path / runtime / "bin", home / ".local/bin"):
+        directory.mkdir(parents=True)
+        cli = directory / name
+        cli.write_text("#!/bin/sh\ntouch called\n")
+        cli.chmod(0o755)
+    result = subprocess.run(
+        [hook, runtime], cwd=tmp_path, env={**os.environ, "HOME": str(home)},
+        capture_output=True, text=True, check=True,
+    )
+    assert not (tmp_path / "called").exists()
+    assert str(config / "bin" / name) in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("runtime", ("claude", "codex"))
 @pytest.mark.parametrize("config_mode", ("custom", "unset", "empty"))
 def test_config_info_reads_selected_root(
@@ -38,18 +102,7 @@ def test_config_info_reads_selected_root(
     wrong = other_root / "skills" / "wrong"
     wrong.mkdir(parents=True)
     (wrong / "SKILL.md").write_text("# wrong\n")
-    script = config / "bin" / f"{runtime}-config-info.sh"
-    generated = ROOT / ".generated/ai-assets"
-    manifest = json.loads((generated / "manifest.json").read_text())
-    required = {
-        f"bin/{script.name}", "bin/config-info.py", "hooks/run-python.sh", "hooks/python-runtime",
-    }
-    for entry in manifest["targets"][runtime]:
-        destination = entry["destination"].removeprefix(f".{runtime}/")
-        if destination in required:
-            target = config / destination
-            target.parent.mkdir(exist_ok=True)
-            target.symlink_to(generated / entry["source"])
+    script = _link_config_info(config, runtime)
     env = _runtime_env(home, runtime, config)
     project_python = tmp_path / "python3"
     project_python.write_text("#!/bin/sh\nexit 91\n")

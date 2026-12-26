@@ -23,23 +23,25 @@ run_python() {
 
 run_hook() {
     _hook="$1"
+    _required="$2"
+    shift 2
     if [ ! -f "${SCRIPT_DIR}/${_hook}" ] || [ ! -x "${SCRIPT_DIR}/${_hook}" ]; then
-        [ "${2:-}" = required ] || return 0
+        [ "$_required" = required ] || return 0
         echo "hook-dispatcher.sh: ${_hook} を実行できません。フックの配置と実行権限を確認してください。" >&2
         exit 2
     fi
 
     if [ -n "$INPUT" ]; then
-        printf '%s\n' "$INPUT" | "${SCRIPT_DIR}/${_hook}"
+        printf '%s\n' "$INPUT" | "${SCRIPT_DIR}/${_hook}" "$@"
     else
-        "${SCRIPT_DIR}/${_hook}"
+        "${SCRIPT_DIR}/${_hook}" "$@"
     fi
     _status=$?
 
     # exit 2 は Codex/Claude hook の明示ブロックとして扱う。
     [ "$_status" -eq 2 ] && exit 2
     if [ "$_status" -ne 0 ]; then
-        if [ "${2:-}" = required ]; then
+        if [ "$_required" = required ]; then
             echo "hook-dispatcher.sh: ${_hook} の検査に失敗しました (終了コード ${_status})。" >&2
             exit 2
         fi
@@ -69,23 +71,21 @@ case "$EVENT" in
         ;;
     user-prompt-submit)
         run_python tdd-review.py
-        CODEX_RULES_CONTEXT_MODE=simple-engineering
-        export CODEX_RULES_CONTEXT_MODE
         run_hook rules-inject.sh required
-        unset CODEX_RULES_CONTEXT_MODE
         ;;
     pre-compact)
-        run_hook pre-compact-backup.sh
+        run_hook pre-compact-backup.sh optional codex
         ;;
     stop)
         run_python rules-enforce.py
+        run_python response-check.py codex
         ;;
     session-start)
         run_hook rules-inject.sh required
-        run_hook session-start-reminder.sh
-        run_hook session-resume.sh
-        run_hook project-environment-check.sh
-        run_hook primary-source-reminder.sh
+        run_hook session-start-reminder.sh optional codex
+        run_hook session-resume.sh optional codex
+        run_hook project-environment-check.sh optional
+        run_hook primary-source-reminder.sh optional
         ;;
     *)
         echo "hook-dispatcher.sh: unknown event: ${EVENT}" >&2

@@ -1064,7 +1064,7 @@ def install_hooks(runtime, config):
     hooks = config / 'hooks'
     hooks.mkdir(parents=True)
     (hooks / 'python-runtime').write_text(f"{sys.executable}\n{sys.version.split()[0]}\n")
-    for name in ('run-python.sh', 'tdd-review.py', 'rules-lib.sh', 'rules-inject.sh', 'rules-guard.sh'):
+    for name in ('run-python.sh', 'tdd-review.py', 'response-check.py', 'rules-lib.sh', 'rules-inject.sh', 'rules-guard.sh'):
         shutil.copy2(ROOT / 'common/hooks' / name, hooks)
     if runtime == 'codex':
         for name in ('command-approval.py', 'command-policy.json'):
