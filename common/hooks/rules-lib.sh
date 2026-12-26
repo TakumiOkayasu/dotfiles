@@ -1,11 +1,29 @@
 #!/bin/sh
-# Shared helpers for Codex markdown rule discovery and checksum calculation.
+# Shared helpers for markdown rule discovery and checksum calculation.
 
-CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+rules_select_runtime() {
+    case "${1:-}" in
+        claude)
+            RULES_RUNTIME=claude
+            RULES_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+            ;;
+        *)
+            RULES_RUNTIME=codex
+            RULES_HOME="${CODEX_HOME:-$HOME/.codex}"
+            ;;
+    esac
+}
+
+# Existing Codex callers, including codex-rules and plugin hooks, pass no runtime.
+rules_select_runtime codex
+
+rules_marker() {
+    printf '%s/%s_tmp/.%s_rules_loaded\n' "$1" "$RULES_RUNTIME" "$RULES_RUNTIME"
+}
 
 rules_inline_dispatcher_registered() {
     _event="$1"
-    _config="${CODEX_HOME}/config.toml"
+    _config="${RULES_HOME}/config.toml"
     [ -f "$_config" ] || return 1
     grep -Fq "hook-dispatcher.sh ${_event}" "$_config" ||
         grep -Fq "hook-dispatcher.sh\\\" ${_event}" "$_config"
@@ -68,22 +86,18 @@ rules_collect_rule_files() {
     # Higher-priority rule locations are registered first. Duplicate basenames
     # are ignored after the first match, so plugin/home/repo mirrors do not
     # change the active checksum.
-    rules_add_rule_dir "$_cwd/.codex/rules" "$_pairs" "$_seen"
-    if [ -n "$_git_root" ] && [ "$_git_root" != "$_cwd" ]; then
-        rules_add_rule_dir "$_git_root/.codex/rules" "$_pairs" "$_seen"
-    fi
-    rules_add_rule_dir "$_cwd/common/rules" "$_pairs" "$_seen"
-    if [ -n "$_git_root" ] && [ "$_git_root" != "$_cwd" ]; then
-        rules_add_rule_dir "$_git_root/common/rules" "$_pairs" "$_seen"
-    fi
-    rules_add_rule_dir "$_cwd/codex/rules" "$_pairs" "$_seen"
-    if [ -n "$_git_root" ] && [ "$_git_root" != "$_cwd" ]; then
-        rules_add_rule_dir "$_git_root/codex/rules" "$_pairs" "$_seen"
-    fi
-    rules_add_rule_dir "${CODEX_HOME}/rules" "$_pairs" "$_seen"
+    for _relative in ".$RULES_RUNTIME/rules" "common/rules" "$RULES_RUNTIME/rules"; do
+        rules_add_rule_dir "$_cwd/$_relative" "$_pairs" "$_seen"
+        if [ -n "$_git_root" ] && [ "$_git_root" != "$_cwd" ]; then
+            rules_add_rule_dir "$_git_root/$_relative" "$_pairs" "$_seen"
+        fi
+    done
+    rules_add_rule_dir "$RULES_HOME/rules" "$_pairs" "$_seen"
     [ -n "$_code_root" ] && rules_add_rule_dir "$_code_root/../common/rules" "$_pairs" "$_seen"
     [ -n "$_code_root" ] && rules_add_rule_dir "$_code_root/rules" "$_pairs" "$_seen"
-    [ -n "${PLUGIN_ROOT:-}" ] && rules_add_rule_dir "${PLUGIN_ROOT}/rules" "$_pairs" "$_seen"
+    if [ "$RULES_RUNTIME" = codex ] && [ -n "${PLUGIN_ROOT:-}" ]; then
+        rules_add_rule_dir "${PLUGIN_ROOT}/rules" "$_pairs" "$_seen"
+    fi
 
     sort "$_pairs" | awk -F '	' '{print $2}' > "$_out"
     rm -rf "$_state"

@@ -5,15 +5,16 @@ INPUT=""
 [ ! -t 0 ] && INPUT=$(cat)
 SCRIPT_DIR=$(dirname "$0")
 SCRIPT_DIR=$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -P) || SCRIPT_DIR=$(dirname "$0")
-CODEX_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd -P || echo "")
+RULES_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd -P || echo "")
 RULES_LIB="${SCRIPT_DIR}/rules-lib.sh"
 if [ -f "$RULES_LIB" ]; then
     # SC1090: RULES_LIB は実行時に解決する動的パス
     # shellcheck disable=SC1090
     . "$RULES_LIB"
+    rules_select_runtime "${1:-}"
 else
     echo "[rules-guard] ERROR: rules-lib.sh not found" >&2
-    exit 1
+    exit 2
 fi
 
 if [ "${1:-}" = "--skip-if-inline" ] && rules_inline_dispatcher_registered "pre-tool-use"; then
@@ -55,24 +56,32 @@ esac
 [ "${MUTATING:-0}" = "1" ] || exit 0
 
 FILES_TMP=$(rules_mktemp_file guard-files)
-rules_collect_rule_files "$CWD" "$FILES_TMP" "$CODEX_ROOT"
+rules_collect_rule_files "$CWD" "$FILES_TMP" "$RULES_ROOT"
 [ ! -s "$FILES_TMP" ] && { rm -f "$FILES_TMP"; exit 0; }
 
 CHECKSUM=$(rules_checksum_file_list "$FILES_TMP")
-MARKER="$CWD/codex_tmp/.codex_rules_loaded"
+MARKER=$(rules_marker "$CWD")
+
+block_mutation() {
+    echo "[rules-guard] BLOCK: $1" >&2
+    if [ "$RULES_RUNTIME" = claude ]; then
+        echo "実装・修正内容を明示して、もう一度依頼してください。" >&2
+    else
+        # shellcheck disable=SC2016
+        echo 'Use $rules-required.' >&2
+    fi
+    rm -f "$FILES_TMP"
+    exit 2
+}
 
 if [ ! -f "$MARKER" ]; then
-    echo "[rules-guard] BLOCK: rules are not active for this worktree. Submit \$rules-required or restart Codex so rules-inject can run." >&2
-    rm -f "$FILES_TMP"; exit 2
+    block_mutation "rules are not active for this worktree."
 fi
 if ! grep -Eq '^(mode=full|mode=enforced)$' "$MARKER" 2>/dev/null; then
-    echo "[rules-guard] BLOCK: only core rules are active; enforced rules are required before mutation. Use \$rules-required." >&2
-    rm -f "$FILES_TMP"; exit 2
+    block_mutation "only core rules are active; enforced rules are required before mutation."
 fi
 if ! grep -q "^checksum=$CHECKSUM$" "$MARKER" 2>/dev/null; then
-    echo "[rules-guard] BLOCK: rules changed after activation. Re-run \$rules-required before modifying files." >&2
-    echo "expected checksum: $CHECKSUM" >&2
-    rm -f "$FILES_TMP"; exit 2
+    block_mutation "rules changed after activation. Expected checksum: $CHECKSUM"
 fi
 
 rm -f "$FILES_TMP"

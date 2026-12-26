@@ -11,7 +11,7 @@
 | フックの呼び出し | `settings.json` から直接実行 | `config.toml` から主に `hook-dispatcher.sh` を経由 |
 | 管理者権限と秘密情報の検査 | 違反時は終了コード2。秘密情報の警告は標準出力 | 同じ検査で終了コード2。警告は標準エラー出力 |
 | セッション開始 | DockerとGitの状態は該当時に各1回表示。一次ソースの確認も1回表示 | 同左 |
-| 実装依頼 | `primary-source-check.sh` で確認事項を表示 | `rules-inject.sh` で必須ルールを表示 |
+| 実装依頼 | `rules-inject.sh` で必須ルールを表示し、一次ソースの確認事項も表示 | `rules-inject.sh` で必須ルールを表示 |
 | .envの検査 | Bash、Read、Edit、Write、MultiEdit | 左記に加えてパッチの変更元と移動先 |
 | main/masterでのコード変更 | 警告 | 拒否 |
 
@@ -32,6 +32,21 @@ Bashはコマンド文字列を調べるため、展開後のパスまでは判�
 旧 `env-file-protect.sh` と `main-branch-code-warning.sh` を直接登録している場合は、再配置時に新しい登録へ切り替える。
 
 セッションの保存と復元は、記録形式や読み込む範囲が異なるため分けている。
+
+## ルールの有効化と変更前の検査
+
+両 CLI とも `SessionStart` で基本ルールを有効にし、`UserPromptSubmit` で実装・修正などの依頼に必要なルールを有効にする。
+`rules-guard.sh` は変更を伴う操作の前に、現在のルールと有効化時のチェックサムを比較する。
+未有効、基本ルールのみ、または有効化後にルールが変わった場合は、変更を拒否する。読み取りはこの検査の対象外。
+登録済みの `rules-inject.sh`、`rules-guard.sh`、`rules-lib.sh` が欠けていれば、フックは終了コード 2 を返す。
+
+| CLI | 設定先 | 作業ディレクトリ内の記録 |
+| --- | --- | --- |
+| Claude Code | `CLAUDE_CONFIG_DIR` または `~/.claude` | `claude_tmp/.claude_rules_loaded` |
+| Codex | `CODEX_HOME` または `~/.codex` | `codex_tmp/.codex_rules_loaded` |
+
+記録は CLI 別に管理する。各ルールに目を通したかどうかは判定しない。
+変更が止まった場合は実装・修正内容を明示して依頼し直す。Codex では `$rules-required` も使える。
 
 ## Claude Code
 

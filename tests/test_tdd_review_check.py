@@ -1044,7 +1044,8 @@ def install_hooks(runtime, config):
 
     hooks = config / 'hooks'
     hooks.mkdir(parents=True)
-    shutil.copy2(ROOT / 'common/hooks/tdd-review.py', hooks)
+    for name in ('tdd-review.py', 'rules-lib.sh', 'rules-inject.sh', 'rules-guard.sh'):
+        shutil.copy2(ROOT / 'common/hooks' / name, hooks)
     if runtime == 'codex':
         shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
         for name in ('admin-command-block.sh', 'secret-leak-check.sh', 'file-protection.py'):

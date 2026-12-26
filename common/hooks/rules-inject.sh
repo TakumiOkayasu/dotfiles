@@ -1,21 +1,22 @@
 #!/bin/sh
-# rules-inject.sh - quiet/compact rules activation for Codex.
+# rules-inject.sh - quiet/compact rules activation for Claude Code and Codex.
 # It records the exact rules checksum for hooks and injects only a compact model-visible contract.
-# Applicable markdown rules can be read explicitly with $rules-required.
+# Codex users can read applicable rules explicitly with $rules-required.
 
 INPUT=""
 [ ! -t 0 ] && INPUT=$(cat)
 SCRIPT_DIR=$(dirname "$0")
 SCRIPT_DIR=$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -P) || SCRIPT_DIR=$(dirname "$0")
-CODEX_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd -P || echo "")
+RULES_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd -P || echo "")
 RULES_LIB="${SCRIPT_DIR}/rules-lib.sh"
 if [ -f "$RULES_LIB" ]; then
     # SC1090: RULES_LIB は実行時に解決する動的パス
     # shellcheck disable=SC1090
     . "$RULES_LIB"
+    rules_select_runtime "${1:-}"
 else
     echo "[rules-inject] ERROR: rules-lib.sh not found" >&2
-    exit 1
+    exit 2
 fi
 
 JQ=$(command -v jaq 2>/dev/null || command -v jq 2>/dev/null || echo "")
@@ -91,18 +92,24 @@ emit_simple_engineering_context() {
 }
 
 FILES_TMP=$(rules_mktemp_file inject-files)
-rules_collect_rule_files "$CWD" "$FILES_TMP" "$CODEX_ROOT"
+rules_collect_rule_files "$CWD" "$FILES_TMP" "$RULES_ROOT"
 [ ! -s "$FILES_TMP" ] && { rm -f "$FILES_TMP"; exit 0; }
 
 CHECKSUM=$(rules_checksum_file_list "$FILES_TMP")
 
-MARKER_DIR="$CWD/codex_tmp"
-MARKER="$MARKER_DIR/.codex_rules_loaded"
+MARKER=$(rules_marker "$CWD")
+MARKER_DIR=${MARKER%/*}
 mkdir -p "$MARKER_DIR" 2>/dev/null || true
 TOTAL_BYTES=$(rules_total_bytes "$FILES_TMP")
 MODE="core"
 needs_enforcement && MODE="enforced"
-[ "${CODEX_RULES_FORCE_ENFORCED:-0}" = "1" ] && MODE="enforced"
+if [ "$RULES_RUNTIME" = claude ]; then
+    CONTEXT_MODE=compact
+    [ "$HOOK_EVENT" = UserPromptSubmit ] && CONTEXT_MODE=simple-engineering
+else
+    CONTEXT_MODE="${CODEX_RULES_CONTEXT_MODE:-compact}"
+    [ "${CODEX_RULES_FORCE_ENFORCED:-0}" = "1" ] && MODE="enforced"
+fi
 
 cat > "$MARKER" <<EOF_MARKER
 checksum=$CHECKSUM
@@ -112,7 +119,6 @@ event=$HOOK_EVENT
 EOF_MARKER
 while IFS= read -r f; do printf 'file=%s\n' "$f"; done < "$FILES_TMP" >> "$MARKER"
 
-CONTEXT_MODE="${CODEX_RULES_CONTEXT_MODE:-compact}"
 case "$CONTEXT_MODE" in
     none)
         ;;
@@ -125,12 +131,18 @@ case "$CONTEXT_MODE" in
         fi
         ;;
     *)
-        cat <<EOF_CONTEXT
+        if [ "$RULES_RUNTIME" = claude ]; then
+            printf '[Claude Code rules active: %s]\n' "$MODE"
+            printf 'Mandatory rules checksum: %s\n' "$CHECKSUM"
+            printf '%s\n' '作業に必要なルールを読んでください。マーカーは対象のルールを記録し、既読を保証しません。'
+        else
+            cat <<EOF_CONTEXT
 📚 [Codex rules active: ${MODE}]
 Mandatory rules checksum: ${CHECKSUM}
 Apply RULES_CORE.md and only task-applicable rules selected via RULES_INDEX.md. Deterministic checks run after edits and before final answer.
 Use \$rules-required to read task-applicable rule text. The marker records checksum activation, not read completion.
 EOF_CONTEXT
+        fi
         ;;
 esac
 

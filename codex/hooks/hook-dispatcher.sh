@@ -57,7 +57,7 @@ run_hook() {
 
 case "$EVENT" in
     pre-tool-use)
-        run_hook rules-guard.sh
+        run_hook rules-guard.sh required
         run_hook file-protection.py required
         case "$TOOL_NAME" in
             Bash|"")
@@ -79,7 +79,7 @@ case "$EVENT" in
         run_hook tdd-review.py
         CODEX_RULES_CONTEXT_MODE=simple-engineering
         export CODEX_RULES_CONTEXT_MODE
-        run_hook rules-inject.sh
+        run_hook rules-inject.sh required
         unset CODEX_RULES_CONTEXT_MODE
         ;;
     pre-compact)
@@ -89,7 +89,7 @@ case "$EVENT" in
         run_hook rules-enforce.sh
         ;;
     session-start)
-        run_hook rules-inject.sh
+        run_hook rules-inject.sh required
         run_hook session-start-reminder.sh
         run_hook session-resume.sh
         run_hook project-environment-check.sh

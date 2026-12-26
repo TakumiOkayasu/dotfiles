@@ -193,28 +193,32 @@ def test_registered_hook_runs_from_selected_root(tmp_path: Path, runtime: str) -
     assert result.stdout == ("selected:\n" if runtime == "claude" else "selected:pre-tool-use\n")
 
 
-def test_rules_discovery_uses_codex_home_and_keeps_project_priority(tmp_path: Path) -> None:
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_rules_discovery_uses_selected_root_and_keeps_project_priority(tmp_path: Path, runtime: str) -> None:
     home = tmp_path / "home"
-    config = tmp_path / "codex account"
+    config = tmp_path / f"{runtime} account"
     project = tmp_path / "project"
-    for directory, content in ((config / "rules", "selected"), (home / ".codex/rules", "wrong"), (project / ".codex/rules", "project")):
+    project_rules = project / f".{runtime}/rules"
+    for directory in (config / "rules", home / f".{runtime}/rules", project_rules):
         directory.mkdir(parents=True)
-        (directory / "sample.md").write_text(content)
-    command = '. "$1"; rules_collect_rule_files "$2" "$3"; cat "$3"'
-    output = tmp_path / "rules.txt"
-    result = subprocess.run(
-        ["sh", "-c", command, "sh", str(ROOT / "codex/hooks/rules-lib.sh"), str(project), str(output)],
-        env=_runtime_env(home, "codex", config), capture_output=True, text=True, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [str(project / ".codex/rules/sample.md")]
-    (project / ".codex/rules/sample.md").unlink()
-    result = subprocess.run(
-        ["sh", "-c", command, "sh", str(ROOT / "codex/hooks/rules-lib.sh"), str(project), str(output)],
-        env=_runtime_env(home, "codex", config), capture_output=True, text=True, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [str(config / "rules/sample.md")]
+        (directory / "sample.md").touch()
+    other = "claude" if runtime == "codex" else "codex"
+    (project / f".{other}/rules").mkdir(parents=True)
+    (project / f".{other}/rules/other.md").touch()
+    command = '. "$1"; rules_select_runtime "$2"; rules_collect_rule_files "$3" "$4"; cat "$4"'
+
+    def rules() -> list[str]:
+        result = subprocess.run(
+            ["sh", "-c", command, "sh", str(ROOT / "common/hooks/rules-lib.sh"),
+             runtime, str(project), str(tmp_path / "rules.txt")],
+            env=_runtime_env(home, runtime, config), capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.splitlines()
+
+    assert rules() == [str(project_rules / "sample.md")]
+    (project_rules / "sample.md").unlink()
+    assert rules() == [str(config / "rules/sample.md")]
 
 
 @pytest.mark.parametrize("runtime,relative", (("claude", "skills/qa-nightmare"), ("codex", "agents/qa-nightmare")))
@@ -295,7 +299,7 @@ def test_inline_dispatcher_registration_accepts_quoted_config_template(tmp_path:
     config.mkdir()
     (config / "config.toml").write_bytes((ROOT / "codex/config.toml.template").read_bytes())
     result = subprocess.run(
-        ["sh", "-c", '. "$1"; rules_inline_dispatcher_registered pre-tool-use', "sh", str(ROOT / "codex/hooks/rules-lib.sh")],
+        ["sh", "-c", '. "$1"; rules_inline_dispatcher_registered pre-tool-use', "sh", str(ROOT / "common/hooks/rules-lib.sh")],
         env=_runtime_env(tmp_path / "home", "codex", config), capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stderr
