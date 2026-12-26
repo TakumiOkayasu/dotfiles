@@ -1060,8 +1060,13 @@ def install_hooks(runtime, config):
         for name in ('command-approval.py', 'command-policy.json'):
             shutil.copy2(ROOT / 'common/hooks' / name, hooks)
         shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
-        for name in ('admin-command-block.sh', 'secret-leak-check.sh', 'file-protection.py'):
-            shutil.copy2(ROOT / 'common/hooks' / name, hooks)
+        for name in (
+            'command-guard.sh', 'admin-command-block.sh', 'secret-leak-check.sh', 'file-protection.py',
+            'destructive-command-block.sh', 'docker-build-check.sh', 'language-version-check.sh',
+            'local-command-block.sh',
+        ):
+            source = ROOT / 'common/hooks' / name
+            shutil.copy2(source if source.exists() else ROOT / 'codex/hooks' / name, hooks)
         return tomllib.loads((ROOT / 'codex/config.toml.template').read_text())
     return json.loads((ROOT / 'claude/settings.json').read_text())
 

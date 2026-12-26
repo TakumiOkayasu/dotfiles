@@ -17,7 +17,8 @@
 
 Codexでは配置済みの `${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh` を使う。
 リポジトリ内の `codex/hooks/` だけでは共有フックが揃わない。
-Bash実行前に `admin-command-block.sh` か `secret-leak-check.sh` が欠けている場合、実行できない場合、異常終了した場合は、終了コード2で停止する。
+両CLIともBash実行前に `common/hooks/command-guard.sh` で秘密情報、管理者権限、破壊的操作、ビルド、言語イメージ、ローカル実行を順に検査する。
+入力を解析できないときや、必須の検査が欠けているとき、実行できないとき、異常終了したときは終了コード2で停止する。
 旧 `~/.codex/hooks/primary-source-check.sh` を独自に登録した場合は、再配置前に登録を見直す。
 
 `common/hooks/file-protection.py` でファイル名とブランチを判定する。

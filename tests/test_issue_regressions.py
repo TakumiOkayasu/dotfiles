@@ -344,6 +344,7 @@ def test_commit_policy_has_no_unreachable_checkpoint_hook() -> None:
             for entry in entries
             for hook in entry["hooks"]
         }
+        assert '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/command-guard.sh" || exit 2' in commands
         assert "$HOME/.claude/hooks/commit-checkpoint.sh" not in commands
         assert not (root / "hooks/commit-checkpoint.sh").exists()
         if root == REPO_ROOT / "claude":
@@ -354,8 +355,6 @@ def test_commit_policy_has_no_unreachable_checkpoint_hook() -> None:
             assert "Bash(git commit *)" in settings["permissions"]["deny"]
             assert "Bash(git push *)" in settings["permissions"]["deny"]
         for event, name in (
-            ("PreToolUse", "destructive-command-block.sh"),
-            ("PreToolUse", "docker-build-check.sh"),
             ("PreCompact", "pre-compact-backup.sh"),
             ("SessionStart", "session-resume.sh"),
         ):

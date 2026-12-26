@@ -133,7 +133,7 @@ class TestClaudeHookWiring:
             if entry.get("matcher") == "Bash"
             for hook in entry["hooks"]
         ]
-        assert '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/destructive-command-block.sh"' in pre_tool_commands
+        assert '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/command-guard.sh" || exit 2' in pre_tool_commands
 
         fake_jq = tmp_path / "jq"
         _write_executable(
@@ -1129,7 +1129,7 @@ class TestCodexConfigTemplate:
         assert "mcp_servers" not in data
         assert (
             data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-            == '"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh" pre-tool-use'
+            == '"${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh" pre-tool-use || exit 2'
         )
 
     def test_model_profiles_override_only_model_and_effort(self) -> None:
@@ -1918,7 +1918,7 @@ class TestFreshInstallationReadback:
     def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
         for name in (
             "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
-            "project-environment-check.sh", "primary-source-reminder.sh",
+            "project-environment-check.sh", "primary-source-reminder.sh", "command-guard.sh",
         ):
             source = REPO_ROOT / "common/hooks" / name
             installed = installed_home / f".{runtime}/hooks" / name
@@ -1953,7 +1953,7 @@ class TestFreshInstallationReadback:
         self, installed_home: Path, tmp_path: Path, runtime: str, script: str, command: str, reason: str,
     ) -> None:
         commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", "Bash")
-        entry = script if runtime == "claude" else "hook-dispatcher.sh"
+        entry = "command-guard.sh" if runtime == "claude" else "hook-dispatcher.sh"
         registered, = (line for line in commands if entry in line)
         result = _run_installed_hook(
             installed_home, tmp_path, registered, hook_event_name="PreToolUse",
@@ -2067,6 +2067,14 @@ class TestFreshInstallationReadback:
         assert result.returncode == 2 and "秘密情報" in result.stderr, result.stderr
         assert "synthetic-value" not in result.stdout + result.stderr
 
+    def test_codex_stops_if_dispatcher_is_missing(self, installed_home: Path, tmp_path: Path) -> None:
+        registered, = _installed_hook_commands(installed_home, "codex", "PreToolUse", "Bash")
+        result = _run_installed_hook(
+            tmp_path, tmp_path, registered, hook_event_name="PreToolUse", tool_name="Bash",
+            tool_input={"command": "git status"},
+        )
+        assert result.returncode == 2 and "hook-dispatcher.sh" in result.stderr
+
     def test_claude_stops_if_file_guard_is_missing(self, installed_home: Path, tmp_path: Path) -> None:
         commands = _installed_hook_commands(installed_home, "claude", "PreToolUse", "Read")
         command, = (line for line in commands if "file-protection.py" in line)
@@ -2076,29 +2084,84 @@ class TestFreshInstallationReadback:
         )
         assert result.returncode == 2 and "file-protection.py" in result.stderr
 
-    @pytest.mark.parametrize("name", ["admin-command-block.sh", "secret-leak-check.sh", "file-protection.py"])
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize("name", [
+        "command-guard.sh", "destructive-command-block.sh", "docker-build-check.sh", "language-version-check.sh",
+        "local-command-block.sh", "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
+    ])
     @pytest.mark.parametrize("failure", ["missing", "not-executable", "error"])
-    def test_codex_stops_if_a_shared_guard_is_unavailable(
-        self, installed_home: Path, tmp_path: Path, name: str, failure: str,
+    def test_stops_if_a_required_guard_is_unavailable(
+        self, installed_home: Path, tmp_path: Path, runtime: str, name: str, failure: str,
     ) -> None:
         home = tmp_path / "home"
-        hooks = home / ".codex/hooks"
-        shutil.copytree(installed_home / ".codex/hooks", hooks)
+        hooks = home / f".{runtime}/hooks"
+        shutil.copytree(installed_home / f".{runtime}/hooks", hooks)
         if failure == "missing":
             (hooks / name).unlink()
         elif failure == "not-executable":
             (hooks / name).chmod(0o644)
         else:
             _write_executable(hooks / name, "#!/bin/sh\nexit 1\n")
-        commands = _installed_hook_commands(installed_home, "codex", "PreToolUse", "Bash")
-        registered, = (line for line in commands if "hook-dispatcher.sh" in line)
+        results = [
+            _run_installed_hook(
+                home, tmp_path, command, hook_event_name="PreToolUse", tool_name="Bash",
+                tool_input={"command": "git status"},
+            )
+            for command in _installed_hook_commands(installed_home, runtime, "PreToolUse", "Bash")
+        ]
+        blocked, = [result for result in results if result.returncode]
+        assert blocked.returncode == 2, blocked.stderr
+        # Claude は直接呼び出した検査が無言で終了したとき、終了コードだけを変換する。
+        if not (runtime == "claude" and name in {"file-protection.py", "command-guard.sh"} and failure == "error"):
+            assert name in blocked.stderr
+        assert blocked.stdout == ""
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize("payload", [{}, {"command": 1}, {"command": ""}])
+    def test_bash_requires_a_command(
+        self, installed_home: Path, tmp_path: Path, runtime: str, payload: dict,
+    ) -> None:
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", "Bash")
+        entry = "command-guard.sh" if runtime == "claude" else "hook-dispatcher.sh"
+        registered, = (line for line in commands if entry in line)
         result = _run_installed_hook(
-            home, tmp_path, registered,
-            hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "git status"},
+            installed_home, tmp_path, registered, hook_event_name="PreToolUse",
+            tool_name="Bash", tool_input=payload,
         )
-        assert result.returncode == 2
-        assert name in result.stderr
-        assert result.stdout == ""
+        assert result.returncode == 2 and result.stderr
+
+    @pytest.mark.parametrize(("tool", "data", "code"), [
+        ("Read", {"file_path": "README.md"}, 0),
+        ("Read", {"file_path": ".env"}, 2),
+        ("Bash", {"command": "git status"}, 2),
+    ])
+    @pytest.mark.parametrize("broken_parser", [False, True])
+    def test_no_shell_parser_only_disables_bash(
+        self, installed_home: Path, tmp_path: Path, tool: str, data: dict, code: int, broken_parser: bool,
+    ) -> None:
+        if broken_parser:
+            _write_executable(tmp_path / "jq", "#!/bin/sh\nexit 1\n")
+        for name in ("dirname", "cat", "python3"):
+            (tmp_path / name).symlink_to(shutil.which(name))
+        registered, = _installed_hook_commands(installed_home, "codex", "PreToolUse", tool)
+        result = subprocess.run(
+            ["/bin/sh", "-c", registered], text=True, capture_output=True, timeout=10,
+            input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": data}),
+            env={"PATH": str(tmp_path), "HOME": str(installed_home)},
+        )
+        assert result.returncode == code, result.stderr
+        if tool == "Bash":
+            assert "command-guard.sh" in result.stderr
+
+    def test_bash_requires_a_json_parser(self, installed_home: Path, tmp_path: Path) -> None:
+        for name in ("dirname", "cat"):
+            (tmp_path / name).symlink_to(shutil.which(name))
+        guard = installed_home / ".claude/hooks/command-guard.sh"
+        result = subprocess.run(
+            [str(guard)], input='{"tool_input":{"command":"git status"}}', text=True,
+            env={"PATH": str(tmp_path)}, capture_output=True, timeout=10,
+        )
+        assert result.returncode == 2 and "jq" in result.stderr
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_installed_local_command_boundaries(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
@@ -2434,7 +2497,7 @@ class TestFreshInstallationReadback:
     ) -> None:
         if runtime == "claude":
             settings = json.loads((installed_home / ".claude/settings.json").read_text())
-            script = "language-version-check.sh"
+            script = "command-guard.sh"
         else:
             settings = tomllib.loads((installed_home / ".codex/config.toml").read_text())
             script = "hook-dispatcher.sh"
