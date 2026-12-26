@@ -145,10 +145,7 @@ def test_should_reject_manifest_when_code_limit_is_exceeded(
     namespace = runpy.run_path(str(PREFLIGHT))
     with oversized_manifest.open("wb") as manifest_file:
         manifest_file.truncate(namespace["MAX_TRUSTED_MANIFEST_BYTES"] + 1)
-    monkeypatch.setitem(namespace, "TRUSTED_MANIFEST", oversized_manifest)
-    namespace["load_trusted_manifest"].__globals__["TRUSTED_MANIFEST"] = (
-        oversized_manifest
-    )
+    monkeypatch.setitem(namespace["load_trusted_manifest"].__globals__, "TRUSTED_MANIFEST", oversized_manifest)
     error_type = namespace["PreflightError"]
 
     with pytest.raises(error_type) as captured:
@@ -165,10 +162,7 @@ def test_should_reject_manifest_when_artifact_differs_from_typed_source(
     assert len(content) == len(serialized_manifest())
     tampered_manifest.write_bytes(content)
     namespace = runpy.run_path(str(PREFLIGHT))
-    monkeypatch.setitem(namespace, "TRUSTED_MANIFEST", tampered_manifest)
-    namespace["load_trusted_manifest"].__globals__["TRUSTED_MANIFEST"] = (
-        tampered_manifest
-    )
+    monkeypatch.setitem(namespace["load_trusted_manifest"].__globals__, "TRUSTED_MANIFEST", tampered_manifest)
     error_type = namespace["PreflightError"]
 
     with pytest.raises(error_type) as captured:
@@ -177,53 +171,30 @@ def test_should_reject_manifest_when_artifact_differs_from_typed_source(
     assert captured.value.code == "trusted_manifest_mismatch"
 
 
-def test_should_emit_verified_snapshot_when_full_preflight_succeeds(
-    tmp_path: Path,
-) -> None:
-    home = tmp_path / "home"
-    repo = _create_target_repo(tmp_path)
-    runtime_root = _install_runtime(home, "claude")
-
-    result = _run_preflight(home, "claude", repo, "README.md")
-
-    assert result.returncode == 0, result.stderr
-    output = json.loads(result.stdout)
-    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    expected_names = [entry["file"] for entry in manifest["checklists"]]
-    repository_identity = hashlib.sha256(
-        os.fsencode(str(repo.resolve()))
-    ).hexdigest()
-    assert output["repo_provenance"] == {
-        "repository_identity_sha256": repository_identity,
-        "is_canonical_git_root": True,
-        "accepted_sources": [
-            {
-                "path": "README.md",
-                "sha256": hashlib.sha256(
-                    (repo / "README.md").read_bytes()
-                ).hexdigest(),
-                "size_bytes": (repo / "README.md").stat().st_size,
-            }
+def _assert_checklist_output(output: dict, runtime: str) -> None:
+    entries = MANIFEST_SPEC.checklists
+    expected_ids = [item for entry in entries for item in entry.ids]
+    snapshot = output["checklist_snapshot"]
+    sections = snapshot.split("<<<END CHECKLIST>>>\n")
+    assert sections.pop() == ""
+    for section, entry in zip(sections, entries, strict=True):
+        header, body = section.split("\n", 1)
+        assert header == f'<<<CHECKLIST file="{entry.file}">>>'
+        canonical = (CHECKLIST_ROOT / entry.file).read_text(encoding="utf-8")
+        assert body == canonical.removesuffix("\n") + "\n"
+    provenance = output["checklist_provenance"]
+    assert all(entry["is_structure_valid"] is True for entry in provenance["checklists"])
+    assert provenance == {
+        "runtime": runtime,
+        "manifest_sha256": hashlib.sha256(MANIFEST.read_bytes()).hexdigest(),
+        "checklists": [
+            {"file": entry.file, "sha256": entry.sha256, "is_structure_valid": True}
+            for entry in entries
         ],
+        "expected_ids": expected_ids,
+        "expected_ids_sha256": hashlib.sha256(json.dumps(expected_ids, separators=(",", ":")).encode()).hexdigest(),
+        "snapshot_sha256": hashlib.sha256(snapshot.encode()).hexdigest(),
     }
-    assert output["checklist_provenance"]["runtime"] == "claude"
-    checklist_entries = output["checklist_provenance"]["checklists"]
-    assert [entry["file"] for entry in checklist_entries] == expected_names
-    assert all(
-        set(entry) == {"file", "sha256", "is_structure_valid"}
-        for entry in checklist_entries
-    )
-    assert all(
-        entry["is_structure_valid"] is True
-        for entry in output["checklist_provenance"]["checklists"]
-    )
-    assert output["checklist_snapshot"].startswith(
-        '<<<CHECKLIST file="auth-bypass.md">>>\n'
-    )
-    assert output["checklist_snapshot"].endswith("<<<END CHECKLIST>>>\n")
-    assert str(repo.resolve()) not in result.stdout
-    assert str(runtime_root) not in result.stdout
-    assert str(MANIFEST) not in result.stdout
 
 
 def test_should_match_full_provenance_when_source_only_has_no_runtime(
@@ -259,16 +230,18 @@ def test_should_match_full_provenance_when_source_only_has_no_runtime(
             "accepted_sources": expected_sources,
         },
     }
-    assert str(repo.resolve()) not in source_only_result.stdout
-    assert "checklist_snapshot" not in source_only_output
-    assert "checklist_provenance" not in source_only_output
-
-    _install_runtime(home, "claude")
-    full = _run_preflight(home, "claude", repo, "README.md")
-    assert full.returncode == 0, full.stderr
-    assert json.loads(full.stdout)["repo_provenance"] == (
-        source_only_output["repo_provenance"]
-    )
+    for runtime in ("claude", "codex"):
+        runtime_home = home / runtime
+        _install_runtime(runtime_home, runtime)
+        full = _run_preflight(runtime_home, runtime, repo, "README.md")
+        assert full.returncode == 0, full.stderr
+        output = json.loads(full.stdout)
+        assert output["schema_version"] == MANIFEST_SPEC.schema_version
+        assert output["mode"] == "full"
+        assert output["repo_provenance"] == source_only_output["repo_provenance"]
+        _assert_checklist_output(output, runtime)
+        for private_path in (home, repo.resolve(), MANIFEST):
+            assert str(private_path) not in full.stdout + full.stderr
 
 
 def test_should_reject_source_when_file_exceeds_manifest_limit(
@@ -290,21 +263,6 @@ def test_should_reject_source_when_file_exceeds_manifest_limit(
         "message": "source exceeds manifest size limit: README.md",
     }
     assert result.stdout == ""
-
-
-def test_should_hide_runtime_root_when_codex_runtime_is_selected(
-    tmp_path: Path,
-) -> None:
-    home = tmp_path / "home"
-    repo = _create_target_repo(tmp_path)
-    runtime_root = _install_runtime(home, "codex")
-
-    result = _run_preflight(home, "codex", repo, "README.md")
-
-    assert result.returncode == 0, result.stderr
-    output = json.loads(result.stdout)
-    assert output["checklist_provenance"]["runtime"] == "codex"
-    assert str(runtime_root) not in result.stdout
 
 
 def test_should_require_runtime_manifest_when_full_preflight_runs(
@@ -386,15 +344,8 @@ def test_should_reject_source_when_relative_path_is_unsafe(
     _install_runtime(home, "claude")
     (repo / "docs").mkdir()
     (repo / "ignored.txt").write_text("ignored\n", encoding="utf-8")
-    (repo / "credentials.json").write_text("do not read\n", encoding="utf-8")
-    (repo / "api-token.txt").write_text("do not read\n", encoding="utf-8")
-    (repo / ".netrc").write_text("do not read\n", encoding="utf-8")
-    (repo / ".npmrc").write_text("do not read\n", encoding="utf-8")
-    (repo / ".pypirc").write_text("do not read\n", encoding="utf-8")
-    (repo / "api_key.txt").write_text("do not read\n", encoding="utf-8")
-    (repo / "credentials.yaml").write_text("do not read\n", encoding="utf-8")
-    (repo / "secrets.json").write_text("do not read\n", encoding="utf-8")
-    (repo / "server.pem").write_text("do not read\n", encoding="utf-8")
+    if expected_code == "source_secret_bearing" and requested != ".git/config":
+        (repo / requested).write_text("do not read\n", encoding="utf-8")
     (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
 
     result = _run_preflight(home, "claude", repo, requested)
@@ -456,8 +407,10 @@ def test_should_reject_source_when_canonical_alias_is_gitignored(
     )
 
     assert result.returncode == 2
-    assert json.loads(result.stderr)["error"]["code"] == "source_gitignored"
-    assert "QA_NIGHTMARE_IGNORED_SENTINEL" not in result.stderr
+    assert result.stdout == ""
+    assert json.loads(result.stderr) == {
+        "error": {"code": "source_gitignored", "message": "gitignored source rejected: alias/facts.md"}
+    }
 
 
 def test_should_batch_gitignore_candidates_when_sources_are_validated(
@@ -466,66 +419,28 @@ def test_should_batch_gitignore_candidates_when_sources_are_validated(
     repo = _create_target_repo(tmp_path)
     (repo / "facts.md").write_text("verified facts\n", encoding="utf-8")
     namespace = runpy.run_path(str(PREFLIGHT))
-    gitignore_calls: list[tuple[list[str], bytes]] = []
+    gitignore_calls = []
+    run = subprocess.run
 
-    def no_ignored_candidates(
-        command: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[bytes]:
-        gitignore_calls.append((command, kwargs["input"]))
-        return subprocess.CompletedProcess(command, 1, stdout=b"", stderr=b"")
+    def observe_git(command, **kwargs):
+        gitignore_calls.append((command[-3:], kwargs["input"]))
+        return run(command, **kwargs)
 
-    monkeypatch.setattr(namespace["subprocess"], "run", no_ignored_candidates)
+    monkeypatch.setattr(subprocess, "run", observe_git)
+    sources = ["README.md", "facts.md"]
+    result = namespace["validate_sources"](MANIFEST_SPEC, repo, sources)
+    assert [entry["path"] for entry in result] == sources
+    check = ["check-ignore", "--stdin", "-z"]
+    assert gitignore_calls == [(check, b"README.md\0facts.md\0")]
 
-    result = namespace["validate_sources"](
-        MANIFEST_SPEC,
-        repo,
-        ["README.md", "facts.md"],
-    )
-
-    assert [entry["path"] for entry in result] == ["README.md", "facts.md"]
-    assert len(gitignore_calls) == 1
-    command, candidates = gitignore_calls[0]
-    assert command[-3:] == ["check-ignore", "--stdin", "-z"]
-    assert candidates.split(b"\0") == [b"README.md", b"facts.md", b""]
-
-
-def test_should_map_requested_source_when_canonical_alias_is_gitignored(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = _create_target_repo(tmp_path)
-    canonical_parent = repo / "canonical"
-    canonical_parent.mkdir()
-    (canonical_parent / "facts.md").write_text("ignored facts\n", encoding="utf-8")
-    (repo / "alias").symlink_to(canonical_parent, target_is_directory=True)
-    namespace = runpy.run_path(str(PREFLIGHT))
-    calls = 0
-
-    def canonical_is_ignored(
-        command: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[bytes]:
-        nonlocal calls
-        calls += 1
-        assert kwargs["input"] == b"canonical/facts.md\0"
-        return subprocess.CompletedProcess(
-            command,
-            0,
-            stdout=b"canonical/facts.md\0",
-            stderr=b"",
-        )
-
-    monkeypatch.setattr(namespace["subprocess"], "run", canonical_is_ignored)
-    error_type = namespace["PreflightError"]
-
-    with pytest.raises(error_type) as captured:
-        namespace["validate_sources"](
-            MANIFEST_SPEC,
-            repo,
-            ["alias/facts.md"],
-        )
-
-    assert captured.value.code == "source_gitignored"
-    assert str(captured.value) == "gitignored source rejected: alias/facts.md"
-    assert calls == 1
+    (repo / "canonical").mkdir()
+    (repo / "canonical/facts.md").write_text("ignored facts\n", encoding="utf-8")
+    (repo / "alias").symlink_to("canonical", target_is_directory=True)
+    (repo / ".gitignore").write_text("canonical/\n", encoding="utf-8")
+    gitignore_calls.clear()
+    with pytest.raises(namespace["PreflightError"], match="gitignored source rejected: alias/facts.md"):
+        namespace["validate_sources"](MANIFEST_SPEC, repo, ["alias/facts.md"])
+    assert gitignore_calls == [(check, b"canonical/facts.md\0")]
 
 
 def test_should_fail_closed_when_batched_gitignore_errors(
@@ -553,6 +468,14 @@ def test_should_fail_closed_when_batched_gitignore_errors(
     assert "fatal" not in str(captured.value)
 
 
+def _assert_rejected_content(result: subprocess.CompletedProcess[str]) -> None:
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert json.loads(result.stderr) == {
+        "error": {"code": "source_secret_content", "message": "secret-bearing source content rejected: README.md"}
+    }
+
+
 def test_should_reject_without_exposure_when_source_contains_secret(
     tmp_path: Path,
 ) -> None:
@@ -566,13 +489,7 @@ def test_should_reject_without_exposure_when_source_contains_secret(
 
     result = _run_preflight(home, "claude", repo, "README.md")
 
-    assert result.returncode == 2
-    assert json.loads(result.stderr)["error"] == {
-        "code": "source_secret_content",
-        "message": "secret-bearing source content rejected: README.md",
-    }
-    assert "QA_NIGHTMARE_SECRET_SENTINEL" not in result.stdout
-    assert "QA_NIGHTMARE_SECRET_SENTINEL" not in result.stderr
+    _assert_rejected_content(result)
 
 
 @pytest.mark.parametrize(
@@ -662,10 +579,7 @@ def test_should_reject_without_exposure_when_secret_is_assigned(
         home, "claude", repo, "README.md", is_source_only=True
     )
 
-    assert result.returncode == 2
-    assert json.loads(result.stderr)["error"]["code"] == "source_secret_content"
-    assert "QA_NIGHTMARE_SECRET_SENTINEL" not in result.stdout
-    assert "QA_NIGHTMARE_SECRET_SENTINEL" not in result.stderr
+    _assert_rejected_content(result)
 
 
 def test_should_reject_before_reading_when_sources_are_duplicated(
