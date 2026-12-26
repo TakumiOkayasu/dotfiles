@@ -26,7 +26,9 @@ def _runtime_env(home: Path, runtime: str, config: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("runtime", ("claude", "codex"))
 @pytest.mark.parametrize("config_mode", ("custom", "unset", "empty"))
-def test_config_info_reads_selected_root(tmp_path: Path, runtime: str, config_mode: str) -> None:
+def test_config_info_reads_selected_root(
+    tmp_path: Path, runtime: str, config_mode: str, generate_install_time_ai_assets: None,
+) -> None:
     home = tmp_path / "home"
     config = tmp_path / f"{runtime} account" if config_mode == "custom" else home / f".{runtime}"
     (config / "skills" / "selected").mkdir(parents=True)
@@ -37,7 +39,12 @@ def test_config_info_reads_selected_root(tmp_path: Path, runtime: str, config_mo
     (wrong / "SKILL.md").write_text("# wrong\n")
     script = config / "bin" / f"{runtime}-config-info.sh"
     script.parent.mkdir()
-    shutil.copy2(ROOT / runtime / "bin" / script.name, script)
+    generated = ROOT / ".generated/ai-assets"
+    manifest = json.loads((generated / "manifest.json").read_text())
+    for entry in manifest["targets"][runtime]:
+        destination = Path(entry["destination"])
+        if destination.parent == Path(f".{runtime}/bin"):
+            (script.parent / destination.name).symlink_to(generated / entry["source"])
     env = _runtime_env(home, runtime, config)
     variable = "CLAUDE_CONFIG_DIR" if runtime == "claude" else "CODEX_HOME"
     if config_mode == "unset":
@@ -45,11 +52,123 @@ def test_config_info_reads_selected_root(tmp_path: Path, runtime: str, config_mo
     elif config_mode == "empty":
         env[variable] = ""
     result = subprocess.run(
-        ["sh", str(script), "--skills", "--json"],
+        [str(script), "--skills", "--json"],
         env=env, capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["skills"] == {"count": 1, "skills": ["selected"]}
+
+
+def _config_info(tmp_path: Path, runtime: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", str(ROOT / runtime / "bin" / f"{runtime}-config-info.sh"), *args],
+        env=_runtime_env(tmp_path / "home", runtime, tmp_path / "account"),
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_config_info_keeps_json_fields_and_omits_command_arguments(tmp_path: Path, runtime: str) -> None:
+    config = tmp_path / "account"
+    config.mkdir()
+    path = config / ("settings.json" if runtime == "claude" else "hooks.json")
+    matcher = 'Bash|Edit("file")'
+    path.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [
+        {"command": '"/a b/foo=bar/a,b.sh" hidden-arg'},
+        {"command": "KEY=hidden-value /bin/check"},
+        {"command": '"broken hidden-quote'},
+        {"command": '"${VAR:=/tmp}/run" hidden-value $(touch executed)'},
+        {"command": "KEY=$(printf hidden-dynamic) /bin/other"},
+    ]}]}}))
+    failure_log = Path(f"{runtime}_tmp/failure_log.md")
+    (tmp_path / failure_log).parent.mkdir()
+    (tmp_path / failure_log).write_text('## First\n## Last "failure" | detail\n')
+    result = _config_info(tmp_path, runtime, "--hooks", "--failures", "--json")
+    assert result.returncode == 0, result.stderr
+    assert "hidden-" not in result.stdout + result.stderr
+    assert not (tmp_path / "executed").exists()
+    assert json.loads(result.stdout) == {
+        "hooks": [{"event": "PreToolUse", "matcher": matcher, "commands": ["a,b.sh", "check", "run"], "file": str(path)}],
+        "failures": {"count": 2, "file": str(failure_log), "latest": 'Last "failure" | detail'},
+    }
+    quiet = _config_info(tmp_path, runtime, "-q", "--hooks")
+    assert quiet.returncode == 0, quiet.stderr
+    assert quiet.stdout == f"  [Global: {path}]\n    PreToolUse[{matcher}]: a,b.sh,check,run\n"
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_config_info_lists_home_settings_once(tmp_path: Path, runtime: str) -> None:
+    config = tmp_path / f".{runtime}"
+    config.mkdir()
+    path = config / ("settings.json" if runtime == "claude" else "hooks.json")
+    path.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"command": "start.sh"}]}]}}))
+    result = subprocess.run(
+        [str(ROOT / runtime / "bin" / f"{runtime}-config-info.sh"), "--hooks", "-q"],
+        env=_runtime_env(tmp_path, runtime, config),
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"  [Global: {path}]\n    SessionStart[*]: start.sh\n"
+
+
+def test_codex_config_info_reads_inline_hooks_and_legacy_settings(tmp_path: Path) -> None:
+    config = tmp_path / "account"
+    config.mkdir()
+    settings = config / "config.toml"
+    shutil.copy2(ROOT / "codex/config.toml.template", settings)
+    project = tmp_path / ".codex"
+    project.mkdir()
+    (project / "config.toml").write_text(
+        '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = "finish --token hidden-arg"\n'
+        '[hooks.state.sample]\ntrusted_hash = "hidden-state"\n'
+    )
+    (project / "hooks.json").write_text('{"hooks": "hidden-malformed"')
+    (project / "hooks.local.json").write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"command": "local.sh"}]},
+    ]}}))
+    result = _config_info(tmp_path, "codex", "--hooks", "--json")
+    assert result.returncode == 0, result.stderr
+    assert "hidden-" not in result.stdout + result.stderr
+    hooks = json.loads(result.stdout)["hooks"]
+    assert any(hook["file"] == str(settings) and hook["event"] == "PostToolUse"
+               and hook["commands"] == ["hook-dispatcher.sh", "tdd-review.py"] for hook in hooks)
+    assert hooks[-2:] == [
+        {"event": "Stop", "matcher": "*", "commands": ["finish"], "file": str(project / "config.toml")},
+        {"event": "SessionStart", "matcher": "*", "commands": ["local.sh"], "file": str(project / "hooks.local.json")},
+    ]
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_config_info_defaults_to_all_sections_and_counts_distinct_skills(tmp_path: Path, runtime: str) -> None:
+    for root, name in (("account", "both"), ("home/.agents", "both"), ("home/.agents", "personal")):
+        directory = tmp_path / root / "skills" / name
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").touch()
+    log = Path(f"{runtime}_tmp/failure_log.md")
+    (tmp_path / log).parent.mkdir()
+    (tmp_path / log).write_text("# No entries\n")
+    result = _config_info(tmp_path, runtime, "--json")
+    assert result.returncode == 0, result.stderr
+    skills = ["both", "personal"] if runtime == "codex" else ["both"]
+    assert json.loads(result.stdout) == {
+        "hooks": [], "skills": {"count": len(skills), "skills": skills},
+        "failures": {"count": 0, "file": str(log), "latest": ""},
+    }
+    text = _config_info(tmp_path, runtime)
+    assert text.returncode == 0, text.stderr
+    assert "🔗 CONFIGURED HOOKS:" in text.stdout and "📚 AVAILABLE SKILLS:" in text.stdout
+    assert "FAILURE LOG:" not in text.stdout
+    assert _config_info(tmp_path, runtime, "--all").stdout == text.stdout
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_config_info_keeps_public_cli_options(tmp_path: Path, runtime: str) -> None:
+    help_text = _config_info(tmp_path, runtime, "-h")
+    assert help_text.returncode == 0
+    assert f"{runtime}-config-info.sh" in help_text.stdout
+    unknown = _config_info(tmp_path, runtime, "--hoo")
+    assert unknown.returncode == 1
+    assert unknown.stderr == "Unknown option: --hoo\n"
 
 
 @pytest.mark.parametrize("runtime", ("claude", "codex"))
