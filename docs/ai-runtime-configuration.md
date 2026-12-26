@@ -69,6 +69,8 @@ Claude CodeとCodexの `PostToolUse` と `Stop` で同じ `common/hooks/rules-en
 
 検査対象は変更されたソースと `package.json`。追加行を検査し、関数長については対象ファイル全体を確認する。`.env` 系やシンボリックリンクは対象から外す。診断にはファイル名と行番号、違反した規則を示し、ソース本文は載せない。
 
+`package.json` はJSONとして読み、4種類の依存欄で追加または更新したバージョン指定を比較する。整形や `scripts` の変更だけでは止めない。既存の承認設定が有効でも `latest` と `*` への変更は違反とする。編集中でJSONを解析できない場合、この検査では依存変更を判定できない。
+
 ## Claude Code
 
 `install.sh` は tracked な `claude/` と `common/` から Claude 用 view を `.generated/ai-assets-<id>/claude/` に生成・検証してから `~/.claude/` へリンクする。`global_CLAUDE.md` は `CLAUDE.md` にリネームされる。外部スキルは共通の一覧から配置する。

@@ -1674,6 +1674,66 @@ class TestRulesEnforceScanner:
         err = capsys.readouterr().err
         assert "Git" in err and "private-marker" not in err
 
+    @pytest.mark.parametrize(("after", "expected"), [
+        ('{"dependencies":{"old":"*","demo":"latest"}}', "latest or wildcard"),
+        ('{"dependencies":{"old":"*","demo":"2.0.0"}}', "explicit approval"),
+        ('{"dependencies":{"old":"*","demo":"1.0.0"}}', ""),
+        ('{"dependencies": {\n"old":"*",\n"demo":"1.0.0"\n},\n"scripts": {\n"test":"run"\n}}', ""),
+    ])
+    def test_dependency_check_is_independent_of_layout(self, tmp_path: Path, after: str, expected: str) -> None:
+        self._git(tmp_path, "init", "-q")
+        manifest = tmp_path / "package.json"
+        manifest.write_text(json.dumps({"dependencies": {"old": "*", "demo": "1.0.0"}}, indent=2))
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        manifest.write_text(after)
+        result = subprocess.run([sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
+                                input="{}", text=True, capture_output=True, timeout=10)
+        assert result.returncode == (2 if expected else 0), result.stderr
+        if expected:
+            assert "package.json:1:" in result.stderr
+            assert expected in result.stderr
+            assert "1 markdown-rule violation" in result.stderr
+        else:
+            assert not result.stderr
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_package_approval_does_not_allow_wildcards(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        self._git(tmp_path, "init", "-q")
+        package = tmp_path / "package.json"
+        commands = _installed_hook_commands(installed_home, runtime, "Stop")
+        command, = (c for c in commands if "rules-enforce.py" in c or "hook-dispatcher.sh" in c)
+        for version, status in (("latest", 2), ("*", 2), ("2.0.0", 0)):
+            package.write_text(json.dumps({"devDependencies": {"fixture": version}}))
+            result = _run_installed_hook(installed_home, tmp_path,
+                                         "export CODEX_RULES_ALLOW_DEPENDENCY_CHANGE=1; " + command,
+                                         hook_event_name="Stop")
+            assert result.returncode == status, result.stderr
+
+    @pytest.mark.parametrize("tracked", [False, True])
+    @pytest.mark.parametrize("indent", [None, 2])
+    def test_manifest_comment_does_not_hide_an_unrelated_dependency(
+        self, tmp_path: Path, tracked: bool, indent: int | None,
+    ) -> None:
+        self._git(tmp_path, "init", "-q")
+        package = tmp_path / "package.json"
+        if tracked:
+            package.write_text('{"dependencies":{"demo":"1.0.0"}}')
+            self._git(tmp_path, "add", ".")
+            self._git(tmp_path, "commit", "-qm", "baseline")
+        marker = "-".join(("codex", "rule-ignore"))
+        package.write_text(json.dumps({
+            "dependencies": {"demo": "latest"},
+            "_comment": f"{marker}: unrelated fixture rationale",
+        }, indent=indent))
+        result = subprocess.run([sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
+                                input="{}", text=True, capture_output=True, timeout=10)
+        assert result.returncode == 2
+        assert result.stderr.count("latest or wildcard") == 1
+        assert "unrelated fixture" not in result.stderr
+
     def test_existing_dependency_change_is_checked_without_rescanning_legacy_lines(self, tmp_path: Path) -> None:
         self._git(tmp_path, "init", "-q")
         package = tmp_path / "package.json"
@@ -1706,14 +1766,14 @@ class TestRulesEnforceScanner:
             "coding-conventions.md",
         ]
 
-    def test_should_track_package_dependency_depth(self) -> None:
+    def test_should_check_dependencies_on_a_new_manifest(self) -> None:
         scanner = runpy.run_path(str(RULES_ENFORCE_PY))
         added_line = scanner["AddedLine"]
         scan_added_lines = scanner["scan_added_lines"]
         lines = (
-            added_line("package.json", 1, '  "dependencies": {', True),
+            added_line("package.json", 1, '{ "dependencies": {', True),
             added_line("package.json", 2, '    "demo": "latest"', True),
-            added_line("package.json", 3, "  }", True),
+            added_line("package.json", 3, "  }}", True),
         )
 
         violations = scan_added_lines(lines)

@@ -47,9 +47,7 @@ EMPTY_CATCH_RE = re.compile(r"\bcatch\s*\([^)]*\)\s*\{\s*\}|\bexcept\b[^:]*:\s*(
 TO_BE_DEFINED_RE = re.compile(r"\.toBeDefined\s*\(\s*\)")
 TODO_RE = re.compile(r"\bTODO(?!\(@[^)]+\):)")
 COMMENTED_OUT_CODE_RE = re.compile(r"^\s*(//|#)\s*(if|for|while|return|const|let|var|function|class|def|public|private|protected|import|export)\b")
-DEPENDENCY_SECTION_RE = re.compile(r'"(dependencies|devDependencies|peerDependencies|optionalDependencies)"\s*:')
-DEPENDENCY_LINE_RE = re.compile(r'^\s*"[^"]+"\s*:\s*"[^"]+"\s*,?\s*$')
-LATEST_OR_WILDCARD_RE = re.compile(r'"(latest|\*)"')
+DEPENDENCY_SECTIONS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
 
 @dataclass(frozen=True)
 class AddedLine:
@@ -57,6 +55,7 @@ class AddedLine:
     line_no: int
     text: str
     is_untracked: bool = False
+    old_blob: str | None = None
 
 @dataclass(frozen=True)
 class Violation:
@@ -123,9 +122,13 @@ def parse_diff_added_lines(diff_text: str) -> list[AddedLine]:
     lines: list[AddedLine] = []
     current_path: str | None = None
     new_line: int | None = None
+    old_blob = None
     for raw in diff_text.split("\n"):
         if raw.startswith("diff --git "):
-            current_path = new_line = None
+            current_path = new_line = old_blob = None
+        if raw.startswith("index "):
+            previous = raw[6:].partition("..")[0]
+            old_blob = previous if previous.strip("0") else None
         if raw.startswith("+++ ") and new_line is None:
             name = raw[4:].rstrip("\t")
             if name.startswith('"'):
@@ -140,7 +143,7 @@ def parse_diff_added_lines(diff_text: str) -> list[AddedLine]:
             continue
         if raw.startswith("+"):
             text = raw[1:]
-            lines.append(AddedLine(current_path, new_line, text, False))
+            lines.append(AddedLine(current_path, new_line, text, old_blob=old_blob))
             new_line += 1
         elif raw.startswith("-") or raw.startswith("\\"):
             # deletion: does not advance new file line number
@@ -184,7 +187,7 @@ def collect_added_lines(root: Path, paths: dict[str, str]) -> list[AddedLine]:
     if tracked:
         diff = run(["git", "--literal-pathspecs", "-c", "core.quotePath=false", "diff",
                     "--no-ext-diff", "--no-textconv", "--find-renames", "--diff-filter=d",
-                    "--no-color", "--unified=0", "--dst-prefix=b/", "HEAD", "--", *tracked], cwd=str(root))
+                    "--no-color", "--full-index", "--unified=0", "--dst-prefix=b/", "HEAD", "--", *tracked], cwd=str(root))
         if diff.returncode == 0:
             added = [line for line in parse_diff_added_lines(diff.stdout) if line.path in paths]
         elif (all(paths[rel].startswith("A") for rel in tracked)
@@ -203,22 +206,42 @@ def violation(rule: str, item: AddedLine, message: str) -> Violation:
     return Violation(rule, item.path, item.line_no, message)
 
 
-def scan_dependencies(root: Path | None, path: str, changed: dict[int, AddedLine]) -> list[Violation]:
-    # 既存の依存を変更した場合、セクション見出しは差分にない。診断は追加行に限る。
-    if root is None or all(item.is_untracked for item in changed.values()):
-        lines = ((number, item.text) for number, item in changed.items())
-    else:
-        lines = enumerate(read_source(root / path), 1)
-    depth = 0
+def dependency_versions(source: str) -> dict[tuple[str, str], str]:
+    try:
+        manifest = json.loads(source)
+    except json.JSONDecodeError:  # 編集途中の JSON から依存の変更を推定しない。
+        return {}
+    if not isinstance(manifest, dict):
+        return {}
+    return {
+        (section, name): version
+        for section in DEPENDENCY_SECTIONS
+        if isinstance(manifest.get(section), dict)
+        for name, version in manifest[section].items()
+        if isinstance(version, str)
+    }
+
+
+def scan_dependencies(root: Path | None, path: str, changed: list[AddedLine]) -> list[Violation]:
+    # Git の変更前の blob を使い、改名や整形で既存の依存を追加扱いしない。
+    first = changed[0]
+    previous = {}
+    if root is not None and first.old_blob:
+        result = run(["git", "cat-file", "blob", first.old_blob], cwd=str(root))
+        result.check_returncode()
+        previous = dependency_versions(result.stdout)
+    lines = (read_source(root / path) if root is not None and not first.is_untracked
+             else [item.text for item in changed])
+    current = dependency_versions("\n".join(lines))
     violations = []
-    for number, text in lines:
-        if depth <= 0 and not DEPENDENCY_SECTION_RE.search(text):
+    for key, version in current.items():
+        # 他のプロパティの除外理由は、この依存のバージョン指定には適用しない。
+        if previous.get(key) == version or has_ignore_marker(version):
             continue
-        depth += text.count("{") - text.count("}")
-        if number not in changed or not DEPENDENCY_LINE_RE.match(text):
-            continue
-        item = changed[number]
-        if LATEST_OR_WILDCARD_RE.search(text):
+        # 行番号は診断位置にのみ使用し、判定には使わない。
+        name = json.dumps(key[1], ensure_ascii=False)
+        item = next((line for line in changed if name in line.text), first)
+        if version in {"latest", "*"}:
             violations.append(violation("implementation-policy.md", item, "Dependency version must not use latest or wildcard."))
         elif not ALLOW_DEPENDENCY_CHANGE:
             violations.append(violation("implementation-policy.md", item, "Dependency changes require explicit approval and audit. Set CODEX_RULES_ALLOW_DEPENDENCY_CHANGE=1 only after approval."))
@@ -267,19 +290,26 @@ def scan_common_code_line(item: AddedLine, suffix: str) -> list[Violation]:
     return violations
 
 
+def has_ignore_marker(text: str) -> bool:
+    return ALLOW_RULE_IGNORE and "codex-rule-ignore" in text  # codex-rule-ignore: recognize the supported marker
+
+
 def scan_added_lines(lines: Iterable[AddedLine], root: Path | None = None) -> list[Violation]:
     violations: list[Violation] = []
-    manifests: dict[str, dict[int, AddedLine]] = {}
+    manifests: dict[str, list[AddedLine]] = {}
 
     for item in lines:
         if should_skip(item.path):
             continue
-        if ALLOW_RULE_IGNORE and "codex-rule-ignore" in item.text:  # codex-rule-ignore: recognize the supported marker
+        # 未追跡ファイルは全行が必要。除外理由の検査より前に JSON を確保する。
+        manifest = Path(item.path).name == "package.json"
+        if manifest:
+            manifests.setdefault(item.path, []).append(item)
+        if has_ignore_marker(item.text):
             if not re.search(r"codex-rule-ignore(?::|\s+-\s+).{8,}", item.text):  # codex-rule-ignore: scanner definition validates this marker
                 violations.append(violation("RULES_CORE", item, "codex-rule-ignore requires a concrete reason."))  # codex-rule-ignore: scanner diagnostic names its supported suppression marker
             continue
-        if item.path.endswith("package.json"):
-            manifests.setdefault(item.path, {})[item.line_no] = item
+        if manifest:
             continue
         suffix = ext(item.path)
         comment_only = is_comment_only(item.text, item.path)
@@ -397,13 +427,10 @@ def main() -> int:
     try:
         paths = changed_paths(root)
         added = collect_added_lines(root, paths)
+        violations = scan_added_lines(added, root)
     except subprocess.CalledProcessError:
         print("[rules-enforce] Git の変更行を取得できません。", file=sys.stderr)
         return 0 if MODE == "warn" else 2
-    if not added:
-        return 0
-
-    violations = scan_added_lines(added, root)
     violations.extend(scan_function_length(root, {item.path for item in added}))
 
     # Deduplicate while preserving order.
