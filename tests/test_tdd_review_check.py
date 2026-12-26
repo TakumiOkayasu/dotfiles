@@ -27,7 +27,7 @@ review = importlib.util.module_from_spec(spec)
 loader.exec_module(review)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def hook():
     return runpy.run_path(str(ROOT / 'common/hooks/tdd-review.py'))
 
