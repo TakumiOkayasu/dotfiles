@@ -785,39 +785,6 @@ class VerifyCodexPluginTest(unittest.TestCase):
 
 
 class GenerateStandardWorkflowSkillsTest(unittest.TestCase):
-    def test_workflow_generator_is_idempotent(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = Path(directory)
-            command = [
-                sys.executable,
-                str(GENERATOR_SCRIPT),
-                "--repo",
-                str(repo),
-                "--overwrite",
-            ]
-
-            first = subprocess.run(
-                command, capture_output=True, text=True, timeout=30, check=False
-            )
-            self.assertEqual(first.returncode, 0, first.stderr)
-            first_outputs = {
-                path.relative_to(repo): path.read_bytes()
-                for path in sorted((repo / "codex" / "skills").rglob("*"))
-                if path.is_file()
-            }
-            second = subprocess.run(
-                command, capture_output=True, text=True, timeout=30, check=False
-            )
-            self.assertEqual(second.returncode, 0, second.stderr)
-            second_outputs = {
-                path.relative_to(repo): path.read_bytes()
-                for path in sorted((repo / "codex" / "skills").rglob("*"))
-                if path.is_file()
-            }
-
-            self.assertEqual(second_outputs, first_outputs)
-            self.assertEqual(list(repo.rglob("*.bak")), [])
-
     def test_core_manifest_describes_selective_rule_loading(self) -> None:
         sync = load_script(SYNC_SCRIPT, "sync_codex_plugin_rule_contract_test")
         interface = sync.core_manifest()["interface"]
@@ -852,19 +819,10 @@ class GenerateStandardWorkflowSkillsTest(unittest.TestCase):
             sync.sync_extra(repo, clean=True, skills_to_copy=())
             second = snapshot()
 
+            self.assertTrue(first)
             self.assertEqual(second, first)
             for content in second.values():
                 self.assertNotIn(b"Generated at:", content)
-
-    def test_generated_workflows_leave_blank_line_after_headings(self) -> None:
-        generator = load_script(
-            GENERATOR_SCRIPT, "generate_standard_workflow_spacing_test"
-        )
-
-        for name, (description, title, content) in generator.WORKFLOWS.items():
-            with self.subTest(name=name):
-                generated = generator.skill_body(name, description, title, content)
-                self.assertNotRegex(generated, r"(?m)^#{2,6} .+\n(?!\n)")
 
     def test_plugin_sync_uses_manifest_and_runs_the_full_pipeline(self) -> None:
         generator = load_script(GENERATOR_SCRIPT, "generate_standard_workflow_skills_test")

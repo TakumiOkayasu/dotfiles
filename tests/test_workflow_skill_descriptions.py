@@ -23,18 +23,32 @@ def load_generator() -> ModuleType:
 
 
 class TestWorkflowSkillDescriptions(unittest.TestCase):
-    def test_should_render_description_without_appending_invocation_instructions(self) -> None:
-        generator = load_generator()
-        description = "Review a database migration."
+    def test_workflow_generator_preserves_edits_until_explicit_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            command = [sys.executable, str(GENERATOR_SCRIPT), "--repo", directory]
 
-        output = generator.skill_body(
-            "review", description, "Review", "## Goal\nReview."
-        )
+            def generate(*flags: str) -> None:
+                subprocess.run([*command, *flags], capture_output=True, text=True, timeout=30, check=True)
 
-        self.assertEqual(
-            output.split("\n---\n", 1)[0],
-            f"---\nname: review\ndescription: {description}",
-        )
+            def snapshot() -> dict[Path, bytes]:
+                return {p.relative_to(repo): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+
+            generate("--dry-run")
+            self.assertEqual(snapshot(), {})
+            generate()
+            first = snapshot()
+            existing = Path("codex/skills/review/SKILL.md")
+            self.assertIn(existing, first)
+            (repo / existing).write_bytes(b"local edit")
+            generate()
+            self.assertEqual(snapshot(), {**first, existing: b"local edit"})
+            generate("--overwrite", "--dry-run")
+            self.assertEqual(snapshot(), {**first, existing: b"local edit"})
+            generate("--overwrite")
+            self.assertEqual(snapshot(), first)
+            generate("--overwrite")
+            self.assertEqual(snapshot(), first)
 
     def test_should_scope_matching_to_workflow_intent_not_generic_verbs(self) -> None:
         workflows = load_generator().WORKFLOWS
@@ -72,6 +86,7 @@ class TestWorkflowSkillDescriptions(unittest.TestCase):
                     self.assertEqual(
                         metadata, f"---\nname: {name}\ndescription: {description}"
                     )
+                    self.assertNotRegex(body, r"(?m)^#{2,6} .+\n(?!\n)")
                     self.assertTrue(body.startswith(f"\n# {title}\n"))
                     self.assertIn(generator.COMMON.strip(), body)
                     if name in generator.CLAUDE_COMMAND_REFERENCES:
