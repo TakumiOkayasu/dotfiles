@@ -68,6 +68,13 @@ python3 scripts/generate-ai-assets.py --repo .
 
 Codexを選択したinstallでは `~/.codex/plugins/` と `~/.agents/plugins/marketplace.json` も同時に配置する。`/plugins` で `dotfile-work-codex` を有効化し、`dotfile-work-codex-extra` は必要な時だけ有効化する。
 
+## 言語イメージのタグ
+
+Claude CodeとCodexは `common/hooks/language-version-check.sh` で同じ判定を使う。
+たとえば `python:3.14-slim` やダイジェスト付きの `python:3.14-slim@sha256:…` は許可する。
+対象の言語イメージに `latest`、`slim`、`alpine`、`bookworm`、`bullseye` を単独で指定した場合は拒否する。
+コマンド文字列からこれらのタグを検出するため、タグの省略や `node:lts` は検出できず、説明文に含まれる例にも反応することがある。
+
 ## TDD の独立審査
 
 `common/hooks/tdd-review.py` を両 CLI の hooks に配布する。Claude Code は settings.json に登録する。Codex は同期処理を hook-dispatcher.sh 経由で実行し、非同期の審査は config.toml から直接起動する。macOS / Linux / WSL で Python 3、審査用の Python 3.14 以降、`~/.local/bin/tdd-review-check` と利用する CLI が必要。

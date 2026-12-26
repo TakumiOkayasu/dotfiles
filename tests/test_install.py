@@ -2097,14 +2097,19 @@ class TestFreshInstallationReadback:
                 assert link.is_symlink(), f"{bin_file.name} should be symlinked"
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
-    @pytest.mark.parametrize(("image", "blocked_by"), [
-        ("python:3.14-slim", "claude"),
-        ("python:slim", "codex"),
-        ("node:latest", "codex"),
-        ("app:3.14", None),
+    @pytest.mark.parametrize(("image", "expected"), [
+        ("python:3.14-slim", 0),
+        ("python:3.14-slim@sha256:" + "a" * 64, 0),
+        ("node@sha256:" + "b" * 64, 0),
+        ("python:slim", 2),
+        ("node:latest", 2),
+        ("golang:alpine", 2),
+        ("ruby:bookworm", 2),
+        ("php:bullseye", 2),
+        ("app:latest", 0),
     ])
-    def test_language_image_guard_keeps_arguments_out_of_diagnostics(
-        self, installed_home: Path, tmp_path: Path, runtime: str, image: str, blocked_by: str | None,
+    def test_language_image_guard_uses_same_policy_without_exposing_arguments(
+        self, installed_home: Path, tmp_path: Path, runtime: str, image: str, expected: int,
     ) -> None:
         if runtime == "claude":
             settings = json.loads((installed_home / ".claude/settings.json").read_text())
@@ -2112,6 +2117,14 @@ class TestFreshInstallationReadback:
         else:
             settings = tomllib.loads((installed_home / ".codex/config.toml").read_text())
             script = "hook-dispatcher.sh"
+            # 通常のセッションと同じく、先に作業ツリーのルールを読み込む。
+            prompt, = (hook["command"] for group in settings["hooks"]["UserPromptSubmit"]
+                       for hook in group["hooks"] if script in hook["command"])
+            subprocess.run(
+                ["sh", "-c", prompt], cwd=tmp_path, check=True, capture_output=True, text=True, timeout=10,
+                input=json.dumps({"cwd": str(tmp_path), "hook_event_name": "UserPromptSubmit", "prompt": "テストを修正して"}),
+                env={"HOME": str(installed_home), "PATH": os.environ["PATH"]},
+            )
         command, = (
             hook["command"] for group in settings["hooks"]["PreToolUse"]
             if re.fullmatch(group["matcher"], "Bash")
@@ -2119,16 +2132,16 @@ class TestFreshInstallationReadback:
         )
         payload = {
             "hook_event_name": "PreToolUse", "cwd": str(tmp_path), "tool_name": "Bash",
-            "tool_input": {"command": f"docker run -e DUMMY=synthetic-value {image}"},
+            "tool_input": {"command": f"docker run --rm -e DUMMY=synthetic-value {image}"},
         }
         result = subprocess.run(
             ["sh", "-c", command], cwd=tmp_path, input=json.dumps(payload),
             text=True, capture_output=True, timeout=10,
             env={"HOME": str(installed_home), "PATH": os.environ["PATH"]},
         )
-        assert result.returncode == (2 if blocked_by == runtime else 0), result.stderr
-        if blocked_by == runtime:
-            assert "バージョン" in result.stderr
+        assert result.returncode == expected, result.stderr
+        if expected == 2:
+            assert "[バージョン未固定]" in result.stderr
         assert "synthetic-value" not in result.stdout + result.stderr
 
     def test_install_creates_xdg_gitignore(self, installed_home: Path) -> None:
