@@ -12,7 +12,6 @@ from tests.install_helpers import copy_installer, run_installer_functions
 ROOT = Path(__file__).resolve().parent.parent
 
 
-
 def test_fish_login_uses_supported_default(tmp_path):
     result = run_installer_functions(tmp_path, "detect_current_shell", shell="/usr/bin/fish")
     assert result.returncode == 0, result.stderr
@@ -29,24 +28,35 @@ def test_shell_menu_offers_only_shipped_shells(tmp_path):
     assert "selected=all" in result.stdout
 
 
-@pytest.mark.parametrize("mode", ["full", "append"])
-def test_all_shell_preview_excludes_fish(tmp_path, mode):
-    result = run_installer_functions(
-        tmp_path, f'SHELL_TYPE=all; SHELL_COMPONENTS={mode}; _preview_shell; get_shell_rc_display all; show_help',
-    )
+def test_all_shell_preview_excludes_fish(tmp_path: Path) -> None:
+    result = run_installer_functions(tmp_path, """
+        SHELL_TYPE=all
+        SHELL_COMPONENTS=full
+        _preview_shell
+        SHELL_COMPONENTS=append
+        _preview_shell
+        get_shell_rc_display all
+        show_help
+    """)
     assert result.returncode == 0, result.stderr
     assert "fish" not in result.stdout.lower()
+    assert "config/shell/common.sh -> ~/.shell_common" in result.stdout
+    assert "config/shell/bash/bashrc -> ~/.bashrc" in result.stdout
+    assert "config/shell/zsh/zshrc -> ~/.zshrc" in result.stdout
 
 
-def test_full_install_only_requests_shipped_shell_sources(tmp_path):
-    result = run_installer_functions(tmp_path, '''
-        shell_link_specs all
-    ''')
+def test_full_install_only_requests_shipped_shell_sources(tmp_path: Path) -> None:
+    result = run_installer_functions(tmp_path, "shell_link_specs all")
     assert result.returncode == 0, result.stderr
-    sources = [spec.split(":", 1)[0] for spec in result.stdout.splitlines()]
-    assert sources
-    assert all((ROOT / source).is_file() for source in sources)
-    assert not any("fish" in source for source in sources)
+    links = result.stdout.splitlines()
+    assert sorted(links) == [
+        "config/shell/bash/bash_profile:.bash_profile",
+        "config/shell/bash/bashrc:.bashrc",
+        "config/shell/zsh/macos.zprofile:.zsh/macos.zprofile",
+        "config/shell/zsh/zprofile:.zprofile",
+        "config/shell/zsh/zshrc:.zshrc",
+    ]
+    assert all((ROOT / link.split(":", 1)[0]).is_file() for link in links)
 
 
 def test_append_all_preserves_fish_config(tmp_path):
@@ -107,21 +117,17 @@ def test_append_preserves_content_and_completes_with_errexit(
         append_shell_common_to_rc zsh
         printf 'completed\\n'
     '''
-    result = run_installer_functions(tmp_path, commands, interpreter=interpreter)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "completed" in result.stdout
     prefix = existing + ("\n" if existing and not existing.endswith("\n") else "")
     expected = (
         prefix + '\n# === dotfile-work: BEGIN ===\n'
         '[ -f "$HOME/.shell_common" ] && . "$HOME/.shell_common"\n'
         '# === dotfile-work: END ===\n'
     )
-    assert rc.read_text() == expected
-
-    result = run_installer_functions(tmp_path, commands, interpreter=interpreter)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "completed" in result.stdout
-    assert rc.read_text() == expected
+    for _ in range(2):
+        result = run_installer_functions(tmp_path, commands, interpreter=interpreter)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "completed" in result.stdout
+        assert rc.read_text() == expected
 
 
 @pytest.mark.parametrize("interpreter", ["sh", "bash"])
