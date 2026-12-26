@@ -36,15 +36,15 @@ fi
 is_mutating_bash() {
     _cmd=$(printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]')
     # Redirects / tee modify files.
-    printf '%s\n' "$_cmd" | grep -qE '(^|[[:space:]])(>|>>|tee)([[:space:]]|$)' && return 0
-    printf '%s\n' "$_cmd" | grep -qE '(^|[;&|][[:space:]]*)?(apply_patch|touch|mkdir|rm|mv|cp|chmod|chown)([[:space:]]|$)' && return 0
-    printf '%s\n' "$_cmd" | grep -qE 'sed[[:space:]].*-i|perl[[:space:]].*-p[iI]' && return 0
-    printf '%s\n' "$_cmd" | grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+(add|commit|push|reset|clean|restore)([[:space:]]|$)' && return 0
-    printf '%s\n' "$_cmd" | grep -qE '(^|[;&|][[:space:]]*)(npm[[:space:]]+install|pnpm[[:space:]]+add|yarn[[:space:]]+add|pip[[:space:]]+install)([[:space:]]|$)' && return 0
-    printf '%s\n' "$_cmd" | grep -qE '(^|[;&|][[:space:]]*)docker[[:space:]]+(system[[:space:]]+prune|volume[[:space:]]+rm)([[:space:]]|$)' && return 0
-    printf '%s\n' "$_cmd" | grep -qE '(^|[;&|][[:space:]]*)gh[[:space:]]+repo[[:space:]]+delete([[:space:]]|$)' && return 0
-    printf '%s\n' "$_cmd" | grep -qE '(^|[;&|][[:space:]]*)glab[[:space:]]+issue[[:space:]]+(create|edit|close)([[:space:]]|$)' && return 0
-    return 1
+    printf '%s\n' "$_cmd" | grep -qE \
+        -e '(^|[[:space:]])(>|>>|tee)([[:space:]]|$)' \
+        -e '(^|[;&|][[:space:]]*)?(apply_patch|touch|mkdir|rm|mv|cp|chmod|chown)([[:space:]]|$)' \
+        -e 'sed[[:space:]].*-i|perl[[:space:]].*-p[iI]' \
+        -e '(^|[;&|][[:space:]]*)git[[:space:]]+(add|commit|push|reset|clean|restore)([[:space:]]|$)' \
+        -e '(^|[;&|][[:space:]]*)(npm[[:space:]]+install|pnpm[[:space:]]+add|yarn[[:space:]]+add|pip[[:space:]]+install)([[:space:]]|$)' \
+        -e '(^|[;&|][[:space:]]*)docker[[:space:]]+(system[[:space:]]+prune|volume[[:space:]]+rm)([[:space:]]|$)' \
+        -e '(^|[;&|][[:space:]]*)gh[[:space:]]+repo[[:space:]]+delete([[:space:]]|$)' \
+        -e '(^|[;&|][[:space:]]*)glab[[:space:]]+issue[[:space:]]+(create|edit|close)([[:space:]]|$)'
 }
 
 
