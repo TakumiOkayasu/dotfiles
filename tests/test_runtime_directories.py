@@ -301,17 +301,92 @@ def test_inline_dispatcher_registration_accepts_quoted_config_template(tmp_path:
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("is_selected,expected", ((True, 0), (False, 2)))
-def test_companion_exception_is_limited_to_selected_claude_root(tmp_path: Path, is_selected: bool, expected: int) -> None:
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+def test_shell_guards_use_shared_sources(
+    generate_install_time_ai_assets: None, runtime: str,
+) -> None:
+    hooks = ROOT / ".generated/ai-assets" / runtime / "hooks"
+    for name in ("docker-build-check.sh", "local-command-block.sh"):
+        assert (hooks / name).read_bytes() == (ROOT / "common/hooks" / name).read_bytes()
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+@pytest.mark.parametrize(("command", "build", "local"), [
+    ("npm run build", 0, 0),
+    ("cargo build", 0, 0),
+    ("dotnet build", 0, 0),
+    ("gradle build", 0, 0),
+    ("env -i NODE_ENV=test /usr/bin/npm run test", 0, 0),
+    ("env -u LANG /usr/bin/python3 -V", 0, 0),
+    ("php -v", 0, 0),
+    ("bun -v", 0, 0),
+    ("gem -v", 0, 0),
+    ("bun -v synthetic-file.js", 0, 2),
+    ("gem -v synthetic-argument", 0, 2),
+    ("go version", 0, 0),
+    ("node --version", 0, 0),
+    ("python3 --help", 0, 0),
+    ("python3 -v", 0, 2),
+    ("node version", 0, 2),
+    ("npm version", 0, 2),
+    ("docker compose ps && node synthetic-program.js", 0, 2),
+    ("docker compose run --rm app sh -c 'echo $(python3 helper.py)'", 0, 0),
+    ("docker exec app sh -c 'echo `python3 helper.py`'", 0, 0),
+    ('docker compose run --rm app sh -c "echo $(python3 helper.py)"', 0, 2),
+    ('docker exec app sh -c "echo `python3 helper.py`"', 0, 2),
+    ("docker exec app echo $(python3 helper.py)", 0, 2),
+    ("docker exec app sh -c 'echo start\necho $(python3 helper.py)'", 0, 0),
+    ('docker exec app sh -c "echo \\$(python3 helper.py)"', 0, 0),
+    ('docker exec app echo "$(echo $(python3 helper.py))"', 0, 2),
+    ("python3 $(echo one\necho two)", 0, 2),
+    ("docker exec app echo '$(python3 helper.py)' && node synthetic-program.js", 0, 2),
+    ("docker exec app echo '$(python3 helper.py)' && echo $(node synthetic-program.js)", 0, 2),
+    ("npm install synthetic-package", 2, 2),
+    ("cargo install synthetic-package", 2, 2),
+    ("make all", 2, 0),
+    ("git push synthetic-remote", 2, 0),
+    ("git commit", 2, 0),
+    ("node synthetic-program.js", 0, 2),
+    ("go build", 0, 2),
+    ("docker compose run --rm app npm install", 0, 0),
+    ('grep -E "php|node|go" README.md', 0, 0),
+    ("node --version synthetic-argument", 0, 2),
+    ("git status && python3 synthetic-file.py", 0, 2),
+])
+def test_shell_guards_share_host_policy(
+    tmp_path: Path, generate_install_time_ai_assets: None, runtime: str, command: str, build: int, local: int,
+) -> None:
+    config = ROOT / ".generated/ai-assets" / runtime
+    env = _runtime_env(tmp_path / "home", runtime, config)
+    env[f"{runtime.upper()}_HOOK_TEST_MODE"] = "1"
+    for name, expected in (("docker-build-check.sh", build), ("local-command-block.sh", local)):
+        result = subprocess.run(
+            [str(config / "hooks" / name)], env=env, cwd=tmp_path,
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+        assert result.returncode == expected, (name, result.stdout, result.stderr)
+        assert "synthetic-" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+@pytest.mark.parametrize(("is_selected", "version", "expected"), [
+    (True, "1.0.6", 0), (False, "1.0.6", 2), (True, "..", 2), (True, ".", 2),
+])
+def test_companion_exception_is_limited_to_selected_claude_root(
+    tmp_path: Path, generate_install_time_ai_assets: None, runtime: str,
+    is_selected: bool, version: str, expected: int,
+) -> None:
     home = tmp_path / "home"
     config = tmp_path / "claude account"
     root = config if is_selected else home / ".claude"
-    command = f'node "{root}/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs" setup'
+    command = f'node "{root}/plugins/cache/openai-codex/codex/{version}/scripts/codex-companion.mjs" setup'
+    hook = ROOT / ".generated/ai-assets" / runtime / "hooks/local-command-block.sh"
     result = subprocess.run(
-        ["sh", str(ROOT / "claude/hooks/local-command-block.sh")],
-        env={**_runtime_env(home, "claude", config), "CLAUDE_HOOK_TEST_MODE": "1"},
+        [str(hook)], cwd=tmp_path,
+        env={**_runtime_env(home, "claude", config), f"{runtime.upper()}_HOOK_TEST_MODE": "1"},
         input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=10,
     )
     assert result.returncode == expected, result.stdout + result.stderr
 
