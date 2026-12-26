@@ -1,16 +1,15 @@
-#!__PYTHON__
+#!__PYTHON__ -S
 import json
 import os
 import sys
 import time
-from pathlib import Path
 
-CALLS = Path('__CALLS__')
+CALLS = '__CALLS__'
 MODE = os.environ.get('TDD_CODEX_FIXTURE_MODE', 'success')
 
 
 def log(kind, **fields):
-    with CALLS.open('a') as output:
+    with open(CALLS, 'a') as output:
         output.write(json.dumps({'kind': kind, 'pid': os.getpid(), **fields}) + '\n')
 
 
@@ -39,9 +38,6 @@ def flood_preflight_output():
 
 
 if __name__ == '__main__':
-    sys.path.insert(0, '__REPO__')
-    from tests.fixtures.tdd_review import cli_response
-
     args = sys.argv[1:]
     plugins_disabled = 'features.plugins=false' in args
     log('command', args=args)
@@ -76,7 +72,11 @@ if __name__ == '__main__':
     if MODE == 'app-stall':
         time.sleep(10)
 
+    sys.path.insert(0, '__REPO__')
+    from tests.fixtures.tdd_review import cli_response
+
     status_calls = 0
+    turns = 0
     for raw in sys.stdin:
         if MODE == 'app-malformed':
             print('not json', flush=True)
@@ -132,7 +132,8 @@ if __name__ == '__main__':
         if method == 'turn/start':
             params = request['params']
             thread_id = params['threadId']
-            turn_id = 'turn-' + str(len([1 for _ in CALLS.read_text().splitlines() if 'turn/start' in _]))
+            turns += 1
+            turn_id = f'turn-{os.getpid()}-{turns}'
             if MODE == 'server-request':
                 send({'id': 'server-request', 'method': 'mcpServer/tool/call', 'params': {
                     'server': 'configured', 'tool': 'read_file', 'threadId': thread_id,
