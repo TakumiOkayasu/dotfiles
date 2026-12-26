@@ -148,7 +148,7 @@ Claude CodeとCodexは `common/hooks/language-version-check.sh` で同じ判定�
 
 ## TDD の独立審査
 
-`common/hooks/tdd-review.py` を両 CLI の hooks に配布する。Claude Code は settings.json に登録する。Codex は同期処理を hook-dispatcher.sh 経由で実行し、非同期の審査は config.toml から直接起動する。macOS / Linux / WSL で Python 3、審査用の Python 3.14 以降、`~/.local/bin/tdd-review-check` と利用する CLI が必要。
+`common/hooks/tdd-review.py` を両 CLI の hooks に配布する。Claude Code は settings.json に登録する。Codex は同期処理を hook-dispatcher.sh 経由で実行し、非同期の審査は config.toml から直接起動する。macOS / Linux / WSL で Python 3、審査用の Python 3.14.11 以降、`~/.local/bin/tdd-review-check` と利用する CLI が必要。
 
 1. `PreToolUse` は編集対象を確認し、初回の編集前の内容を保存する。モデルを待たずに編集できる。
 2. 最初の編集後、`PostToolUse` が [設計審査](../common/skills/tdd/references/test-design-review.md) をバックグラウンドで始める。読み取りだけの依頼では呼び出さない。親は届いた反例と期待結果を確認し、必要ならテストや実装を直す。

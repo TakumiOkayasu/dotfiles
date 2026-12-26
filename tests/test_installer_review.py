@@ -147,7 +147,7 @@ def test_run_owns_temp_resources_with_space_in_tmpdir(tmp_path: Path, interprete
     shutil.copytree(ROOT / "config/shell", repo / "config/shell")
     backend = repo / "scripts/install/links.py"
     if backend_fails:
-        backend.write_text("#!/bin/sh\nexit 17\n")
+        backend.write_text("raise SystemExit(17)\n")
         backend.chmod(0o755)
     sentinel = tmp_path / "cache"
     sentinel.write_text("keep\n")

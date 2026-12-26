@@ -1,8 +1,25 @@
 # インストール
 
+## Python の選択
+
+版を更新するときは、リポジトリ直下の [`.python-version`](../.python-version) だけを変更する。最低互換版は 3.14.11。インストールと CI ではパッチ番号まで一致する正式版を使う。
+
+1. mise を使う場合は、リポジトリ直下で `mise.toml` を確認してから `mise trust` と `mise install` を実行する。dotfiles 内だけで `.python-version` の読み込みが有効になる。
+2. 別の管理ツールを使う場合は、インストーラーに Python の絶対パスを渡せる。たとえば uv への移行時は、リポジトリ直下で次を実行する。
+
+```sh
+uv python install
+python_path=$(uv python find --managed-python --system "$(cat .python-version)") &&
+    DOTFILES_PYTHON="$python_path" ./install.sh -n -f
+```
+
+プレビュー後は同じ指定で `-n` を外して再インストールする。以前の管理ツールの削除は動作確認後に行う。
+
+`DOTFILES_PYTHON` の指定がなければ mise に問い合わせる。mise がない環境では `PATH` の `python3` を検証する。別の版や未導入の版が選ばれた場合は、ホームに配置する前に停止する。
+
 ## 実行方法
 
-macOS、Linux、WSLではリポジトリのルートから `install.sh` を実行する。GitとPython 3が必要。WindowsのPowerShell 7は[プロファイルの導入手順](shell-configuration.md#windows-powershellプロファイル)を参照する。
+macOS、Linux、WSLではリポジトリのルートから `install.sh` を実行する。Gitと上記のPythonが必要。WindowsのPowerShell 7は[プロファイルの導入手順](shell-configuration.md#windows-powershellプロファイル)を参照する。
 
 ```sh
 ./install.sh              # 対話モード (カテゴリ選択)

@@ -5,7 +5,7 @@ configure_ai_asset_profile() {
     if [ "$CLAUDE_CONFIG_ROOT" = "$HOME/.claude" ] && [ "$CODEX_CONFIG_ROOT" = "$HOME/.codex" ]; then
         return 0
     fi
-    _profile_digest=$(python3 - "$HOME" "$CLAUDE_CONFIG_ROOT" "$CODEX_CONFIG_ROOT" <<'PY_PROFILE'
+    _profile_digest=$("$DOTFILES_PYTHON" -I - "$HOME" "$CLAUDE_CONFIG_ROOT" "$CODEX_CONFIG_ROOT" <<'PY_PROFILE'
 import hashlib
 import json
 import sys
@@ -33,11 +33,11 @@ generate_ai_assets() {
             || die "dry-run用AI asset一時ディレクトリを作成できません"
         AI_ASSET_ROOT="${_AI_ASSET_STAGE}/ai-assets"
         print_info "[ドライラン] common/* から Claude/Codex 用assetを一時生成・検証"
-        PYTHONDONTWRITEBYTECODE=1 python3 "$_generator" --repo "$DOTFILES_DIR" --output "$AI_ASSET_ROOT" >/dev/null \
+        PYTHONDONTWRITEBYTECODE=1 "$DOTFILES_PYTHON" "$_generator" --repo "$DOTFILES_DIR" --output "$AI_ASSET_ROOT" >/dev/null \
             || die "AI asset の一時生成・検証に失敗しました"
     else
         print_info "common/* から Claude/Codex 用assetを生成・検証"
-        python3 "$_generator" --repo "$DOTFILES_DIR" --output "$AI_ASSET_ROOT" || die "AI asset の生成・検証に失敗しました"
+        "$DOTFILES_PYTHON" "$_generator" --repo "$DOTFILES_DIR" --output "$AI_ASSET_ROOT" || die "AI asset の生成・検証に失敗しました"
     fi
     for _generated_dir in "$AI_ASSET_ROOT/claude" "$AI_ASSET_ROOT/codex" "$AI_ASSET_ROOT/plugins"; do
         [ -d "$_generated_dir" ] || die "生成済みAI assetが不足しています: $_generated_dir"
@@ -62,7 +62,7 @@ deploy_runtime_assets() {
 }
 
 generated_link_specs() {
-    PYTHONDONTWRITEBYTECODE=1 python3 "$DOTFILES_DIR/$AI_ASSET_GENERATOR_REL" \
+    PYTHONDONTWRITEBYTECODE=1 "$DOTFILES_PYTHON" "$DOTFILES_DIR/$AI_ASSET_GENERATOR_REL" \
         --repo "$DOTFILES_DIR" --output "$AI_ASSET_ROOT" --list-target "$1"
 }
 
@@ -91,5 +91,5 @@ deploy_external_skills() (
     [ "$_external_claude" = false ] || set -- "$@" --claude-skills "$CLAUDE_CONFIG_ROOT/skills"
     [ "$_external_codex" = false ] || set -- "$@" --codex
     [ "$MODE_DRY_RUN" = false ] || set -- "$@" --dry-run
-    PYTHONDONTWRITEBYTECODE=1 python3 "$DOTFILES_DIR/scripts/external-skills.py" "$@"
+    PYTHONDONTWRITEBYTECODE=1 "$DOTFILES_PYTHON" "$DOTFILES_DIR/scripts/external-skills.py" "$@"
 )

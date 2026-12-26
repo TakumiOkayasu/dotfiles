@@ -1,9 +1,37 @@
 # shellcheck shell=sh
 
+resolve_installer_python() {
+    # 生成スクリプトの子プロセスにも、作業中のプロジェクトのライブラリを渡さない。
+    unset PYTHONHOME PYTHONPATH
+    _pin=$(cat "$DOTFILES_DIR/.python-version") || die ".python-version を読み込めません"
+    _hint="Python $_pin が必要です。dotfiles で mise install を実行するか、DOTFILES_PYTHON に実行ファイルの絶対パスを指定してください。"
+    case "$_pin" in ''|*[!0-9.]*) die ".python-version に正確なバージョンを指定してください" ;; esac
+    if [ -n "${DOTFILES_PYTHON:-}" ]; then
+        _python=$DOTFILES_PYTHON
+    elif command -v mise >/dev/null 2>&1; then
+        _python=$(MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 \
+            mise -C "$DOTFILES_DIR" which python --tool="python@$_pin") || die "$_hint"
+    else
+        _python=$(command -v python3) || die "$_hint"
+    fi
+    case "$_python" in /*) ;; *) die "$_hint" ;; esac
+    DOTFILES_PYTHON=$("$_python" -I -S -c '
+import os
+import sys
+
+v = sys.version_info
+if v < (3, 14, 11) or v.releaselevel != "final" or ".".join(map(str, v[:3])) != sys.argv[1]:
+    sys.exit(1)
+print(os.path.realpath(sys.executable))
+' "$_pin") || die "$_hint"
+    [ -x "$DOTFILES_PYTHON" ] || die "$_hint"
+}
+
 check_requirements() {
-    for cmd in git python3 ln mkdir rm mv cp cmp; do
+    for cmd in git ln mkdir rm mv cp cmp; do
         command -v "$cmd" >/dev/null 2>&1 || die "必須コマンドが見つかりません: $cmd"
     done
+    resolve_installer_python
 }
 
 run_selected_operation() {

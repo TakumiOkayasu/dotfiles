@@ -14,6 +14,7 @@ def copy_installer(destination: Path) -> None:
     """Copy the entry point and its definition modules into a fixture repo."""
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "install.sh", destination / "install.sh")
+    shutil.copy2(ROOT / ".python-version", destination / ".python-version")
     shutil.copytree(
         ROOT / "scripts/install", destination / "scripts/install", dirs_exist_ok=True,
     )
@@ -57,6 +58,7 @@ def run_installer_functions(
         'INSTALLER_LIB_DIR="$1/scripts/install"\n'
         '. "$INSTALLER_LIB_DIR/library.sh"\n'
         'initialize_installer "$1"\n'
+        'resolve_installer_python\n'
         'shift\n'
         + commands + "\n"
     )

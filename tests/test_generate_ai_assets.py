@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,7 +51,7 @@ def copy_repository(destination: Path) -> Path:
 
 def run_generator(repo: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["python3", str(repo / "scripts" / GENERATOR.name), "--repo", str(repo)],
+        [sys.executable, str(repo / "scripts" / GENERATOR.name), "--repo", str(repo)],
         cwd=repo,
         env={
             key: value for key, value in os.environ.items()
@@ -685,6 +686,7 @@ class TestGenerateAiAssets(unittest.TestCase):
                     **{key: value for key, value in os.environ.items()
                        if key not in {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}},
                     "HOME": str(home),
+                    "DOTFILES_PYTHON": sys.executable,
                 },
                 check=False,
                 capture_output=True,
@@ -727,7 +729,7 @@ class TestGenerateAiAssets(unittest.TestCase):
             ):
                 listed = subprocess.run(
                     [
-                        "python3",
+                        sys.executable,
                         str(repo / "scripts" / GENERATOR.name),
                         "--repo",
                         str(repo),

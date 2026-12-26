@@ -32,6 +32,10 @@ jobs:
         # actions/checkout v5, pinned to an audited commit.
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
       - name: Generate and verify install-time AI assets
         run: |
           python3 scripts/generate-ai-assets.py --repo .
@@ -54,16 +58,16 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Run hook tests
-        run: docker compose -f tests/compose.yml run --rm hooks-test
+        run: ./tests/compose.sh run --build --rm hooks-test
 
       - name: Run Codex hook tests
-        run: docker compose -f tests/compose.yml run --rm codex-hooks-test
+        run: ./tests/compose.sh run --build --rm codex-hooks-test
 
       - name: Run CLI tests
-        run: docker compose -f tests/compose.yml run --rm bin-test
+        run: ./tests/compose.sh run --build --rm bin-test
 
       - name: Run shell lint tests
-        run: docker compose -f tests/compose.yml run --rm shell-lint-test
+        run: ./tests/compose.sh run --build --rm shell-lint-test
 
       - name: Run installer and asset pipeline tests
-        run: docker compose -f tests/compose.yml run --build --rm install-test
+        run: ./tests/compose.sh run --build --rm install-test

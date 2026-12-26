@@ -986,8 +986,16 @@ class TestLatestCodexRelease:
         assert not (tmp_path / 'out/ready.json').exists()
 
 class TestPythonRuntime:
-    def test_old_python_requests_upgrade_before_touching_inputs(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.setattr(review.sys, 'version_info', (3, 13, 0))
+    @pytest.mark.parametrize('version', [(3, 14, 11, 'final', 0), (3, 15, 0, 'final', 0)])
+    def test_supported_python_version(self, monkeypatch, version):
+        monkeypatch.setattr(review.sys, 'version_info', version)
+        review.require_python()
+
+    @pytest.mark.parametrize('version', [
+        (3, 13, 0, 'final', 0), (3, 14, 10, 'final', 0), (3, 14, 11, 'candidate', 1), (3, 15, 1, 'beta', 1),
+    ])
+    def test_old_python_requests_upgrade_before_touching_inputs(self, tmp_path, monkeypatch, capsys, version):
+        monkeypatch.setattr(review.sys, 'version_info', version)
         monkeypatch.setattr(review.sys, 'argv', ['tdd-review-check', 'run', '--bundle', 'missing', '--runtime', 'codex', '--output', str(tmp_path / 'out')])
         assert review.main() == 2
         assert 'Python 3.14' in capsys.readouterr().err

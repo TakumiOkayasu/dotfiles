@@ -12,10 +12,10 @@
 
 ```bash
 ./install.sh -n
-docker compose -f tests/compose.yml run --rm hooks-test
-docker compose -f tests/compose.yml run --rm codex-hooks-test
-docker compose -f tests/compose.yml run --rm shell-lint-test
-docker compose -f tests/compose.yml run --build --rm install-test
+./tests/compose.sh run --build --rm hooks-test
+./tests/compose.sh run --build --rm codex-hooks-test
+./tests/compose.sh run --build --rm shell-lint-test
+./tests/compose.sh run --build --rm install-test
 python3 scripts/generate-ai-assets.py --repo .
 ```
 

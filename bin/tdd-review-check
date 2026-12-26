@@ -694,9 +694,8 @@ def verify(bundle: Path, output: Path) -> dict:
 
 
 def require_python() -> None:
-    require(sys.version_info >= (3, 14),
-            'Python 3.14 or newer is required. Upgrade with `uv python install 3.14`, '
-            'then run this command with `uv run --python 3.14` or `python3.14`.')
+    require(sys.version_info >= (3, 14, 11) and sys.version_info[3] == 'final',
+            'Python 3.14.11 以上の正式版が必要です。dotfiles の .python-version に指定した版を使用してください。')
 
 
 def automatic_report(runtime: str, frozen: dict, phase: str, view: str, **extra) -> dict:
