@@ -148,21 +148,48 @@ normalize_command() {
 # シェル演算子 (&& || ; |) で分割するが、引用符 ('...' "...") 内の演算子は区切らない。
 # これによりクォート内文字列 (grep パターン "a|b|c" 等) の | が誤って分割され、
 # バラのトークン (php 等) が BLOCKED_EXACT に誤マッチするのを防ぐ。
+# ホストが評価するコマンド置換は別のセグメントにする。単一引用符内では展開しない。
 split_segments() {
     printf '%s' "$1" | awk '
-    {
-        seg = ""; sq = 0; dq = 0; n = length($0); i = 1
+    function emit() {
+        gsub(/\n/, " ", seg)
+        print seg
+        seg = ""
+    }
+    { input = input (NR > 1 ? "\n" : "") $0 }
+    END {
+        sq = dq = depth = 0
+        n = length(input); i = 1
         while (i <= n) {
-            c = substr($0, i, 1); d = substr($0, i + 1, 1)
-            if (dq == 0 && c == "\047") { sq = !sq; seg = seg c; i++; continue }
-            if (sq == 0 && c == "\042") { dq = !dq; seg = seg c; i++; continue }
-            if (sq == 0 && dq == 0) {
-                if ((c == "&" && d == "&") || (c == "|" && d == "|")) { print seg; seg = ""; i += 2; continue }
-                if (c == "|" || c == ";") { print seg; seg = ""; i++; continue }
+            c = substr(input, i, 1); d = substr(input, i + 1, 1)
+            if (!sq && c == "\\") {
+                if (d != "\n") seg = seg c d
+                i += 2; continue
+            }
+            if (!dq && c == "\047") { sq = !sq; seg = seg c; i++; continue }
+            if (!sq && c == "\042") { dq = !dq; seg = seg c; i++; continue }
+            if (!sq && ((c == "$" && d == "(") || (c == "\140" && terminator[depth] != c))) {
+                # 置換内では引用状態をリセットし、終了時に外側の状態を復元する。
+                depth++
+                terminator[depth] = (c == "$" ? ")" : "\140")
+                prefix[depth] = seg; start[depth] = i; quoted[depth] = dq
+                seg = ""; dq = 0; i += (c == "$" ? 2 : 1)
+                continue
+            }
+            if (!sq && !dq) {
+                if (depth && c == terminator[depth]) {
+                    emit()
+                    seg = prefix[depth] substr(input, start[depth], i - start[depth] + 1)
+                    dq = quoted[depth]; depth--; i++
+                    continue
+                }
+                if ((c == "&" && d == "&") || (c == "|" && d == "|")) { emit(); i += 2; continue }
+                if (c == "|" || c == ";" || c == "\n") { emit(); i++; continue }
             }
             seg = seg c; i++
         }
-        print seg
+        emit()
+        while (depth > 0) { seg = prefix[depth--]; emit() }
     }'
 }
 
@@ -176,7 +203,7 @@ is_version_probe() {
         version) [ "$1" = go ] ;;
         -v)
             case "$1" in
-                node|php|ruby|perl|npm|npx|yarn|pnpm|mvn|gradle|gradlew) return 0 ;;
+                node|bun|php|ruby|gem|perl|npm|npx|yarn|pnpm|mvn|gradle|gradlew) return 0 ;;
                 *) return 1 ;;
             esac ;;
         -V)
@@ -267,8 +294,6 @@ fi
 # --- 層1a: メインコマンド + チェーン/パイプ/サブシェル分割チェック ---
 
 # Docker 経由かはセグメントごとに確認する。後続のホストコマンドは別途判定する。
-# チェーンコマンド分割 (&&, ||, ;, | で分割して各セグメントをチェック)
-# 引用符内の演算子は区切らない (split_segments がクォートを解釈)
 SEGMENTS=$(split_segments "$COMMAND")
 OLDIFS="$IFS"
 IFS='
@@ -283,44 +308,6 @@ for seg in $SEGMENTS; do
     fi
 done
 IFS="$OLDIFS"
-
-# サブシェル展開: $(...) 内のコマンドを抽出してチェック
-SUBSHELL_CMDS=$(printf '%s\n' "$COMMAND" | grep -oE '\$\([^)]+\)' 2>/dev/null || true)
-if [ -n "$SUBSHELL_CMDS" ]; then
-    OLDIFS="$IFS"
-    IFS='
-'
-    for subcmd in $SUBSHELL_CMDS; do
-        # $( と ) を除去
-        # shellcheck disable=SC2016  # sedパターンは $( をリテラル一致させるため展開不可が正
-        inner=$(printf '%s\n' "$subcmd" | sed 's/^\$([[:space:]]*//; s/[[:space:]]*)$//')
-        if ! check_segment "$inner"; then
-            echo "[ローカルコマンド禁止] サブシェル内のコマンドはDockerコンテナ内で実行してください。" >&2
-            IFS="$OLDIFS"
-            exit 2
-        fi
-    done
-    IFS="$OLDIFS"
-fi
-
-# バッククォート展開: `...` 内のコマンドを抽出してチェック
-# shellcheck disable=SC2016  # grepパターンはバッククォートをリテラル一致させるため展開不可が正
-BACKTICK_CMDS=$(printf '%s\n' "$COMMAND" | grep -oE '`[^`]+`' 2>/dev/null || true)
-if [ -n "$BACKTICK_CMDS" ]; then
-    OLDIFS="$IFS"
-    IFS='
-'
-    for btcmd in $BACKTICK_CMDS; do
-        # shellcheck disable=SC2016  # sedパターンはバッククォートをリテラル一致させるため展開不可が正
-        inner=$(printf '%s\n' "$btcmd" | sed 's/^`//; s/`$//')
-        if ! check_segment "$inner"; then
-            echo "[ローカルコマンド禁止] バッククォート内のコマンドはDockerコンテナ内で実行してください。" >&2
-            IFS="$OLDIFS"
-            exit 2
-        fi
-    done
-    IFS="$OLDIFS"
-fi
 
 debug_log "LAYER1: パス"
 
