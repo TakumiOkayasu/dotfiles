@@ -114,7 +114,13 @@ rules_checksum_file_list() {
 
 rules_total_bytes() {
     _files="$1"
-    while IFS= read -r _file; do
-        [ -f "$_file" ] && wc -c < "$_file"
+    # Bound the argument list. The last wc line is the count or the batch total.
+    while :; do
+        set --
+        while [ "$#" -lt 32 ] && IFS= read -r _file; do
+            [ -f "$_file" ] && set -- "$@" "$_file"
+        done
+        [ "$#" -gt 0 ] || break
+        wc -c "$@" | tail -n 1
     done < "$_files" | awk '{s+=$1} END{print s+0}'
 }
