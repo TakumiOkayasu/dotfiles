@@ -12,9 +12,8 @@
 | 管理者権限と秘密情報の検査 | 違反時は終了コード2。秘密情報の警告は標準出力 | 同じ検査で終了コード2。警告は標準エラー出力 |
 | セッション開始 | DockerとGitの状態は該当時に各1回表示。一次ソースの確認も1回表示 | 同左 |
 | 実装依頼 | `primary-source-check.sh` で確認事項を表示 | `rules-inject.sh` で必須ルールを表示 |
-| .envの検査 | Bash、Read、Edit | 左記に加えてWrite、MultiEdit、パッチの変更元と移動先 |
+| .envの検査 | Bash、Read、Edit、Write、MultiEdit | 左記に加えてパッチの変更元と移動先 |
 | main/masterでのコード変更 | 警告 | 拒否 |
-| 言語イメージのタグ | バージョン番号の指定を拒否 | `latest` や `slim` などの未固定タグを拒否 |
 
 Codexでは配置済みの `${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh` を使う。
 リポジトリ内の `codex/hooks/` だけでは共有フックが揃わない。
@@ -24,7 +23,10 @@ Bash実行前に `admin-command-block.sh` か `secret-leak-check.sh` が欠け�
 `common/hooks/file-protection.py` でファイル名とブランチを判定する。
 Claude Codeは引数 `claude` を渡し、Codexは引数なしで呼ぶ。どちらも検査を起動できないときは終了コード2で停止する。
 `.env.example`、`.env.sample`、`.env.template`、`.env.dist` はそのファイルだけを検査から除く。
-Claude Codeの `Write` はこのフックの.env検査の対象外だが、独立審査など別の制約は引き続き適用される。
+両環境とも、独立審査が動かないときでもこのフックで `.env` と `.env.*` の読み取り、新規作成、上書きを拒否する。
+Claude Codeでは `.env` 本体と `.env.local`、`.env.development`、`.env.production`、`.env.staging`、`.env.test` も権限設定とサンドボックスで保護する。
+[Claude Codeの権限ルール](https://code.claude.com/docs/en/permissions#read-and-edit)では、書き込みの拒否に `Edit` を使う。
+独立審査も書き込みを別途検査する。テンプレートの例外はファイル保護フックだけに適用する。
 Bashはコマンド文字列を調べるため、展開後のパスまでは判定できない。
 
 旧 `env-file-protect.sh` と `main-branch-code-warning.sh` を直接登録している場合は、再配置時に新しい登録へ切り替える。

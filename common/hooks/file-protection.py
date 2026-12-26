@@ -63,7 +63,7 @@ def check(event: dict, claude: bool) -> int:
     paths = target_paths(tool, data)
     if not paths or not all(isinstance(path, str) and path for path in paths):
         return deny("[ファイル保護] 対象パスを確認できません。")
-    if not (claude and tool == "Write") and any(map(is_private_env, paths)):
+    if any(map(is_private_env, paths)):
         return deny(blocked)
     if tool == "Read" or all(DOC_OR_CONFIG.search(path) for path in paths):
         return 0
