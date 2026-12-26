@@ -68,6 +68,33 @@ Confirm the source before editing.
 EOF_RULE
 }
 
+check_rule_bytes() (
+    # shellcheck disable=SC1091
+    . "$HOOK_DIR/rules-lib.sh"
+    list="$TEST_DIR/files"
+    printf '%s\n' "$TEST_DIR/missing.md" > "$list"
+    [ "$(rules_total_bytes "$list")" = 0 ] || return 1
+
+    printf 'あ' > "$TEST_DIR/空 白.md"
+    printf '%s\n' "$TEST_DIR/空 白.md" >> "$list"
+    [ "$(rules_total_bytes "$list")" = 3 ] || return 1
+
+    # Count real wc calls without timing the host. Include a partial final batch.
+    wc() {
+        printf '%s ' "$(( $# - 1 ))" >> "$TEST_DIR/calls"
+        command wc "$@"
+    }
+    i=0
+    while [ "$i" -lt 32 ]; do
+        printf '%*s' "$i" '' > "$TEST_DIR/$i.md"
+        printf '%s\n' "$TEST_DIR/$i.md" >> "$list"
+        i=$((i + 1))
+    done
+    # 3 UTF-8 bytes plus files of size 0 through 31.
+    [ "$(rules_total_bytes "$list")" = "$((3 + 31 * 32 / 2))" ] || return 1
+    [ "$(cat "$TEST_DIR/calls")" = '32 1 ' ]
+)
+
 run_rules_checksum_stability_test() {
     TOTAL=$((TOTAL + 1))
     wd=$(mktemp -d)
@@ -87,7 +114,9 @@ run_rules_checksum_stability_test() {
     without_plugin=$(grep '^checksum=' "$wd/repo/codex_tmp/.codex_rules_loaded" | head -n 1)
     printf '%s\n' "$tool_input" | env HOME="$wd/home" PLUGIN_ROOT="$wd/plugin" "$HOOK_DIR/rules-guard.sh" >/dev/null || actual_exit=$?
 
-    if [ "$actual_exit" -eq 0 ] && [ -n "$with_plugin" ] && [ "$with_plugin" = "$without_plugin" ]; then
+    expected_bytes=$(cat "$wd/repo/codex/rules/"*.md | wc -c | awk '{print $1}')
+    if [ "$actual_exit" -eq 0 ] && [ -n "$with_plugin" ] && [ "$with_plugin" = "$without_plugin" ] &&
+        grep -Fxq "bytes=$expected_bytes" "$wd/repo/codex_tmp/.codex_rules_loaded"; then
         printf "  PASS: rules checksum stable across plugin/home/repo mirrors\n"
         PASS=$((PASS + 1))
     else
@@ -254,6 +283,14 @@ run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks base64 long decode" 
 run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks tabbed branch force delete" "$(make_input Bash command "$(printf 'git branch\t--delete\t--force feat/old')")" 2
 run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks tabbed admin flag" "$(make_input Bash command "$(printf 'tool\t--admin')")" 2
 run_hook_test "$DISPATCHER pre-tool-use" "dispatcher blocks tabbed secret flag" "$(make_input Bash command "$(printf 'curl\t--api-key\tabcdefghijkl')")" 2
+TOTAL=$((TOTAL + 1))
+if check_rule_bytes; then
+    printf '  PASS: rule byte totals across batches\n'
+    PASS=$((PASS + 1))
+else
+    printf '  FAIL: rule byte totals across batches\n'
+    FAIL=$((FAIL + 1))
+fi
 run_rules_checksum_stability_test
 run_codex_rules_refresh_test
 run_plugin_rule_hook_inline_fallback_test
