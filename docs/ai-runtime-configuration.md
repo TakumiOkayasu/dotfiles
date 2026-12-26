@@ -130,9 +130,10 @@ Claude CodeとCodexは `common/hooks/language-version-check.sh` で同じ判定�
 たとえば Claude Code が HTTP 429 を返した場合は利用制限、応答に `structured_output` がない場合はその項目の欠落を伝える。
 CLI が標準エラーだけを返した場合は、未対応のオプションや未ログインなど、識別できた原因を定型文で伝える。標準エラーや応答本文は転載しない。原因を特定できない場合は終了コードを表示する。
 
-Claude Code で `git diff --binary` の結果を `.claude/notes/<作業名>/` に新しい未追跡の `.patch` として退避するときは、設計審査を起動しない。
+両 CLI とも、`git diff --binary` の結果を `.claude/notes/<作業名>/` に新しい未追跡の `.patch` として退避するときは、設計審査を起動しない。
+この例外は作業ディレクトリからの相対パスに限る。
 コマンドの先頭で保存先を直接指定するか、`B=.claude/notes/task && mkdir -p $B && git diff --binary HEAD > $B/worktree.patch` のように指定する。
-既存ファイルや追跡中のパス、後続の編集は除外しない。
+既存ファイルや追跡中のパス、後続の編集は除外しない。`.codex/notes/<作業名>/` への退避も両 CLI で通常の編集として審査する。
 
 両 CLI とも `Stop` はテストや差分確認の記録漏れを `systemMessage` で通知する。応答の再開は求めない。
 `gh pr create` は進行中の設計審査を待ち、未完了なら一度だけ補う。待ち時間を含めて 4100 秒を超えると PR 作成を止める。

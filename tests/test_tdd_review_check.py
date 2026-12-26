@@ -1220,20 +1220,23 @@ def edit_cycle(send, **edit):
 
 
 class TestReviewHooks:
-    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
     def test_patch_backup_does_not_start_design_or_exempt_other_edits(self, workflow):
         send, records, _, path, runner = workflow
-        subprocess.run(['git', 'init', '-q'], cwd=path.parent, check=True)
+        subprocess.run(['git', 'init', '-q', '-b', 'topic'], cwd=path.parent, check=True)
         backup = ('B=.claude/notes/recovery-task && mkdir -p $B && git diff --binary HEAD > $B/worktree.patch '
                   '&& git diff --cached --binary > $B/staged.patch && git ls-files --others --exclude-standard '
                   '-z app webroot | xargs -0 -I{} cp --parents {} $B/ && find $B -type f && wc -l $B/*.patch')
-        send('UserPromptSubmit', prompt='作業中の差分を退避して修正')
         direct = 'git diff --binary > .claude/notes/recovery-task/staged.patch'
-        send('PreToolUse', 'Bash', tool_input={'command': backup})
+        other = direct.replace('.claude', '.codex')
         send('PreToolUse', 'Bash', tool_input={'command': direct})
+        assert '依頼' in send('PreToolUse', 'Bash', tool_input={'command': other}, code=2)
+        send('UserPromptSubmit', prompt='作業中の差分を退避して修正')
+        for command in (backup, direct):
+            assert not edit_cycle(send, tool='Bash', tool_input={'command': command})
         assert not records()
         runner.unlink()
         for command in (backup + ' && sed -i s/x/y/ example.py', backup.replace('$B/staged.patch', 'example.py'),
+                        backup.replace('.claude', '.codex'), other,
                         backup.replace('.claude/notes', 'app'), backup.replace('git diff', 'echo')):
             send('UserPromptSubmit', prompt='修正')
             assert 'tdd-review-check' in edit_cycle(send, tool='Bash', tool_input={'command': command})

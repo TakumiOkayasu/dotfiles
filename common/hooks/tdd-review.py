@@ -154,10 +154,10 @@ def patch_paths(patch: str) -> list:
     return re.findall(r'^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$', patch, re.M)
 
 
-def claude_shell_paths(command: str, cwd: Path, root: Path) -> list:
+def shell_paths(command: str, cwd: Path, root: Path) -> list:
     """Recognize literal patch exports at the start of a recovery command, never evaluate shell input."""
     if '--binary' not in command or '\n' in command:
-        return shell_paths(command)
+        return explicit_shell_paths(command)
     notes = r'\.claude/notes/[\w-]+'
     start = re.match(r'([A-Za-z_]\w*)=(' + notes + r')\s*&&\s*(?:mkdir\s+-p\s+\$\1\s*&&\s*)?', command)
     destination = r'\$' + start[1] if start else notes
@@ -171,10 +171,10 @@ def claude_shell_paths(command: str, cwd: Path, root: Path) -> list:
         if path.exists() or command_output(root, 'git', 'ls-files', '--', name):
             paths.append(str(path))
         offset = match.end()
-    return paths + shell_paths(command[offset:])
+    return paths + explicit_shell_paths(command[offset:])
 
 
-def shell_paths(command: str) -> list:
+def explicit_shell_paths(command: str) -> list:
     """Track explicit shell destinations. Never evaluate shell text or expand variable names."""
     if '*** Begin Patch' in command:
         return patch_paths(command)
@@ -198,10 +198,10 @@ def shell_paths(command: str) -> list:
     return paths
 
 
-def edit_paths(tool: str, args: dict, cwd: Path, root: Path, runtime: str) -> list:
+def edit_paths(tool: str, args: dict, cwd: Path, root: Path) -> list:
     if tool == 'Bash':
         command = args.get('command', '').strip()
-        paths = claude_shell_paths(command, cwd, root) if runtime == 'claude' else shell_paths(command)
+        paths = shell_paths(command, cwd, root)
     elif tool in {'apply_patch', 'ApplyPatch'}:
         paths = patch_paths(args.get('command') or args.get('patch', ''))
     elif tool in EDIT_TOOLS:
@@ -609,7 +609,7 @@ def main(runtime: str, *, design_only: bool) -> int:
     tool = event.get('tool_name')
     args = event.get('tool_input') or {}
     cmd = args.get('command', '').strip() if tool == 'Bash' else ''
-    paths = edit_paths(tool, args, cwd, root, runtime) if name == 'PreToolUse' else []
+    paths = edit_paths(tool, args, cwd, root) if name == 'PreToolUse' else []
     publishing = name == 'PreToolUse' and (PR_CREATE.search(cmd) or GIT_PUBLISH.search(cmd))
     if publishing and GIT_PUBLISH.search(cmd):
         return block('git commit と git push はユーザーが実行してください。')
