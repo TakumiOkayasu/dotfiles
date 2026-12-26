@@ -13,7 +13,7 @@
 | セッション開始 | DockerとGitの状態は該当時に各1回表示。一次ソースの確認も1回表示 | 同左 |
 | 実装依頼 | `primary-source-check.sh` で確認事項を表示 | `rules-inject.sh` で必須ルールを表示 |
 | .envの検査 | Bash、Read、Edit、Write、MultiEdit | 左記に加えてパッチの変更元と移動先 |
-| main/masterでのコード変更 | 警告 | 拒否 |
+| main/masterでのコード変更 | 拒否して作業ブランチに誘導 | 同左 |
 
 Codexでは配置済みの `${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh` を使う。
 リポジトリ内の `codex/hooks/` だけでは共有フックが揃わない。
@@ -21,7 +21,7 @@ Bash実行前に `admin-command-block.sh` か `secret-leak-check.sh` が欠け�
 旧 `~/.codex/hooks/primary-source-check.sh` を独自に登録した場合は、再配置前に登録を見直す。
 
 `common/hooks/file-protection.py` でファイル名とブランチを判定する。
-Claude Codeは引数 `claude` を渡し、Codexは引数なしで呼ぶ。どちらも検査を起動できないときは終了コード2で停止する。
+両CLIとも文書や設定ファイルの編集は許可する。`.env` の保護は拡張子による例外より先に適用する。どちらも検査を起動できないときは終了コード2で停止する。
 `.env.example`、`.env.sample`、`.env.template`、`.env.dist` はそのファイルだけを検査から除く。
 両環境とも、独立審査が動かないときでもこのフックで `.env` と `.env.*` の読み取り、新規作成、上書きを拒否する。
 Claude Codeでは `.env` 本体と `.env.local`、`.env.development`、`.env.production`、`.env.staging`、`.env.test` も権限設定とサンドボックスで保護する。

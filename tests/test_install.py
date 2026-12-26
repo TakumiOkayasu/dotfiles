@@ -2010,13 +2010,38 @@ class TestFreshInstallationReadback:
         if expected == "env":
             assert failures == [2] and "[.env保護]" in stderr, (stdout, stderr)
             assert ".env.local" not in stderr
-        elif expected == "branch" and runtime == "codex":
-            assert failures == [2] and "[mainブランチ保護]" in stderr, stderr
         elif expected == "branch":
-            assert not failures, stderr
-            assert "main" in json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+            assert failures == [2] and "[mainブランチ保護]" in stderr, stderr
+            assert "作業ブランチ" in stderr and not stdout
         else:
             assert not failures and not stdout, (stdout, stderr)
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("branch", "expected"), [("main", 2), ("master", 2), ("topic", 0)])
+    @pytest.mark.parametrize("model", ["local", "opus", "gpt-test"])
+    def test_code_changes_depend_on_branch_only(
+        self, installed_home: Path, tmp_path: Path, runtime: str, branch: str, expected: int, model: str,
+    ) -> None:
+        subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
+        for command in _installed_hook_commands(installed_home, runtime, "UserPromptSubmit"):
+            result = _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="UserPromptSubmit", model=model, prompt="コードを修正して",
+            )
+            assert result.returncode == 0, result.stderr
+        if runtime == "claude":
+            tool, payload = "Write", {"file_path": "src/app.py", "content": "pass"}
+        else:
+            tool = "apply_patch"
+            payload = {"command": "*** Begin Patch\n*** Add File: src/app.py\n+pass\n*** End Patch"}
+        results = [
+            _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="PreToolUse", model=model,
+                tool_name=tool, tool_input=payload,
+            ) for command in _installed_hook_commands(installed_home, runtime, "PreToolUse", tool)
+        ]
+        assert results and [r.returncode for r in results if r.returncode] == ([expected] if expected else [])
+        if expected:
+            assert any(branch in r.stderr and "作業ブランチ" in r.stderr for r in results)
 
     def test_claude_denies_private_env_files_in_permissions_and_sandbox(self, installed_home: Path) -> None:
         settings = json.loads((installed_home / ".claude/settings.json").read_text())

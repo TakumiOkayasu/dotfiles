@@ -39,22 +39,16 @@ def deny(message: str) -> int:
     return 2
 
 
-def check_branch(cwd: str | None, claude: bool) -> int:
+def check_branch(cwd: str | None) -> int:
     result = subprocess.run(["git", "branch", "--show-current"], cwd=cwd, capture_output=True, text=True)
     branch = result.stdout.strip()
     if branch not in {"main", "master"}:
         return 0
     message = f"現在 {branch} ブランチです。コードファイルの変更は作業ブランチで行ってください。"
-    if not claude:
-        return deny(f"[mainブランチ保護] {message}")
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "additionalContext": f"[警告] {message}\n例: git-new-feature 機能名",
-    }}, ensure_ascii=False))
-    return 0
+    return deny(f"[mainブランチ保護] {message}")
 
 
-def check(event: dict, claude: bool) -> int:
+def check(event: dict) -> int:
     tool, data = event["tool_name"], event["tool_input"]
     blocked = "[.env保護] .env へのアクセスを拒否しました。構造の確認には .env.example を参照してください。"
     if tool == "Bash":
@@ -67,14 +61,14 @@ def check(event: dict, claude: bool) -> int:
         return deny(blocked)
     if tool == "Read" or all(DOC_OR_CONFIG.search(path) for path in paths):
         return 0
-    return check_branch(event.get("cwd"), claude)
+    return check_branch(event.get("cwd"))
 
 
 if __name__ == "__main__":
     if sys.argv[1:] in (["-h"], ["--help"]):
-        print(__doc__, "Claude Code では引数 claude を指定します。")
+        print(__doc__)
         sys.exit(0)
     try:
-        sys.exit(check(json.load(sys.stdin), claude=sys.argv[1:] == ["claude"]))
+        sys.exit(check(json.load(sys.stdin)))
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
         sys.exit(deny("[ファイル保護] 検査に失敗しました。フックの入力と実行環境を確認してください。"))
