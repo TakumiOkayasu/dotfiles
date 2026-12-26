@@ -735,9 +735,7 @@ def automatic(runtime: str) -> dict:
         try:
             return automatic_design(runtime, payload['requirements'])
         except UnresolvedRequirements:
-            if runtime == 'claude':
-                return {'status': 'needs_clarification'}
-            raise
+            return {'status': 'needs_clarification'}
     require(set(payload) == {'requirements', 'tests', 'diff'}, 'invalid final review inputs')
     return automatic_final(runtime, **payload)
 
