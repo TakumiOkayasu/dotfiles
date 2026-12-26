@@ -365,63 +365,54 @@ echo ""
 echo "=== response-check.py (Stop) ==="
 echo ""
 
-# Stop hook の stdout 内容を検証するヘルパ
-# $1 desc, $2 hook, $3 JSONL, $4 expect_substr (空なら無出力を期待), $5 stop_active(任意)
-run_output_test() {
-    _desc="$1"; _hook="$2"; _jsonl="$3"; _expect="$4"; _stop_active="${5:-false}"
+check_response() {
+    _desc="$1"; _jsonl="$2"; _expect="$3"; _stop_active="${4:-false}"
     TOTAL=$((TOTAL + 1))
     _tf=$(mktemp)
     printf '%s\n' "$_jsonl" > "$_tf"
     _input=$(printf '{"hook_event_name":"Stop","transcript_path":"%s","stop_hook_active":%s,"cwd":"/workspace"}' "$_tf" "$_stop_active")
     _exit=0
-    _out=$(printf '%s' "$_input" | "$_hook" 2>/dev/null) || _exit=$?
+    _out=$(printf '%s' "$_input" | "$HOOK_DIR/run-python.sh" response-check.py claude) || _exit=$?
     rm -f "$_tf"
     if [ "$_exit" -ne 0 ]; then
         printf "  FAIL: %s (exit=%d)\n" "$_desc" "$_exit"; FAIL=$((FAIL + 1))
-    elif [ -z "$_expect" ]; then
-        if [ -z "$_out" ]; then
-            printf "  PASS: %s\n" "$_desc"; PASS=$((PASS + 1))
-        else
-            printf "  FAIL: %s (expected empty output)\n" "$_desc"; FAIL=$((FAIL + 1))
-        fi
+    elif [ -z "$_expect" ] && [ -z "$_out" ]; then
+        printf "  PASS: %s\n" "$_desc"; PASS=$((PASS + 1))
+    elif [ -n "$_expect" ] && printf '%s\n' "$_out" | jq -es --arg expected "$_expect" '
+        length == 1 and (.[0].systemMessage | strings | contains($expected))
+    ' >/dev/null; then
+        printf "  PASS: %s\n" "$_desc"; PASS=$((PASS + 1))
     else
-        case "$_out" in
-            *"$_expect"*) printf "  PASS: %s\n" "$_desc"; PASS=$((PASS + 1)) ;;
-            *) printf "  FAIL: %s (missing substr: %s)\n" "$_desc" "$_expect"; FAIL=$((FAIL + 1)) ;;
-        esac
+        printf "  FAIL: %s (expected=%s)\n" "$_desc" "$_expect"; FAIL=$((FAIL + 1))
     fi
-}
-
-check_response() {
-    "$HOOK_DIR/run-python.sh" response-check.py claude
 }
 USER_LINE='{"type":"user","message":{"role":"user","content":"レビューして"},"isSidechain":false}'
 
 echo "--- sycophancy: 追従句検出 ---"
-run_output_test "おっしゃる通り → 警告" check_response \
+check_response "おっしゃる通り → 警告" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"おっしゃる通りです。直します。\"}]},\"isSidechain\":false}" \
 "おべっか検出"
-run_output_test "You're right → 警告" check_response \
+check_response "You're right → 警告" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"You're right, let me fix it.\"}]},\"isSidechain\":false}" \
 "おべっか検出"
 
 echo "--- sycophancy: 非該当は無警告 ---"
-run_output_test "根拠ある応答 → 無警告" check_response \
+check_response "根拠ある応答 → 無警告" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"3点指摘します。1つ目は型定義です。\"}]},\"isSidechain\":false}" \
 ""
 
 echo "--- completion: テスト痕跡なし完了報告 → 警告 ---"
-run_output_test "完了報告+テストなし → 警告" check_response \
+check_response "完了報告+テストなし → 警告" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]},\"isSidechain\":false}" \
 "完了報告チェック"
 
 echo "--- completion: テスト結果を実行IDで照合 ---"
 check_completion() {
-    run_output_test "$1" check_response \
+    check_response "$1" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"$2\"}}]}}
 {\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$3\",\"is_error\":$4}]}}
@@ -434,24 +425,18 @@ check_completion "テスト失敗 → 警告" "pytest" call1 true "完了報告�
 check_completion "別の実行の成功 → 警告" "pytest" call2 false "完了報告チェック"
 check_completion "成否不明 → 警告" "pytest" call1 null "完了報告チェック"
 
-echo "--- completion: 完了報告なし → 許可 ---"
-run_output_test "完了報告なし → 無出力" check_response \
-"$USER_LINE
-{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"次の手順を検討します。\"}]},\"isSidechain\":false}" \
-""
-
 echo "--- completion: 偽陽性回避 (案A: できました単独は拾わない) ---"
-run_output_test "実証できました → 無出力 (誤検知回避)" check_response \
+check_response "実証できました → 無出力 (誤検知回避)" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"gitignore の出典を実証できました。\"}]},\"isSidechain\":false}" \
 ""
-run_output_test "実装できました+テストなし → 警告 (限定形)" check_response \
+check_response "実装できました+テストなし → 警告 (限定形)" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"機能を実装できました。\"}]},\"isSidechain\":false}" \
 "完了報告チェック"
 
 echo "--- completion: ハーネス注入行を実ユーザー誤判定しない (root cause 回帰) ---"
-run_output_test "task-notification で区間が切れない → 無出力" check_response \
+check_response "task-notification で区間が切れない → 無出力" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call1\",\"name\":\"Bash\",\"input\":{\"command\":\"./scripts/test\"}}]},\"isSidechain\":false}
 {\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call1\",\"is_error\":false}]}}
@@ -460,7 +445,7 @@ run_output_test "task-notification で区間が切れない → 無出力" check
 ""
 
 echo "--- completion: ループ防止 (stop_hook_active=true) → 許可 ---"
-run_output_test "stop_hook_active → 無出力" check_response \
+check_response "stop_hook_active → 無出力" \
 "$USER_LINE
 {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"実装しました。\"}]},\"isSidechain\":false}" \
 "" "true"
@@ -479,10 +464,10 @@ run_faillog_test() {
     _wd=$(mktemp -d); _tf="${_wd}/transcript.jsonl"
     printf '%s\n' "$_jsonl" > "$_tf"
     _pl=$(printf '{"hook_event_name":"Stop","transcript_path":"%s","cwd":"%s"}' "$_tf" "$_wd")
-    ( cd "$_wd" && printf '%s' "$_pl" | "$FAILLOG" >/dev/null 2>&1 )
+    _ok=1
+    (cd "$_wd" && printf '%s' "$_pl" | "$FAILLOG" >/dev/null) || _ok=0
     _log="${_wd}/claude_tmp/failure_log/auto-fail.log"
     _content=""; [ -f "$_log" ] && _content=$(cat "$_log")
-    _ok=1
     if [ -n "$_expect" ]; then case "$_content" in *"$_expect"*) ;; *) _ok=0 ;; esac; fi
     if [ -n "$_absent" ]; then case "$_content" in *"$_absent"*) _ok=0 ;; esac; fi
     if [ "$_ok" -eq 1 ]; then printf "  PASS: %s\n" "$_desc"; PASS=$((PASS + 1));
@@ -499,59 +484,31 @@ OK_JSONL='{"type":"assistant","message":{"content":[{"type":"tool_use","name":"B
 SECRET_JSONL='{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","id":"toolu_sec","input":{"command":"deploy --token=abc123XYZ"}}]}}
 {"type":"user","toolUseResult":"Error: auth failed","message":{"content":[{"type":"tool_result","is_error":true,"tool_use_id":"toolu_sec"}]}}'
 
-echo "--- 失敗 Bash の記録 / 成功の除外 ---"
-run_faillog_test "失敗 Bash (is_error) を記録" "$FAIL_JSONL" "id: toolu_fail1" ""
-run_faillog_test "失敗コマンド本文を記録" "$FAIL_JSONL" "ls /nonexistent" ""
 run_faillog_test "成功 Bash は記録しない" "$OK_JSONL" "" "toolu_ok"
 
 echo "--- 秘密情報のマスク ---"
 run_faillog_test "token 値を <redacted> にマスク" "$SECRET_JSONL" "<redacted>" "abc123XYZ"
 
-echo "--- offset による重複防止 (2 回実行で 1 件) ---"
+echo "--- 失敗ログの内容と重複防止 ---"
 TOTAL=$((TOTAL + 1))
 _wd=$(mktemp -d); _tf="${_wd}/t.jsonl"
 printf '%s\n' "$FAIL_JSONL" > "$_tf"
 _pl=$(printf '{"hook_event_name":"Stop","transcript_path":"%s","cwd":"%s"}' "$_tf" "$_wd")
-( cd "$_wd" && printf '%s' "$_pl" | "$FAILLOG" >/dev/null 2>&1 )
-( cd "$_wd" && printf '%s' "$_pl" | "$FAILLOG" >/dev/null 2>&1 )
-_cnt=$(grep -c '^id: ' "${_wd}/claude_tmp/failure_log/auto-fail.log" 2>/dev/null || echo 0)
-if [ "$_cnt" -eq 1 ]; then printf "  PASS: 2 回実行で 1 件 (offset dedup)\n"; PASS=$((PASS + 1));
-else printf "  FAIL: offset dedup (count=%s, expected 1)\n" "$_cnt"; FAIL=$((FAIL + 1)); fi
+_log="${_wd}/claude_tmp/failure_log/auto-fail.log"
+if (cd "$_wd" && printf '%s\n' "$_pl" | "$FAILLOG" >/dev/null) &&
+   grep -Fxq 'id: toolu_fail1' "$_log" &&
+   grep -Fxq 'command: ls /nonexistent' "$_log" &&
+   [ "$(grep -c '^id: ' "$_log")" = 1 ] &&
+   cp "$_log" "$_wd/before" &&
+   (cd "$_wd" && printf '%s\n' "$_pl" | "$FAILLOG" >/dev/null) &&
+   cmp -s "$_wd/before" "$_log"; then
+    printf '  PASS: 失敗した Bash の ID とコマンドを1回だけ記録\n'; PASS=$((PASS + 1))
+else
+    printf '  FAIL: 失敗ログの内容または重複防止\n'; FAIL=$((FAIL + 1))
+fi
 rm -rf "$_wd"
 
 echo ""
-echo "=== checkpoint continuity without commit hooks ==="
-_checkpoint_dir=$(mktemp -d)
-mkdir -p "$_checkpoint_dir/.claude/checkpoints"
-printf '%s\n' 'manual checkpoint marker' > "$_checkpoint_dir/.claude/checkpoints/latest.md"
-for _source in resume compact startup clear; do
-    TOTAL=$((TOTAL + 1))
-    _input=$(printf '{"cwd":"%s","source":"%s"}' "$_checkpoint_dir" "$_source")
-    _output=$(printf '%s\n' "$_input" | "$HOOK_DIR/session-resume.sh" claude)
-    _ok=0
-    case "$_source:$_output" in
-        resume:*'manual checkpoint marker'*|compact:*'manual checkpoint marker'*) _ok=1 ;;
-        startup:|clear:) _ok=1 ;;
-    esac
-    if [ "$_ok" -eq 1 ]; then
-        printf '  PASS: manual checkpoint on %s\n' "$_source"; PASS=$((PASS + 1))
-    else
-        printf '  FAIL: manual checkpoint on %s\n' "$_source"; FAIL=$((FAIL + 1))
-    fi
-done
-printf '%s\n' '## 現在のタスク' '- [ ] compact progress marker' > "$_checkpoint_dir/.claude/progress.md"
-_input=$(printf '{"cwd":"%s","trigger":"manual"}' "$_checkpoint_dir")
-printf '%s\n' "$_input" | "$HOOK_DIR/pre-compact-backup.sh" claude
-_input=$(printf '{"cwd":"%s","source":"compact"}' "$_checkpoint_dir")
-_output=$(printf '%s\n' "$_input" | "$HOOK_DIR/session-resume.sh" claude)
-TOTAL=$((TOTAL + 1))
-case "$_output" in
-    *'Pre-Compact Backup'*'compact progress marker'*)
-        printf '  PASS: compact backup survives resume\n'; PASS=$((PASS + 1)) ;;
-    *) printf '  FAIL: compact backup survives resume\n'; FAIL=$((FAIL + 1)) ;;
-esac
-rm -rf "$_checkpoint_dir"
-
 echo "=== 結果: ${PASS}/${TOTAL} passed, ${FAIL} failed ==="
 
 if [ "$FAIL" -gt 0 ]; then

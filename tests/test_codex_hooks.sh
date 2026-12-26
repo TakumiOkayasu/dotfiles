@@ -80,11 +80,11 @@ run_rules_checksum_stability_test() {
 
     actual_exit=0
     printf '%s\n' "$prompt_input" | env HOME="$wd/home" PLUGIN_ROOT="$wd/plugin" "$HOOK_DIR/rules-inject.sh" >/dev/null || actual_exit=$?
-    with_plugin=$(grep '^checksum=' "$wd/repo/codex_tmp/.codex_rules_loaded" | head -n 1)
+    with_plugin=$(sed -n 's/^checksum=//p' "$wd/repo/codex_tmp/.codex_rules_loaded")
     printf '%s\n' "$tool_input" | env -u PLUGIN_ROOT HOME="$wd/home" "$HOOK_DIR/rules-guard.sh" >/dev/null || actual_exit=$?
 
     printf '%s\n' "$prompt_input" | env -u PLUGIN_ROOT HOME="$wd/home" "$HOOK_DIR/rules-inject.sh" >/dev/null || actual_exit=$?
-    without_plugin=$(grep '^checksum=' "$wd/repo/codex_tmp/.codex_rules_loaded" | head -n 1)
+    without_plugin=$(sed -n 's/^checksum=//p' "$wd/repo/codex_tmp/.codex_rules_loaded")
     printf '%s\n' "$tool_input" | env HOME="$wd/home" PLUGIN_ROOT="$wd/plugin" "$HOOK_DIR/rules-guard.sh" >/dev/null || actual_exit=$?
 
     if [ "$actual_exit" -eq 0 ] && [ -n "$with_plugin" ] && [ "$with_plugin" = "$without_plugin" ]; then
