@@ -127,6 +127,7 @@ def build_claude_view(stage: Path) -> None:
     overlay_tree(common / "rules", claude / "rules")
     overlay_tree(common / "skills", claude / "skills")
     overlay_tree(common / "hooks", claude / "hooks")
+    overlay_tree(common / "bin", claude / "bin")
     render_claude_runtime_paths(stage)
     overlay_tree(
         common / "qa-nightmare" / "checklists",
@@ -169,6 +170,7 @@ def build_codex_shared_runtime(stage: Path) -> None:
     codex = stage / "codex"
     render_codex_policies(codex / "global_AGENTS.md", common / "rules")
     overlay_tree(common / "hooks", codex / "hooks")
+    overlay_tree(common / "bin", codex / "bin")
     overlay_tree(
         common / "qa-nightmare" / "checklists",
         codex / "agents" / "qa-nightmare" / "checklists",
