@@ -50,13 +50,21 @@ rules_mktemp_dir() {
 
 rules_add_rule_dir() {
     _dir="$1"
-    _pairs="$2"
-    _seen="$3"
+    _pairs="$2/pairs"
+    _seen="$2/seen"
     [ -d "$_dir" ] || return 0
 
-    find -L "$_dir" -maxdepth 1 -type f -name '*.md' \
-        ! -name 'RULES_BUNDLE.md' ! -name 'RULES_INDEX.md' 2>/dev/null |
-        sort |
+    # Keep the first path for the marker. Only successful scans can be reused.
+    _physical=$(CDPATH='' cd -P "$_dir" 2>/dev/null && pwd -P) || _physical=$_dir
+    while IFS= read -r _prior; do
+        [ "$_physical" = "$_prior" ] && return 0
+    done < "$2/dirs"
+
+    if find -L "$_dir" -maxdepth 1 -type f -name '*.md' \
+        ! -name 'RULES_BUNDLE.md' ! -name 'RULES_INDEX.md' > "$2/files" 2>/dev/null; then
+        printf '%s\n' "$_physical" >> "$2/dirs"
+    fi
+    if [ -s "$2/files" ]; then
         while IFS= read -r _file; do
             [ -f "$_file" ] || continue
             _base=$(basename "$_file")
@@ -64,7 +72,8 @@ rules_add_rule_dir() {
             [ -e "$_seen_file" ] && continue
             : > "$_seen_file"
             printf '%s\t%s\n' "$_base" "$_file" >> "$_pairs"
-        done
+        done < "$2/files"
+    fi
 }
 
 rules_collect_rule_files() {
@@ -72,10 +81,9 @@ rules_collect_rule_files() {
     _out="$2"
     _code_root="${3:-}"
     _state=$(rules_mktemp_dir collect) || return 1
-    _pairs="${_state}/pairs"
-    _seen="${_state}/seen"
-    mkdir -p "$_seen" 2>/dev/null || return 1
-    : > "$_pairs"
+    mkdir -p "$_state/seen" 2>/dev/null || return 1
+    : > "$_state/dirs"
+    : > "$_state/pairs"
     : > "$_out"
 
     _git_root=""
@@ -87,19 +95,20 @@ rules_collect_rule_files() {
     # are ignored after the first match, so plugin/home/repo mirrors do not
     # change the active checksum.
     for _relative in ".$RULES_RUNTIME/rules" "common/rules" "$RULES_RUNTIME/rules"; do
-        rules_add_rule_dir "$_cwd/$_relative" "$_pairs" "$_seen"
+        rules_add_rule_dir "$_cwd/$_relative" "$_state"
         if [ -n "$_git_root" ] && [ "$_git_root" != "$_cwd" ]; then
-            rules_add_rule_dir "$_git_root/$_relative" "$_pairs" "$_seen"
+            rules_add_rule_dir "$_git_root/$_relative" "$_state"
         fi
     done
-    rules_add_rule_dir "$RULES_HOME/rules" "$_pairs" "$_seen"
-    [ -n "$_code_root" ] && rules_add_rule_dir "$_code_root/../common/rules" "$_pairs" "$_seen"
-    [ -n "$_code_root" ] && rules_add_rule_dir "$_code_root/rules" "$_pairs" "$_seen"
+    rules_add_rule_dir "$RULES_HOME/rules" "$_state"
+    [ -n "$_code_root" ] && rules_add_rule_dir "$_code_root/../common/rules" "$_state"
+    [ -n "$_code_root" ] && rules_add_rule_dir "$_code_root/rules" "$_state"
     if [ "$RULES_RUNTIME" = codex ] && [ -n "${PLUGIN_ROOT:-}" ]; then
-        rules_add_rule_dir "${PLUGIN_ROOT}/rules" "$_pairs" "$_seen"
+        rules_add_rule_dir "${PLUGIN_ROOT}/rules" "$_state"
     fi
 
-    sort "$_pairs" | awk -F '	' '{print $2}' > "$_out"
+    # Names are unique within a directory. Sort once after applying precedence.
+    sort "$_state/pairs" | awk -F '	' '{print $2}' > "$_out"
     rm -rf "$_state"
 }
 
