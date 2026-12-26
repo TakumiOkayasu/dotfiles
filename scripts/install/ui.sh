@@ -318,7 +318,7 @@ _preview_codex() {
     printf '  %sCodex設定:%s\n' "$COLOR_CYAN" "$COLOR_RESET"
     printf "    + trackedな codex/* と common/* -> 生成・検証 -> %s/*\n" "$CODEX_CONFIG_ROOT"
     printf "    + plugin bundle -> %s/plugins, ~/.agents/plugins/marketplace.json\n" "$CODEX_CONFIG_ROOT"
-    printf "    + codex/config.toml.template -> %s/config.toml (存在しない場合のみ生成)\n" "$CODEX_CONFIG_ROOT"
+    printf "    + codex/config.toml.template -> %s/config.toml (初回は生成、再実行時は旧版と一致するフックだけを退避後に更新)\n" "$CODEX_CONFIG_ROOT"
     printf "    + codex/*.config.toml -> %s/*.config.toml (profile)\n" "$CODEX_CONFIG_ROOT"
     printf "    - codex/skills/* は plugin 配布のため install 対象外\n"
     printf "    - codex/hooks.json は作成しない (hooks は config.toml inline TOML)\n"

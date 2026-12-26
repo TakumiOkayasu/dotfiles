@@ -16,7 +16,7 @@ Codex固有の設定は `codex/` で編集する。
 | `common/hooks/` | `.generated/ai-assets/codex/hooks/` | 両方で使うフック |
 | `claude/hooks/` | `codex/hooks/` | 各環境で動作が異なるフックとCodexの呼び出し処理 |
 | `claude/bin/` | `codex/bin/` | 補助スクリプト |
-| `claude/settings.json` の hooks | `codex/config.toml.template` | `~/.codex/config.toml` 初回生成用 template。hook 定義は inline TOML |
+| `claude/settings.json` の hooks | `codex/config.toml.template` | `~/.codex/config.toml` の雛形。再インストール時は配布済みのフックを照合 |
 
 ## 使い方
 
@@ -38,7 +38,7 @@ Codex固有の設定は `codex/` で編集する。
 | --- | --- |
 | `~/.codex/AGENTS.md` | `.generated/ai-assets/codex/global_AGENTS.md` |
 | `~/.codex/SUBAGENTS.md` | `.generated/ai-assets/codex/SUBAGENTS.md` |
-| `~/.codex/config.toml` | `codex/config.toml.template` から初回生成 |
+| `~/.codex/config.toml` | `codex/config.toml.template` から初回生成。再実行時は旧版に一致するフックだけを更新 |
 | `~/.codex/{balanced,fast,deep-review}.config.toml` | `.generated/ai-assets/codex/*.config.toml` |
 | `~/.codex/agents/` | `.generated/ai-assets/codex/agents/` |
 | `~/.codex/hooks/` | `.generated/ai-assets/codex/hooks/` |
@@ -111,7 +111,7 @@ GitHubのSettings > Actions > GeneralでworkflowによるPR作成を許可して
 `GITHUB_TOKEN` で作成したPRのCIは承認待ちになるため、PR画面で `Approve workflows to run` を選択する。
 公開カタログはrelease時点の情報であり、契約アカウントやworkspaceでの利用可否は `/model` でも確認する。
 更新処理は推論APIを呼ばず、ChatGPTの認証情報も使用しない。
-既存の `~/.codex/config.toml` は初回生成後に上書きされないため、変更したモデルIDは別途反映する。
+再インストール時も `~/.codex/config.toml` のモデルIDは変わらない。必要に応じて手動で変更する。
 profileとagentのリンク先は、通常の `install.sh` による生成と配置で反映する。
 
 一次ソース:
@@ -122,9 +122,13 @@ profileとagentのリンク先は、通常の `install.sh` による生成と配
 - [Dependabotの対応ecosystem](https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories)
 - [GITHUB_TOKENが作成するイベントの制限](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow)
 
-### 初回確認
+### 初回と再インストール時の確認
 
-Codex 起動時に hook のレビュー警告が出た場合は、Codex 上で `/hooks` を開いて内容を確認し、許可する。
+既存の `config.toml` がある場合、`./install.sh -n` で Codex を選ぶと、更新対象と手動確認が必要なフックを表示する。反映するには `./install.sh` で同じ項目を選ぶ。
+
+- 過去の配布版と一致する `hook-dispatcher.sh` の登録だけ、現行の雛形に合わせてコマンド、実行条件、タイムアウトを更新する。未登録のフックは追加しない。独自設定や重複登録は残す。
+- 変更時だけ同じディレクトリに `config.toml.bak` を作る。既存のバックアップがあれば `.bak.1` から空き番号を使う。元に戻すには Codex を終了し、表示されたバックアップから復元する。
+- モデル、表示、MCP、承認設定、フックの信頼状態は維持する。更新後は Codex を再起動し、作業前に [`/hooks`](https://developers.openai.com/codex/hooks/) で変更内容を確認する。許可するまで変更したフックは動かない。
 
 hook 定義は `codex/config.toml.template` の inline TOML に集約し、イベントごとの `hook-dispatcher.sh` 呼び出しにしている。Codex CLI が `~/.codex/config.toml` に生成する `[hooks.state.*]` や `trusted_hash` は環境固有 state のため template には含めない。
 
@@ -242,7 +246,7 @@ command の追加/削除時は manifest を更新し、`$plugin-sync` の手順�
 ## hooks
 
 Codexは `~/.codex/config.toml` からフックの定義を読み込む。
-`install.sh` は初回だけ `codex/config.toml.template` から設定を作り、既存の設定は上書きしない。
+初回は `codex/config.toml.template` から設定を作り、[再インストール時](#初回と再インストール時の確認)は対象のフックだけを更新する。
 `common/hooks/` と `codex/hooks/` から生成した各ファイルを `~/.codex/hooks/` にリンクする。
 [フックの編集先と動作の違い](../docs/ai-runtime-configuration.md#フックの編集先)を参照。
 

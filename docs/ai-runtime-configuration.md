@@ -84,6 +84,8 @@ Codex設定の使い方は [Codexの使い方](../codex/README.md)を参照。�
 - WindowsではWSL2側にClaude Code/Codexとdotfilesを配置する。Windowsネイティブのinstaller.ps1にはAIツールを追加しない。
 - 鍵はWSL2のLinux ext4上に置く。Windowsドライブのマウント先は不可。WSLでの保存先確認には `findmnt` が必要。確認できない場合は鍵を生成・読み込みしない。macOS/WSL2とも鍵の生成先に第三者のアクセスを許すACLがないことを確認する。
 
+再インストールで承認設定が初期値に戻ることはない。自動更新の対象は[配布済みのフックに限る](../codex/README.md#初回と再インストール時の確認)。
+
 適用前に隔離環境でCLI各1回の承認・拒否・再実行と既存禁止ルールを確認する。既存の実設定への反映はユーザーが差分を確認した後に行う。
 
 一次資料: [Claude Code permissions](https://code.claude.com/docs/en/permissions)、[Codex rules](https://developers.openai.com/codex/rules)、[Codex config reference](https://developers.openai.com/codex/config-reference)。
@@ -177,7 +179,9 @@ export CODEX_HOME="$HOME/.config/codex-work"
 ./install.sh -f
 ```
 
-既存の `config.toml` にhookの変更を反映する場合は、雛形との差分を手動で取り込む。プロジェクト内の `.claude/`・`.codex/` と、ユーザー共有の `~/.agents/` は別の場所として維持する。
+再インストール時は Python 3.11 以上で既存の `config.toml` を検査し、過去の配布版と一致するフックだけを更新する。承認設定や `trusted_hash` は変更しない。未登録、重複、独自変更は通知する。読み取り専用のファイルや属性を保持できない場合は更新を見送る。TOML の構文エラーやリンク先への書き込みが疑われる場合は配置前に停止する。[バックアップと更新後の確認](../codex/README.md#初回と再インストール時の確認)を参照。
+
+プロジェクト内の `.claude/`・`.codex/` と、ユーザー共有の `~/.agents/` は別の場所として維持する。
 
 環境変数を展開しないClaudeのsandbox許可パス・CLAUDE.md importと、Codex marketplaceのローカルplugin参照は、生成時に選択ディレクトリへ解決する。Claudeのsandbox書き込み許可先に追加するのは、選択したClaude設定ディレクトリの `plugins/data` だけ。Codex設定ディレクトリは追加しない。設定場所を変えた場合は再installして生成し直す。異なる設定ディレクトリの組み合わせごとに生成物と配置packageを分離し、他のprofileの設定先を上書きしない。
 

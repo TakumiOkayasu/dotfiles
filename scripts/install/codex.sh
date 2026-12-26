@@ -1,5 +1,16 @@
 # shellcheck shell=sh
 
+_codex_check_existing_config() {
+    if [ -L "$CODEX_CONFIG_ROOT" ]; then
+        print_error "config.toml の配置先がシンボリックリンクです: $CODEX_CONFIG_ROOT"
+        return 1
+    fi
+    _dest="$CODEX_CONFIG_ROOT/config.toml"
+    if [ -e "$_dest" ] || [ -L "$_dest" ]; then
+        python3 -I "$INSTALLER_LIB_DIR/codex_config.py" "$_dest" "" "" check
+    fi
+}
+
 install_codex_config() {
     [ "$CODEX_SELECTED" != "true" ] && return 0
     print_header "Codex設定をインストール"
@@ -20,8 +31,24 @@ _codex_generate_config_from_template() {
     fi
 
     if [ -e "$_dest" ] || [ -L "$_dest" ]; then
-        print_info "既存の ${CODEX_CONFIG_ROOT}/config.toml は上書きしません。codex/config.toml.template を手動 merge してください"
-        COUNT_SKIPPED=$((COUNT_SKIPPED + 1))
+        _config_mode=apply
+        _preview=""
+        if [ "$MODE_DRY_RUN" = true ]; then
+            _config_mode=preview
+            _preview="[ドライラン] "
+        fi
+        _backup=$(next_backup_path "$_dest")
+        _notice=$(python3 -I "$INSTALLER_LIB_DIR/codex_config.py" "$_dest" "$_template" "$_backup" "$_config_mode") || return $?
+        case "$_notice" in
+            update*)
+                print_info "${_preview}更新: $_dest - ${_notice#update }"
+                print_info "${_preview}バックアップ: $_backup"
+                print_info "反映後は Codex を再起動し、作業前に /hooks で変更したフックを確認してください。"
+                COUNT_BACKUP=$((COUNT_BACKUP + 1)) ;;
+            *)
+                print_info "既存の $_dest は上書きしません。$_notice"
+                COUNT_SKIPPED=$((COUNT_SKIPPED + 1)) ;;
+        esac
         return 0
     fi
 
