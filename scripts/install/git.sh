@@ -27,7 +27,8 @@ emit_git_content() {
 git_content_matches() (
     _expected=$(installer_temp_file) || return 1
     for _variant in work private; do
-        [ -f "$DOTFILES_DIR/config/git/.$1.common" ] && [ -f "$DOTFILES_DIR/config/git/.$1.$_variant" ] || continue
+        [ -f "$DOTFILES_DIR/config/git/.$1.common" ] || continue
+        [ -f "$DOTFILES_DIR/config/git/.$1.$_variant" ] || continue
         emit_git_content "$1" "$_variant" > "$_expected" || return 1
         cmp -s "$_expected" "$2" && return 0
     done
