@@ -1,9 +1,6 @@
 """Protocol tests, not evidence that AI reviews are semantically correct."""
 
-import copy
 import hashlib
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -17,14 +14,11 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures import tdd_codex_cli as codex_fixture
+from tests.fixtures.tdd_review import Worker, load_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEX_CLI_TEMPLATE = ROOT / 'tests/fixtures/tdd_codex_cli.py'
-loader = importlib.machinery.SourceFileLoader('tdd_review_check', str(ROOT / 'bin/tdd-review-check'))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-assert spec is not None
-review = importlib.util.module_from_spec(spec)
-loader.exec_module(review)
+review = load_review()
 
 
 @pytest.fixture
@@ -108,46 +102,6 @@ def test_transcript_requires_success_of_the_latest_test_by_id(hook):
     assert not passed([call, success, dict(call, id=None)])
 
 
-def case(identifier, refs):
-    return {'id': identifier, 'given': 'empty cart', 'when': 'add one item',
-            'then': 'one item exists', 'failure': 'invalid quantity rejected', 'evidence': refs}
-
-
-class Worker:
-    def __init__(self):
-        self.inputs = []
-
-    def __call__(self, request):
-        self.inputs.append(copy.deepcopy(request))
-        result = {k: request[k] for k in ('schema_version', 'run_id', 'snapshot_digest', 'phase', 'view', 'input_digest')}
-        prefix = request['phase'] + ':' + request['view']
-        result['unknowns'] = []
-        if request['phase'] in ('derive', 'expectations'):
-            result['items'] = [case(prefix + ':1', ['requirements'])]
-        elif request['phase'] == 'review':
-            result['rationale'] = 'Checked quantity assertions against requirements, including invalid quantity.'
-            result['reviewed'] = [x['id'] for x in request['candidates']]
-            result['items'] = [{'id': prefix + ':1', 'kind': 'oracle', 'refs': [request['candidates'][0]['id']],
-                                'detail': 'Check quantity independently', 'evidence': ['requirements']}]
-        else:
-            result['items'] = [case(prefix + ':1', ['requirements'])]
-            result['dispositions'] = [{'ref': x['id'], 'status': 'accepted', 'reason': 'Covered by selected case',
-                                       'test_ids': [prefix + ':1']} for x in request['all_items']]
-        if request.get('task') == 'counterexample':
-            result['items'][0]['failure'] = 'loses the event when both identifiers change'
-        if request.get('task') == 'final' and 'DEFECT' not in request['snapshot']['sources'][0]['content']:
-            result['items'] = []
-        return result
-
-
-def cli_response(request, executable):
-    result = Worker()(request)
-    override = Path(executable).with_name('response.json')
-    if override.exists():
-        result.update(json.loads(override.read_text()))
-    return result
-
-
 @pytest.fixture
 def response_override(tmp_path):
     return tmp_path / 'bin/response.json'
@@ -182,7 +136,7 @@ def claude_cli(tmp_path, monkeypatch):
         'import json, sys\n'
         'from pathlib import Path\n'
         f'sys.path.insert(0, {str(ROOT)!r})\n'
-        'from tests.test_tdd_review_check import cli_response\n'
+        'from tests.fixtures.tdd_review import cli_response\n'
         'request = json.loads(sys.stdin.read().splitlines()[-1])\n'
         f'with Path({str(calls)!r}).open("a") as log:\n'
         '    log.write(json.dumps({"args": sys.argv[1:], "phase": request["phase"]}) + "\\n")\n'
@@ -1044,7 +998,8 @@ def install_runner(tmp_path, home, cli):
         f'#!{sys.executable}\n'
         'import hashlib,json,sys\nfrom pathlib import Path\n'
         f'sys.path.insert(0,{str(ROOT)!r})\n'
-        'from tests.test_tdd_review_check import review\n'
+        'from tests.fixtures.tdd_review import load_review\n'
+        'review=load_review()\n'
         f'cli=Path({str(cli)!r})\n'
         'review.latest_codex=lambda directory: (str(cli),{"executable_sha256":hashlib.sha256(cli.read_bytes()).hexdigest()})\n'
         'original=review.validate\n'
