@@ -1,5 +1,5 @@
 #!/bin/sh
-# 言語イメージの floating tag を警告（project pin / LTS明示を優先）
+# 言語イメージのタグを検査する。診断にコマンドや引数を含めない。
 
 # stdin からJSON入力を読み取る
 if [ -t 0 ]; then
@@ -27,11 +27,9 @@ printf '%s\n' "$CMD" | grep -qE 'docker.*(run|build|pull|from)' || exit 0
 # 言語/ランタイムイメージ
 LANGS="python|node|golang|go|openjdk|ruby|rust|php|perl|swift|elixir|erlang|haskell|julia|dotnet"
 
-# floating tag を検知 (例: python:slim, node:latest)
 if printf '%s\n' "$CMD" | grep -qE "(${LANGS}):(latest|slim|alpine|bookworm|bullseye)([[:space:]\"';]|$)"; then
-    echo "[バージョン未固定] image tag が floating です。project pin または LTS の明示タグを優先してください。" >&2
-    echo "検知: $CMD" >&2
-    echo "例: node:<LTS>-slim, python:<version>-slim, golang:<version>-alpine" >&2
+    echo "[バージョン未固定] プロジェクトで使う言語バージョンをタグに指定してください。" >&2
+    echo "例: python:3.14-slim" >&2
     exit 2
 fi
 
