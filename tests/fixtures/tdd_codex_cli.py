@@ -40,7 +40,7 @@ def flood_preflight_output():
 
 if __name__ == '__main__':
     sys.path.insert(0, '__REPO__')
-    from tests.test_tdd_review_check import Worker
+    from tests.test_tdd_review_check import cli_response
 
     args = sys.argv[1:]
     plugins_disabled = 'features.plugins=false' in args
@@ -146,7 +146,7 @@ if __name__ == '__main__':
                 sys.exit(0)
             prompt = params['input'][0]['text']
             protocol_request = json.loads(prompt.rsplit('\n', 1)[-1])
-            output = Worker()(protocol_request)
+            output = cli_response(protocol_request, __file__)
             completed_thread = 'other-thread' if MODE == 'wrong-thread' else thread_id
             completed_turn = 'other-turn' if MODE == 'wrong-turn' else turn_id
             status = 'failed' if MODE == 'failed-turn' else 'completed'

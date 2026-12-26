@@ -115,7 +115,7 @@ def run_review(runtime: str, **payload) -> dict:
     except subprocess.TimeoutExpired as error:
         raise ValueError(f'{stage}がタイムアウトしました ({error.timeout} 秒)。') from error
     # Keep the exact marker check. Malformed output is a runner failure.
-    if (runtime == 'claude' and not final_review and result.returncode == 2
+    if (not final_review and result.returncode == 2
             and result.stdout.strip() == b'{"status":"needs_clarification"}'):
         raise ValueError(PENDING)
     try:

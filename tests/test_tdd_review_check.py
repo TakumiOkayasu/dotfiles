@@ -140,6 +140,19 @@ class Worker:
         return result
 
 
+def cli_response(request, executable):
+    result = Worker()(request)
+    override = Path(executable).with_name('response.json')
+    if override.exists():
+        result.update(json.loads(override.read_text()))
+    return result
+
+
+@pytest.fixture
+def response_override(tmp_path):
+    return tmp_path / 'bin/response.json'
+
+
 def setup(tmp_path):
     source = tmp_path / 'source.py'
     source.write_text('def count(cart): return len(cart)\n')
@@ -169,13 +182,11 @@ def claude_cli(tmp_path, monkeypatch):
         'import json, sys\n'
         'from pathlib import Path\n'
         f'sys.path.insert(0, {str(ROOT)!r})\n'
-        'from tests.test_tdd_review_check import Worker\n'
+        'from tests.test_tdd_review_check import cli_response\n'
         'request = json.loads(sys.stdin.read().splitlines()[-1])\n'
         f'with Path({str(calls)!r}).open("a") as log:\n'
         '    log.write(json.dumps({"args": sys.argv[1:], "phase": request["phase"]}) + "\\n")\n'
-        'result = Worker()(request)\n'
-        'override = Path(__file__).with_suffix(".json")\n'
-        'if override.exists(): result.update(json.loads(override.read_text()))\n'
+        'result = cli_response(request, __file__)\n'
         'print(json.dumps({"structured_output": result}))\n'
     )
     executable.chmod(0o755)
@@ -1251,13 +1262,10 @@ class TestReviewHooks:
         target.symlink_to(path)
         assert 'リンク' in send('PreToolUse', 'Bash', tool_input={'command': backup}, code=2)
 
-    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
-    def test_unknowns_allow_local_work_but_require_review_before_publication(self, workflow, claude_cli, pr_target):
+    def test_unknowns_allow_local_work_but_require_review_before_publication(self, workflow, response_override, pr_target):
         send, records, edit, path, _ = workflow
         git, publish = pr_target
-        cli, _ = claude_cli
-        override = cli.with_suffix('.json')
-        override.write_text('{"unknowns":["untrusted"],"items":[]}')
+        response_override.write_text('{"unknowns":["untrusted"],"items":[]}')
         send('UserPromptSubmit', prompt='修正して')
         notice = json.loads(edit_cycle(send, **edit))['systemMessage']
         assert '未確定' in notice and 'untrusted' not in notice
@@ -1271,8 +1279,9 @@ class TestReviewHooks:
         for _ in range(2):
             assert '未確定' in send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
         assert len(records()) == 2
-        assert '秘密' in send('PreToolUse', 'Write', tool_input={'file_path': '.env'}, code=2)
-        override.unlink()
+        message = send('PreToolUse', 'Write', tool_input={'file_path': '.env'}, code=2)
+        assert '秘密情報' in message or '[.env保護]' in message
+        response_override.unlink()
         send('UserPromptSubmit', prompt='数量は1件ずつ増える')
         git('commit', '-qam', 'corrected')
         assert 'one item exists' in edit_cycle(send, **edit)
@@ -1282,20 +1291,17 @@ class TestReviewHooks:
         diff = final['sources'][0]['content']
         assert '-old' in diff and '+corrected' in diff and 'intermediate' not in diff
 
-    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
     @pytest.mark.parametrize('invalid', [{'unknowns': [None]}, {'unknowns': ['?'], 'run_id': 'stale'},
                                          {'unknowns': ['?'], 'items': [{}]}])
-    def test_malformed_unknowns_do_not_approve_publication(self, workflow, claude_cli, invalid):
+    def test_malformed_unknowns_do_not_approve_publication(self, workflow, response_override, invalid):
         send, records, edit, _, _ = workflow
-        cli, _ = claude_cli
-        cli.with_suffix('.json').write_text(json.dumps(invalid))
+        response_override.write_text(json.dumps(invalid))
         send('UserPromptSubmit', prompt='修正して')
         assert '設計審査' in edit_cycle(send, **edit)
         assert not edit_cycle(send, **edit)
         assert len(records()) == 1
         assert '設計審査' in send('PreToolUse', 'Bash', tool_input={'command': 'gh pr create'}, code=2)
 
-    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
     @pytest.mark.parametrize('output,code', [
         ('null', 0), ('private-garbage', 0), ('{"status":"needs_clarification","reason":"private-body"}', 2),
         ('{"status":"blocked","reason":"private-body\\nnext"}', 2),
@@ -1469,8 +1475,8 @@ def edited_workflow(workflow):
     return workflow
 
 
-@pytest.mark.parametrize('workflow', ['claude'], indirect=True)
-class TestClaudeReviewStop:
+class TestReviewStop:
+    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)
     def test_follow_up_design_failure_warns_once_without_private_stderr(self, edited_workflow, claude_cli):
         # An earlier change is still awaiting review when a new request starts.
         send, _, edit, _, _ = edited_workflow
@@ -1481,21 +1487,28 @@ class TestClaudeReviewStop:
         assert '未対応のオプション' in message and 'private-argument' not in message
         send('Stop')
 
-    def test_final_failure_keeps_validation_reason_through_stop_and_pr(self, workflow, pr_repo, claude_cli):
+    @pytest.mark.parametrize('invalid,reason', [
+        ({'run_id': 'private-id'}, 'mismatched run_id'),
+        ({'unknowns': ['private-id']}, 'unknowns or blockers'),
+    ])
+    def test_final_failure_keeps_validation_reason_through_stop_and_pr(
+            self, workflow, pr_repo, response_override, invalid, reason):
         send, records, _, path, _ = workflow
         git, publish = pr_repo
         path.write_text('changed')
         git('commit', '-qam', 'changed')
-        cli, _ = claude_cli
-        cli.with_suffix('.json').write_text('{"run_id":"private-id"}')
+        response_override.write_text(json.dumps(invalid))
         warning = publish(2)
         send('Stop')
         blocked = publish(2)
         for message in (warning, blocked):
-            assert '最終審査' in message and 'mismatched run_id' in message and 'private-id' not in message
+            assert '最終審査' in message and reason in message and 'private-id' not in message
         assert sum(r.get('task') == 'final' for r in records()) == 1
 
-    @pytest.mark.parametrize('report', [{'findings': ''}, {'findings': [' ']}, {'status': 'blocked', 'findings': []}])
+    @pytest.mark.parametrize('report', [
+        {'findings': ''}, {'findings': [' ']}, {'status': 'blocked', 'findings': []},
+        {'status': 'needs_clarification'},
+    ])
     def test_invalid_final_report_cannot_approve_publication(self, workflow, pr_repo, report):
         _, _, _, path, runner = workflow
         git, publish = pr_repo
@@ -1505,15 +1518,14 @@ class TestClaudeReviewStop:
         message = publish(2)
         assert '最終審査' in message and '応答形式' in message
 
-    def test_unknowns_cannot_reuse_an_earlier_pr_review(self, workflow, pr_repo, claude_cli):
+    def test_unknowns_cannot_reuse_an_earlier_pr_review(self, workflow, pr_repo, response_override):
         send, _, edit, path, _ = workflow
         git, publish = pr_repo
         path.write_text('reviewed\n')
         git('commit', '-qam', 'reviewed')
         send('Stop')
         publish(0)
-        cli, _ = claude_cli
-        cli.with_suffix('.json').write_text('{"unknowns":["?"]}')
+        response_override.write_text('{"unknowns":["?"]}')
         send('UserPromptSubmit', prompt='追加の修正')
         send('PreToolUse', **edit)
         # Even a no-op must not let Stop clear the pending review and reuse the old hash.
@@ -1538,6 +1550,7 @@ class TestClaudeReviewStop:
         assert len(diffs) == 2
         assert '-old' in diffs[1] and '+corrected' in diffs[1]
 
+    @pytest.mark.parametrize('workflow', ['claude'], indirect=True)  # SessionEnd
     @pytest.mark.parametrize('first_event', ['Stop', 'PreToolUse'])
     def test_failed_review_warns_without_restarting_and_blocks_pr_until_session_end(self, workflow, pr_target, first_event):
         send, _, edit, path, runner = workflow
@@ -1573,7 +1586,7 @@ class TestClaudeReviewStop:
 
     def test_stop_never_submits_unpublished_changes_even_after_cached_diff(self, workflow):
         send, records, edit, path, _ = workflow
-        subprocess.run(['git', 'init', '-q'], cwd=path.parent, check=True)
+        subprocess.run(['git', 'init', '-q', '-b', 'topic'], cwd=path.parent, check=True)
         send('UserPromptSubmit', prompt='直して')
         send('PreToolUse', **edit)
         path.write_text('index only\n')
