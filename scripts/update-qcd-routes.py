@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import re
 import runpy
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEX = runpy.run_path(str(ROOT / "scripts" / "update-codex-models.py"))
@@ -78,6 +79,8 @@ def fetch_claude_candidates() -> tuple[dict, str, str | None]:
         url = f"https://raw.githubusercontent.com/anthropics/skills/{revision}/skills/claude-api/SKILL.md"
         config = CODEX["read_text"](url)
         effort_source = url
+    except HTTPError as response:
+        response.close()
     except (OSError, ValueError):
         # Failed effort discovery is not compatibility evidence.
         pass
