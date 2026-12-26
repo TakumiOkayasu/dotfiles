@@ -10,7 +10,6 @@ import runpy
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import tomllib
 import unittest
@@ -41,6 +40,12 @@ def safety_rules() -> str:
 
 
 class TestApproval(unittest.TestCase):
+    # CIの単体実行では直前に生成済み。pytestでは他の検査と生成結果を共有する。
+    if __name__ != "__main__":
+        import pytest
+
+        pytestmark = pytest.mark.usefixtures("generate_install_time_ai_assets")
+
     def test_both_runtimes_install_the_same_non_executable_policy(self) -> None:
         expected = {"prompt": PROMPT, "forbidden": FORBIDDEN}
         for runtime in ("claude", "codex"):
@@ -100,7 +105,7 @@ class TestApproval(unittest.TestCase):
 class TestKey(unittest.TestCase):
     def invoke(self, path: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(ROOT / "bin/ai-knowledge-keygen"), "--path", str(path)],
+            [str(ROOT / "bin/ai-knowledge-keygen"), "--path", str(path)],
             text=True, capture_output=True,
         )
 
@@ -114,6 +119,7 @@ class TestKey(unittest.TestCase):
             key.write_text("fixture\n")
             result = self.invoke(key)
             self.assertEqual(1, result.returncode)
+            self.assertIn("refusing to overwrite existing key", result.stderr)
             self.assertEqual("fixture\n", key.read_text())
             self.assertEqual(0o755, stat.S_IMODE(folder.stat().st_mode))
 
@@ -124,7 +130,7 @@ class TestKey(unittest.TestCase):
             installed = Path(tmp) / "ai-knowledge-keygen"
             installed.symlink_to(ROOT / "bin/ai-knowledge-keygen")
             result = subprocess.run(
-                [sys.executable, str(installed), "--path", str(key)],
+                [str(installed), "--path", str(key)],
                 text=True, capture_output=True,
             )
             self.assertEqual(0, result.returncode, result.stderr)
