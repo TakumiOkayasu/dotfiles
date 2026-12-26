@@ -1,10 +1,7 @@
 # shellcheck shell=sh
 
 configure_ai_asset_profile() {
-    [ -z "$AI_PROFILE_SUFFIX" ] || return 0
-    if [ "$CLAUDE_CONFIG_ROOT" = "$HOME/.claude" ] && [ "$CODEX_CONFIG_ROOT" = "$HOME/.codex" ]; then
-        return 0
-    fi
+    [ -z "$AI_ASSET_ROOT_REL" ] || return 0
     _profile_digest=$("$DOTFILES_PYTHON" -I - "$HOME" "$CLAUDE_CONFIG_ROOT" "$CODEX_CONFIG_ROOT" <<'PY_PROFILE'
 import hashlib
 import json
@@ -12,9 +9,11 @@ import sys
 print(hashlib.sha256(json.dumps(sys.argv[1:]).encode()).hexdigest()[:20])
 PY_PROFILE
     ) || die "AI asset profile の識別に失敗しました"
-    AI_PROFILE_SUFFIX="-${_profile_digest}"
-    AI_ASSET_ROOT_REL=".generated/ai-assets${AI_PROFILE_SUFFIX}"
-    AI_ASSET_ROOT="${DOTFILES_DIR}/${AI_ASSET_ROOT_REL}"
+    AI_ASSET_ROOT_REL=".generated/ai-assets-${_profile_digest}"
+    # 既定の配置記録は claude.links / codex.links のまま旧リンクを引き継ぐ。
+    if [ "$CLAUDE_CONFIG_ROOT" != "$HOME/.claude" ] || [ "$CODEX_CONFIG_ROOT" != "$HOME/.codex" ]; then
+        AI_PROFILE_SUFFIX="-${_profile_digest}"
+    fi
 }
 
 generate_ai_assets() {

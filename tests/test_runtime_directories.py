@@ -694,3 +694,53 @@ def test_partial_upgrade_does_not_redirect_the_other_cli(
     )
     assert result.returncode != 0 and "install.sh" in result.stderr
     assert installed.read_text() == "previous runtime"
+
+
+def test_default_install_isolates_homes_and_migrates_registered_links(tmp_path: Path) -> None:
+    from tests.install_helpers import run_link_backend
+    from tests.test_generate_ai_assets import copy_repository, run_generator
+    from tests.test_install import _run_install_sh
+
+    repo = copy_repository(tmp_path)
+    first, second = tmp_path / "first home", tmp_path / "second home"
+    first.mkdir()
+    entries = {"claude": "settings.json", "codex": "hooks/hook-dispatcher.sh"}
+    # 旧版の両 CLI は同じ検査用ツリーを参照し、Python 起動用のリンクを持たない。
+    for runtime, entry in entries.items():
+        source = Path(".generated/ai-assets") / runtime / entry
+        (repo / source).parent.mkdir(parents=True)
+        (repo / source).write_text("previous runtime")
+        result = run_link_backend(repo, first, runtime, f"{source}:.{runtime}/{entry}")
+        assert result.returncode == 0, result.stderr
+
+    _run_install_sh(repo, second)
+    # 別の HOME に移っても、移行前の配布先を単独生成で上書きしない。
+    blocked = run_generator(repo)
+    assert blocked.returncode != 0 and "install.sh" in blocked.stderr
+    for runtime, entry in entries.items():
+        assert (first / f".{runtime}" / entry).read_text() == "previous runtime"
+        assert not (first / f".{runtime}/hooks/run-python.sh").exists()
+
+    def bindings(home: Path) -> list[Path]:
+        return [(home / f".{runtime}/hooks/python-runtime").resolve(strict=True) for runtime in entries]
+
+    original = bindings(second)
+
+    _run_install_sh(repo, first)
+    for runtime, entry in entries.items():
+        link = first / f".{runtime}" / entry
+        assert link.is_symlink() and link.read_text() != "previous runtime"
+        assert not os.path.lexists(link.with_name(link.name + ".bak"))
+        assert (first / f".{runtime}/hooks/run-python.sh").is_file()
+    migrated = bindings(first)
+    assert set(migrated).isdisjoint(original)
+    assert bindings(second) == original
+
+    generated = run_generator(repo)
+    assert generated.returncode == 0, generated.stderr
+    assert bindings(first) == migrated
+    assert bindings(second) == original
+    _run_install_sh(repo, first, uninstall=True)
+    for runtime, entry in entries.items():
+        assert not (first / f".{runtime}" / entry).is_symlink()
+        assert (second / f".{runtime}" / entry).is_file()

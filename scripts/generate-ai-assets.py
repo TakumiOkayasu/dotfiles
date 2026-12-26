@@ -21,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from codex_asset_manifest import AssetManifest, load_asset_manifest
 from command_policy import load_command_policy
+from install.links import read_manifest
 
 ASSET_MANIFEST_PATH = SCRIPTS_DIR / "ai-assets-manifest.json"
 PIPELINE = (
@@ -417,7 +418,15 @@ def list_target(repo: Path, output: Path, target: str) -> None:
 
 
 def check_live_hooks(output: Path) -> None:
-    # 生成単体では、既存のホームに新しい起動ファイルのリンクを追加できない。
+    # 旧版では複数の HOME が同じツリーを参照する。単独生成ではリンクを移行できない。
+    manifests = output.parent / "link-manifests"
+    for record in manifests.glob("*/*.links"):
+        if record.name in {"claude.links", "codex.links"} and any(
+            source.startswith(".generated/ai-assets/") for source, _ in read_manifest(record)
+        ):
+            raise RuntimeError("旧版のリンクが残っています。対象の HOME で ./install.sh を実行してください。")
+
+    # 管理記録がない場合も、実行中の HOME にあるリンクを確認する。
     for runtime, entry in (("claude", "settings.json"), ("codex", "hooks/hook-dispatcher.sh")):
         root = Path.home() / f".{runtime}"
         if not (root / entry).is_symlink() or (root / entry).readlink() != output / runtime / entry:
@@ -474,7 +483,7 @@ def main() -> int:
         if args.list_target:
             list_target(repo, output, args.list_target)
         else:
-            if not args.output:
+            if output == repo / ".generated/ai-assets":
                 check_live_hooks(output)
             generate(repo, output)
             print(f"generated AI assets: {output.relative_to(repo)}")

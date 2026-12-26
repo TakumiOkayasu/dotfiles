@@ -3,6 +3,9 @@
 Codex固有の設定は `codex/` で編集する。
 共有するコマンド、ルール、スキル、フックは `common/` に置き、インストール時にCodex用のファイルを生成する。
 
+以下の `.generated/ai-assets-<id>/` は [インストール先ごとの生成先](../docs/ai-runtime-configuration.md#フックの編集先) を表す。
+開発中の検査には `.generated/ai-assets/` を使う。
+
 ## 対応表
 
 | Claude Code | Codex 配置 | 扱い |
@@ -10,10 +13,10 @@ Codex固有の設定は `codex/` で編集する。
 | - (Codex-native) | `codex/global_AGENTS.md` | 全project共通の個人default. `~/.codex/AGENTS.md` にリネームして配置 |
 | `claude/SUBAGENTS.md` | `codex/SUBAGENTS.md` | `~/.codex/SUBAGENTS.md` に配置する subagent mechanics |
 | `claude/agents/*.md` | `codex/agents/*.toml` | `~/.codex/agents/*.toml` に配置する Codex custom agent 定義 |
-| `common/rules/` | `.generated/ai-assets/codex/rules/` | 共有正本から生成する設計と実装のルール |
-| `common/skills/` | `.generated/ai-assets/codex/skills/` | 共有正本から生成するplugin配布用view |
-| `common/commands/` | `.generated/ai-assets/codex/skills/*/references/claude-command.md` | Codex-native skillが必要時に読む詳細手順 |
-| `common/hooks/` | `.generated/ai-assets/codex/hooks/` | 両方で使うフック |
+| `common/rules/` | `.generated/ai-assets-<id>/codex/rules/` | 共有正本から生成する設計と実装のルール |
+| `common/skills/` | `.generated/ai-assets-<id>/codex/skills/` | 共有正本から生成するplugin配布用view |
+| `common/commands/` | `.generated/ai-assets-<id>/codex/skills/*/references/claude-command.md` | Codex-native skillが必要時に読む詳細手順 |
+| `common/hooks/` | `.generated/ai-assets-<id>/codex/hooks/` | 両方で使うフック |
 | `claude/hooks/` | `codex/hooks/` | 各環境で動作が異なるフックとCodexの呼び出し処理 |
 | `claude/bin/` | `codex/bin/` | 補助スクリプト |
 | `claude/settings.json` の hooks | `codex/config.toml.template` | `~/.codex/config.toml` の雛形。再インストール時は配布済みのフックを照合 |
@@ -36,15 +39,15 @@ Codex固有の設定は `codex/` で編集する。
 
 | 配置先 | リンク元 |
 | --- | --- |
-| `~/.codex/AGENTS.md` | `.generated/ai-assets/codex/global_AGENTS.md` |
-| `~/.codex/SUBAGENTS.md` | `.generated/ai-assets/codex/SUBAGENTS.md` |
+| `~/.codex/AGENTS.md` | `.generated/ai-assets-<id>/codex/global_AGENTS.md` |
+| `~/.codex/SUBAGENTS.md` | `.generated/ai-assets-<id>/codex/SUBAGENTS.md` |
 | `~/.codex/config.toml` | `codex/config.toml.template` から初回生成。再実行時は旧版に一致するフックだけを更新 |
-| `~/.codex/{balanced,fast,deep-review}.config.toml` | `.generated/ai-assets/codex/*.config.toml` |
-| `~/.codex/agents/` | `.generated/ai-assets/codex/agents/` |
-| `~/.codex/hooks/` | `.generated/ai-assets/codex/hooks/` |
-| `~/.codex/rules/` | `.generated/ai-assets/codex/rules/` |
-| `~/.codex/plugins/` | `.generated/ai-assets/plugins/` |
-| `~/.agents/plugins/marketplace.json` | `.generated/ai-assets/.agents/plugins/marketplace.json` |
+| `~/.codex/{balanced,fast,deep-review}.config.toml` | `.generated/ai-assets-<id>/codex/*.config.toml` |
+| `~/.codex/agents/` | `.generated/ai-assets-<id>/codex/agents/` |
+| `~/.codex/hooks/` | `.generated/ai-assets-<id>/codex/hooks/` |
+| `~/.codex/rules/` | `.generated/ai-assets-<id>/codex/rules/` |
+| `~/.codex/plugins/` | `.generated/ai-assets-<id>/plugins/` |
+| `~/.agents/plugins/marketplace.json` | `.generated/ai-assets-<id>/.agents/plugins/marketplace.json` |
 
 `codex/README.md` と `codex/config.toml.template` は `~/.codex/` へリンク配置しない。`~/.codex/config.toml` が存在しない場合のみ template から通常ファイルとして生成する。
 
@@ -163,7 +166,7 @@ codex debug prompt-input ping
 
 確認観点:
 
-- `~/.codex/AGENTS.md` が `.generated/ai-assets/codex/global_AGENTS.md` を指していること
+- `~/.codex/AGENTS.md` が `.generated/ai-assets-<id>/codex/global_AGENTS.md` を指していること
 - `hooks` / `multi_agent` の feature flag が有効なこと
 - `codex debug prompt-input ping` の出力に AGENTS 指示が含まれること
 - `codex/config.toml.template` ではなく `~/.codex/config.toml` が Codex の実行時設定であること
@@ -215,14 +218,14 @@ Subdirectory固有の指示が必要な場合は,対象に近い階層へ追加�
 ## skills / rules
 
 - `common/skills/` は共有skillの正本。`codex/skills/` はCodex固有skillの正本だけを保持する。
-- `.generated/ai-assets/codex/skills/` はinstall時の生成viewであり、直接編集もGit管理もしない。
-- `.generated/ai-assets/plugins/dotfile-work-codex*` は生成viewのskill/ruleとCodex固有hook/binから作るローカルbundle。
+- `.generated/ai-assets-<id>/codex/skills/` はinstall時の生成viewであり、直接編集もGit管理もしない。
+- `.generated/ai-assets-<id>/plugins/dotfile-work-codex*` は生成viewのskill/ruleとCodex固有hook/binから作るローカルbundle。
 - 共有skillは `port-claude-assets-to-codex.py` でCodexのruntime contractへ変換してから配布する。
 - `common/skills/*/SKILL.md` の `effort` はClaude Code用metadataとして保持する。Codex生成viewではClaude固有frontmatterを除去し、session/profileまたはcustom agentの `model_reasoning_effort` を使う。
 - `disable-model-invocation` はCodex生成viewのfrontmatterへ残さず、`agents/openai.yaml` の `allow_implicit_invocation` へ意味を変換する。
 - `generate-ai-assets.py` はtracked sourceだけを一時treeへ移し、全変換と `verify-codex-plugin.py` を完走した結果だけを公開する。
 - core pluginのrule hookはinline dispatcherを検出した場合に処理を譲り、plugin未導入時はinline hookをfallbackとして使う。
-- `.generated/ai-assets/codex/rules/` は参照資料。Codex が自動的に常時ロードする前提にはしない。
+- `.generated/ai-assets-<id>/codex/rules/` は参照資料。Codex が自動的に常時ロードする前提にはしない。
 - `codex/global_AGENTS.md` は全projectで長期的に安定する個人defaultだけを保持する. Project固有の規約はproject-local `AGENTS.md`,task固有のworkflowはskillへ置く.
 - `codex/global_AGENTS.md` は配置する `AGENTS.md` のテンプレート。
   生成時に [文章の校正](../common/rules/writing-output.md) と [判断に影響する問題の報告](../common/rules/review-reporting.md) を常時指示として埋め込む。

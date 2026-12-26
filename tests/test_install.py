@@ -16,6 +16,7 @@ from typing import ClassVar
 import pytest
 
 from tests.install_helpers import copy_installer, run_installer_functions, run_link_backend
+from tests.test_generate_ai_assets import copy_repository
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
 BASHRC = INSTALL_SH.parent / "config" / "shell" / "bash" / "bashrc"
@@ -27,9 +28,7 @@ ZPROFILE = INSTALL_SH.parent / "config" / "shell" / "zsh" / "zprofile"
 MACOS_ZPROFILE = INSTALL_SH.parent / "config" / "shell" / "zsh" / "macos.zprofile"
 GITCONFIG_COMMON = INSTALL_SH.parent / "config" / "git" / ".gitconfig.common"
 REPO_ROOT = INSTALL_SH.parent
-GENERATED_CLAUDE = REPO_ROOT / ".generated" / "ai-assets" / "claude"
 GENERATED_CODEX = REPO_ROOT / ".generated" / "ai-assets" / "codex"
-GENERATED_PLUGINS = REPO_ROOT / ".generated" / "ai-assets" / "plugins"
 RULES_ENFORCE_PY = REPO_ROOT / "common" / "hooks" / "rules-enforce.py"
 PERFORMANCE_PROFILE_SCRIPT = (
     REPO_ROOT / "scripts" / "apply-codex-performance-profile.py"
@@ -827,89 +826,50 @@ class TestQaNightmareChecklistAssertions:
             _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
 
 
+def _installed_assets(home: Path) -> Path:
+    root = _symlink_target_path(home / ".claude/settings.json").parents[1]
+    assert root.parent == REPO_ROOT / ".generated"
+    assert re.fullmatch(r"ai-assets-[0-9a-f]{20}", root.name)
+    assert (root / "manifest.json").is_file()
+    return root
+
+
 def _assert_codex_core_links(codex_dir: Path) -> None:
-    assert (codex_dir / "AGENTS.md").is_symlink()
-    assert _symlink_target_path(codex_dir / "AGENTS.md") == (
-        GENERATED_CODEX / "global_AGENTS.md"
-    )
-    assert (codex_dir / "SUBAGENTS.md").is_symlink()
-    assert _symlink_target_path(codex_dir / "SUBAGENTS.md") == (
-        GENERATED_CODEX / "SUBAGENTS.md"
-    )
+    generated = _installed_assets(codex_dir.parent) / "codex"
+    _assert_direct_link(codex_dir / "AGENTS.md", generated / "global_AGENTS.md")
+    _assert_direct_link(codex_dir / "SUBAGENTS.md", generated / "SUBAGENTS.md")
     assert (codex_dir / "agents" / "code_reviewer.toml").is_symlink()
 
 
-def _assert_codex_bin_links(codex_dir: Path) -> None:
-    pass
-
-
 def _assert_codex_common_links(codex_dir: Path) -> None:
-    _assert_qa_nightmare_checklists(
-        codex_dir / "agents" / "qa-nightmare" / "checklists",
-        GENERATED_CODEX / "agents" / "qa-nightmare" / "checklists",
-    )
-    assert (codex_dir / "hooks").is_dir()
-    destructive_hook = codex_dir / "hooks" / "destructive-command-block.sh"
-    assert destructive_hook.is_symlink()
-    assert (
-        destructive_hook.resolve()
-        == (GENERATED_CODEX / "hooks" / "destructive-command-block.sh").resolve()
-    )
-    _assert_direct_link(
-        codex_dir / "hooks" / "rules-enforce.py",
-        GENERATED_CODEX / "hooks" / "rules-enforce.py",
-    )
+    generated = _installed_assets(codex_dir.parent) / "codex"
+    checklists = Path("agents/qa-nightmare/checklists")
+    _assert_qa_nightmare_checklists(codex_dir / checklists, generated / checklists)
+    for name in ("destructive-command-block.sh", "rules-enforce.py"):
+        _assert_direct_link(codex_dir / "hooks" / name, generated / "hooks" / name)
 
 
 def _assert_claude_core_links(claude_dir: Path) -> None:
-    assert (claude_dir / "hooks").is_dir()
-    destructive_hook = claude_dir / "hooks" / "destructive-command-block.sh"
-    assert destructive_hook.is_symlink()
-    assert (
-        destructive_hook.resolve()
-        == (GENERATED_CLAUDE / "hooks" / "destructive-command-block.sh").resolve()
-    )
-    assert (claude_dir / "settings.json").is_symlink()
-    assert _symlink_target_path(claude_dir / "settings.json") == (
-        GENERATED_CLAUDE / "settings.json"
-    )
-    assert (claude_dir / "CLAUDE.md").is_symlink()
-    assert _symlink_target_path(claude_dir / "CLAUDE.md") == (
-        GENERATED_CLAUDE / "global_CLAUDE.md"
-    )
-    _assert_direct_link(
-        claude_dir / "statusline.json",
-        GENERATED_CLAUDE / "statusline.settings.json",
-    )
+    generated = _installed_assets(claude_dir.parent) / "claude"
+    hook = Path("hooks/destructive-command-block.sh")
+    _assert_direct_link(claude_dir / hook, generated / hook)
+    _assert_direct_link(claude_dir / "settings.json", generated / "settings.json")
+    _assert_direct_link(claude_dir / "CLAUDE.md", generated / "global_CLAUDE.md")
+    _assert_direct_link(claude_dir / "statusline.json", generated / "statusline.settings.json")
     assert not (claude_dir / "statusline.settings.json").is_symlink()
 
 
 def _assert_claude_common_links(claude_dir: Path) -> None:
-    assert (claude_dir / "rules" / "natural-japanese.md").is_symlink()
-    _assert_claude_common_command_links(claude_dir)
-    _assert_claude_common_skill_links(claude_dir)
-
-
-def _assert_claude_common_command_links(claude_dir: Path) -> None:
-    _assert_direct_link(
-        claude_dir / "commands" / "feat.md",
-        GENERATED_CLAUDE / "commands" / "feat.md",
-    )
-
-
-def _assert_claude_common_skill_links(claude_dir: Path) -> None:
-    _assert_direct_link(
-        claude_dir / "skills" / "tdd" / "SKILL.md",
-        GENERATED_CLAUDE / "skills" / "tdd" / "SKILL.md",
-    )
-    _assert_direct_link(
-        claude_dir / "skills" / "bug-hunt" / "references" / "review-lenses.md",
-        GENERATED_CLAUDE / "skills" / "bug-hunt" / "references" / "review-lenses.md",
-    )
-    _assert_qa_nightmare_checklists(
-        claude_dir / "skills" / "qa-nightmare" / "checklists",
-        GENERATED_CLAUDE / "skills" / "qa-nightmare" / "checklists",
-    )
+    generated = _installed_assets(claude_dir.parent) / "claude"
+    for name in (
+        "rules/natural-japanese.md",
+        "commands/feat.md",
+        "skills/tdd/SKILL.md",
+        "skills/bug-hunt/references/review-lenses.md",
+    ):
+        _assert_direct_link(claude_dir / name, generated / name)
+    checklists = Path("skills/qa-nightmare/checklists")
+    _assert_qa_nightmare_checklists(claude_dir / checklists, generated / checklists)
 
 
 def _assert_codex_rule_links(codex_dir: Path) -> None:
@@ -2848,7 +2808,6 @@ class TestFreshInstallationReadback:
         assert codex_dir.is_dir()
 
         _assert_codex_core_links(codex_dir)
-        _assert_codex_bin_links(codex_dir)
         _assert_codex_common_links(codex_dir)
         _assert_codex_rule_links(codex_dir)
 
@@ -2872,33 +2831,11 @@ class TestFreshInstallationReadback:
         assert not (codex_dir / "skills" / "tdd" / "SKILL.md").exists()
         assert not (codex_dir / "skills" / "natural-japanese" / "SKILL.md").exists()
         assert not (home / ".agents" / "skills" / "tdd" / "SKILL.md").exists()
-        core_skill = (
-            codex_dir / "plugins" / "dotfile-work-codex" / "skills" / "tdd" / "SKILL.md"
-        )
-        marketplace = home / ".agents" / "plugins" / "marketplace.json"
-        assert core_skill.is_file()
-        assert (
-            core_skill.resolve()
-            == (
-                GENERATED_PLUGINS / "dotfile-work-codex" / "skills" / "tdd" / "SKILL.md"
-            ).resolve()
-        )
-        _assert_direct_link(
-            core_skill,
-            GENERATED_PLUGINS / "dotfile-work-codex" / "skills" / "tdd" / "SKILL.md",
-        )
-        assert marketplace.is_symlink()
-        assert (
-            marketplace.resolve()
-            == (
-                REPO_ROOT
-                / ".generated"
-                / "ai-assets"
-                / ".agents"
-                / "plugins"
-                / "marketplace.json"
-            ).resolve()
-        )
+        generated = _installed_assets(home)
+        skill = Path("plugins/dotfile-work-codex/skills/tdd/SKILL.md")
+        _assert_direct_link(codex_dir / skill, generated / skill)
+        marketplace = Path(".agents/plugins/marketplace.json")
+        _assert_direct_link(home / marketplace, generated / marketplace)
 
     def test_install_creates_bin_symlinks(self, installed_home: Path) -> None:
         """install -f で bin/ 内のファイルが ~/.local/bin/ にリンクされる"""
@@ -2999,7 +2936,7 @@ class TestFreshInstallationReadback:
         assert config["features"]["hooks"] is True
         rules = Path("rules/command-safety.rules")
         assert (installed_home / ".codex" / rules).read_bytes() == (
-            REPO_ROOT / ".generated/ai-assets/codex" / rules
+            _installed_assets(installed_home) / "codex" / rules
         ).read_bytes()
 
     @pytest.mark.parametrize(("command", "expected"), [
@@ -3118,15 +3055,7 @@ class TestIntegrationInstallUninstall:
         self, tmp_path: Path
     ) -> None:
         """dry-runの一時stage cleanupは空白入りrepo pathを分割しない"""
-        repo = tmp_path / "dotfiles repo"
-        subprocess.run(
-            ["git", "clone", "--quiet", "--local", str(REPO_ROOT), str(repo)],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        copy_installer(repo)
+        repo = copy_repository(tmp_path).rename(tmp_path / "dotfiles repo")
 
         sentinel = tmp_path / "dotfiles"
         sentinel.mkdir()
@@ -3152,7 +3081,7 @@ class TestIntegrationInstallUninstall:
         assert snapshot_tree(home) == before_home
         assert not (repo / ".generated").exists()
         assert ".ai-assets-dry-run." not in result.stdout
-        assert f"{repo}/.generated/ai-assets/" in result.stdout
+        assert re.search(re.escape(f"{repo}/.generated/ai-assets-") + r"[0-9a-f]{20}/", result.stdout)
 
     def test_uninstall_removes_merged_gitconfig(self, tmp_path: Path) -> None:
         """uninstall 後に生成した ~/.gitconfig が残らない"""
@@ -3296,8 +3225,7 @@ class TestIntegrationInstallUninstall:
         for profile_path in MODEL_PROFILE_PATHS:
             filename = Path(profile_path).name
             profile = codex_dir / filename
-            assert profile.is_symlink()
-            assert profile.resolve() == (GENERATED_CODEX / filename).resolve()
+            _assert_direct_link(profile, _installed_assets(home) / "codex" / filename)
         assert clone_env_log.read_text(encoding="utf-8") == "unset\n"
 
         _run_install_sh(REPO_ROOT, home, uninstall=True, env_overrides=env_overrides)
@@ -3440,14 +3368,7 @@ class TestIntegrationInstallUninstall:
         self, tmp_path: Path
     ) -> None:
         """更新時に削除済みの共有スキルのリンクを解除し、現行スキルを維持する。"""
-        repo = tmp_path / "repo"
-        shutil.copytree(
-            REPO_ROOT,
-            repo,
-            ignore=shutil.ignore_patterns(
-                ".generated", ".pytest_cache", "__pycache__"
-            ),
-        )
+        repo = copy_repository(tmp_path)
         source = repo / "common" / "skills" / "empirical-prompt-tuning" / "SKILL.md"
         source.parent.mkdir(exist_ok=True)
         source.write_text(
