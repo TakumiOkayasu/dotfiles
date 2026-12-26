@@ -71,7 +71,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/file-protection.py\" || exit 2"
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" file-protection.py || exit 2"
           }
         ]
       },
@@ -80,7 +80,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" tdd-review.py claude || exit 2",
             "timeout": 4200
           }
         ]
@@ -90,7 +90,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/command-approval.py\" claude || exit 2"
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" command-approval.py claude || exit 2"
           }
         ]
       }
@@ -101,11 +101,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude"
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" tdd-review.py claude || exit 2"
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude design",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" tdd-review.py claude design || exit 2",
             "async": true,
             "timeout": 3600
           }
@@ -121,7 +121,7 @@
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude"
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" tdd-review.py claude || exit 2"
           },
           {
             "type": "command",
@@ -147,7 +147,7 @@
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" tdd-review.py claude || exit 2",
             "async": true,
             "timeout": 4200
           }
@@ -159,7 +159,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude"
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/run-python.sh\" tdd-review.py claude || exit 2"
           }
         ]
       }

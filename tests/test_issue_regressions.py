@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -214,6 +216,48 @@ def test_methodology_skills_are_not_keyword_injected() -> None:
     assert "methodology-skill-reminder.sh" not in dispatcher
     assert not CLAUDE_METHODOLOGY_HOOK.exists()
     assert not CODEX_METHODOLOGY_HOOK.exists()
+
+
+@pytest.mark.parametrize(("event", "tool", "scripts"), [
+    ("pre-tool-use", "Read", ["file-protection.py", "tdd-review.py"]),
+    ("pre-tool-use", "Bash", ["file-protection.py", "command-approval.py", "tdd-review.py"]),
+    ("post-tool-use", "Bash", ["tdd-review.py", "rules-enforce.py"]),
+    ("user-prompt-submit", "", ["tdd-review.py"]),
+    ("stop", "", ["rules-enforce.py"]),
+])
+def test_codex_dispatcher_requires_the_python_launcher(
+    tmp_path: Path, event: str, tool: str, scripts: list[str],
+) -> None:
+    hooks = tmp_path / "test hooks"
+    shutil.copytree(REPO_ROOT / "common/hooks", hooks)
+    shutil.copytree(CODEX_HOOK_DISPATCHER.parent, hooks, dirs_exist_ok=True)
+    (hooks / "python-runtime").write_text(f"{sys.executable}\n{sys.version.split()[0]}\n")
+    runner = hooks / "run-python.sh"
+    runner.rename(hooks / "real-runner")
+    runner.write_text(
+        '#!/bin/sh\n'
+        'echo "$1" >> calls\n'
+        '[ "$1" != "$FAIL_HOOK" ] || exit 42\n'
+        'exec "$(dirname "$0")/real-runner" "$@"\n'
+    )
+    runner.chmod(0o755)
+    foreign = tmp_path / "python3"
+    foreign.write_text("#!/bin/sh\necho unexpected >> calls\nexit 1\n")
+    foreign.chmod(0o755)
+    calls = tmp_path / "calls"
+    payload = {"tool_name": tool, "tool_input": {"command": "git status", "file_path": "README.md"}}
+    for failed in ["", *scripts]:
+        calls.write_text("")
+        result = subprocess.run(
+            [hooks / CODEX_HOOK_DISPATCHER.name, event], cwd=tmp_path,
+            input=json.dumps(payload), text=True, capture_output=True, timeout=10,
+            env={"HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                 "FAIL_HOOK": failed},
+        )
+        expected = scripts[:scripts.index(failed) + 1] if failed else scripts
+        assert calls.read_text().splitlines() == expected, result.stderr
+        assert result.returncode == (2 if failed else 0), result.stderr
+        assert result.stdout == ""
 
 
 @pytest.mark.usefixtures("generate_install_time_ai_assets")

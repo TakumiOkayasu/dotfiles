@@ -3,8 +3,8 @@
 set -eu
 
 bin=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
-# install.sh は共通 CLI を同じ bin に配置する。リポジトリ内では正本を使う。
-if [ ! -f "$bin/config-info.py" ] && [ ! -L "$0" ]; then
-    bin="$bin/../../common/bin"
+# 配置済みのリンクと生成先ではフックと同じ Python を使う。
+if [ -L "$0" ] || [ -f "$bin/config-info.py" ]; then
+    exec "$bin/../hooks/run-python.sh" ../bin/config-info.py claude "$@"
 fi
-exec python3 -I "$bin/config-info.py" claude "$@"
+exec python3 -I "$bin/../../common/bin/config-info.py" claude "$@"

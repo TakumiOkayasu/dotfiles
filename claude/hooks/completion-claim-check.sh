@@ -90,7 +90,7 @@ if [ -z "$CLAIM" ]; then
 fi
 
 HOOK_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-if printf '%s\n' "$TEST_EVENTS" | python3 -I "$HOOK_DIR/tdd-review.py" check-transcript; then
+if printf '%s\n' "$TEST_EVENTS" | "$HOOK_DIR/run-python.sh" tdd-review.py check-transcript; then
     exit 0
 fi
 

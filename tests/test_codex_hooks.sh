@@ -165,8 +165,10 @@ run_dispatcher_hook_closure_test() {
     TOTAL=$((TOTAL + 1))
     missing_hooks=""
 
-    for hook in $(sed -n 's/^[[:space:]]*run_hook \([^[:space:]]*\).*$/\1/p' \
-        "$HOOK_DIR/hook-dispatcher.sh" | sort -u); do
+    for hook in run-python.sh $(sed -n '
+        s/^[[:space:]]*run_hook \([^[:space:]]*\).*$/\1/p
+        s/.*run_python \([^[:space:]]*\.py\).*/\1/p
+    ' "$HOOK_DIR/hook-dispatcher.sh" | sort -u); do
         if [ ! -x "$HOOK_DIR/$hook" ]; then
             missing_hooks="${missing_hooks} ${hook}"
         fi
@@ -191,7 +193,7 @@ make_input() {
 
 echo "=== Codex hooks ==="
 
-FILE_HOOK="${HOOK_DIR}/file-protection.py"
+FILE_HOOK="${HOOK_DIR}/run-python.sh file-protection.py"
 PATCH_ENV='*** Begin Patch
 *** Update File: .env
 @@
@@ -206,6 +208,7 @@ PATCH_ENV_EXAMPLE='*** Begin Patch
 run_hook_test "$FILE_HOOK" "apply_patch blocks .env edits" "$(make_input apply_patch command "$PATCH_ENV")" 2
 run_hook_test "$FILE_HOOK" "apply_patch allows .env.example" "$(make_input apply_patch command "$PATCH_ENV_EXAMPLE")" 0
 run_hook_test "$FILE_HOOK" "Write blocks .env edits" "$(make_input Write file_path ".env.local")" 2
+run_hook_test "$FILE_HOOK" "rejects a missing operation name" "$(make_input "" file_path "README.md")" 2
 
 PATCH_MIXED='*** Begin Patch
 *** Update File: .env.sample

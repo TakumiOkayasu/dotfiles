@@ -416,6 +416,27 @@ def list_target(repo: Path, output: Path, target: str) -> None:
         print(f"{source.as_posix()}:{entry['destination']}")
 
 
+def check_live_hooks(output: Path) -> None:
+    # 生成単体では、既存のホームに新しい起動ファイルのリンクを追加できない。
+    for runtime, entry in (("claude", "settings.json"), ("codex", "hooks/hook-dispatcher.sh")):
+        root = Path.home() / f".{runtime}"
+        if not (root / entry).is_symlink() or (root / entry).readlink() != output / runtime / entry:
+            continue
+        for name in ("run-python.sh", "python-runtime"):
+            if not (root / "hooks" / name).is_file():
+                raise RuntimeError(f"{runtime} のフックを ./install.sh で再インストールしてください。")
+
+
+def bind_python(repo: Path, stage: Path) -> None:
+    pin = (repo / ".python-version").read_text(encoding="utf-8").strip()
+    if sys.version.split()[0] != pin or sys.version_info.releaselevel != "final":
+        raise RuntimeError(f"Python {pin} で AI 資産を生成してください。")
+    for runtime in ("claude", "codex"):
+        binding = stage / runtime / "hooks/python-runtime"
+        with binding.open("x", encoding="utf-8") as stream:
+            stream.write(f"{Path(sys.executable).resolve()}\n{pin}\n")
+
+
 def generate(repo: Path, output: Path) -> None:
     manifest = load_asset_manifest(ASSET_MANIFEST_PATH)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -431,6 +452,7 @@ def generate(repo: Path, output: Path) -> None:
         render_runtime_settings(stage)
         build_claude_view(stage)
         build_codex_shared_runtime(stage)
+        bind_python(repo, stage)
         run_pipeline(stage)
         assemble_candidate(stage, candidate)
         publish(candidate, output)
@@ -452,6 +474,8 @@ def main() -> int:
         if args.list_target:
             list_target(repo, output, args.list_target)
         else:
+            if not args.output:
+                check_live_hooks(output)
             generate(repo, output)
             print(f"generated AI assets: {output.relative_to(repo)}")
         return 0

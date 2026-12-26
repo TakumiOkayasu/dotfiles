@@ -7,6 +7,7 @@ import os
 import runpy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,14 +39,23 @@ def test_config_info_reads_selected_root(
     wrong.mkdir(parents=True)
     (wrong / "SKILL.md").write_text("# wrong\n")
     script = config / "bin" / f"{runtime}-config-info.sh"
-    script.parent.mkdir()
     generated = ROOT / ".generated/ai-assets"
     manifest = json.loads((generated / "manifest.json").read_text())
+    required = {
+        f"bin/{script.name}", "bin/config-info.py", "hooks/run-python.sh", "hooks/python-runtime",
+    }
     for entry in manifest["targets"][runtime]:
-        destination = Path(entry["destination"])
-        if destination.parent == Path(f".{runtime}/bin"):
-            (script.parent / destination.name).symlink_to(generated / entry["source"])
+        destination = entry["destination"].removeprefix(f".{runtime}/")
+        if destination in required:
+            target = config / destination
+            target.parent.mkdir(exist_ok=True)
+            target.symlink_to(generated / entry["source"])
     env = _runtime_env(home, runtime, config)
+    project_python = tmp_path / "python3"
+    project_python.write_text("#!/bin/sh\nexit 91\n")
+    project_python.chmod(0o755)
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
+    env["DOTFILES_PYTHON"] = str(project_python)
     variable = "CLAUDE_CONFIG_DIR" if runtime == "claude" else "CODEX_HOME"
     if config_mode == "unset":
         env.pop(variable)
@@ -59,9 +69,11 @@ def test_config_info_reads_selected_root(
     assert json.loads(result.stdout)["skills"] == {"count": 1, "skills": ["selected"]}
 
 
-def _config_info(tmp_path: Path, runtime: str, *args: str) -> subprocess.CompletedProcess[str]:
+def _config_info(
+    tmp_path: Path, runtime: str, *args: str, base: Path = ROOT,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["sh", str(ROOT / runtime / "bin" / f"{runtime}-config-info.sh"), *args],
+        [base / runtime / "bin" / f"{runtime}-config-info.sh", *args],
         env=_runtime_env(tmp_path / "home", runtime, tmp_path / "account"),
         cwd=tmp_path, capture_output=True, text=True, check=False,
     )
@@ -76,6 +88,7 @@ def test_config_info_keeps_json_fields_and_omits_command_arguments(tmp_path: Pat
     path.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [
         {"command": '"/a b/foo=bar/a,b.sh" hidden-arg'},
         {"command": "KEY=hidden-value /bin/check"},
+        {"command": '"/a b/hooks/run-python.sh" hidden-script.py hidden-arg'},
         {"command": '"broken hidden-quote'},
         {"command": '"${VAR:=/tmp}/run" hidden-value $(touch executed)'},
         {"command": "KEY=$(printf hidden-dynamic) /bin/other"},
@@ -87,13 +100,14 @@ def test_config_info_keeps_json_fields_and_omits_command_arguments(tmp_path: Pat
     assert result.returncode == 0, result.stderr
     assert "hidden-" not in result.stdout + result.stderr
     assert not (tmp_path / "executed").exists()
+    commands = ["a,b.sh", "check", "run-python.sh", "run"]
     assert json.loads(result.stdout) == {
-        "hooks": [{"event": "PreToolUse", "matcher": matcher, "commands": ["a,b.sh", "check", "run"], "file": str(path)}],
+        "hooks": [{"event": "PreToolUse", "matcher": matcher, "commands": commands, "file": str(path)}],
         "failures": {"count": 2, "file": str(failure_log), "latest": 'Last "failure" | detail'},
     }
     quiet = _config_info(tmp_path, runtime, "-q", "--hooks")
     assert quiet.returncode == 0, quiet.stderr
-    assert quiet.stdout == f"  [Global: {path}]\n    PreToolUse[{matcher}]: a,b.sh,check,run\n"
+    assert quiet.stdout == f"  [Global: {path}]\n    PreToolUse[{matcher}]: {','.join(commands)}\n"
 
 
 @pytest.mark.parametrize("runtime", ("claude", "codex"))
@@ -131,7 +145,7 @@ def test_codex_config_info_reads_inline_hooks_and_legacy_settings(tmp_path: Path
     assert "hidden-" not in result.stdout + result.stderr
     hooks = json.loads(result.stdout)["hooks"]
     assert any(hook["file"] == str(settings) and hook["event"] == "PostToolUse"
-               and hook["commands"] == ["hook-dispatcher.sh", "tdd-review.py"] for hook in hooks)
+               and hook["commands"] == ["hook-dispatcher.sh", "run-python.sh"] for hook in hooks)
     assert hooks[-2:] == [
         {"event": "Stop", "matcher": "*", "commands": ["finish"], "file": str(project / "config.toml")},
         {"event": "SessionStart", "matcher": "*", "commands": ["local.sh"], "file": str(project / "hooks.local.json")},
@@ -162,11 +176,14 @@ def test_config_info_defaults_to_all_sections_and_counts_distinct_skills(tmp_pat
 
 
 @pytest.mark.parametrize("runtime", ("claude", "codex"))
-def test_config_info_keeps_public_cli_options(tmp_path: Path, runtime: str) -> None:
-    help_text = _config_info(tmp_path, runtime, "-h")
+@pytest.mark.parametrize("base", (ROOT, ROOT / ".generated/ai-assets"), ids=("source", "generated"))
+def test_config_info_keeps_public_cli_options(
+    tmp_path: Path, runtime: str, base: Path, generate_install_time_ai_assets: None,
+) -> None:
+    help_text = _config_info(tmp_path, runtime, "-h", base=base)
     assert help_text.returncode == 0
     assert f"{runtime}-config-info.sh" in help_text.stdout
-    unknown = _config_info(tmp_path, runtime, "--hoo")
+    unknown = _config_info(tmp_path, runtime, "--hoo", base=base)
     assert unknown.returncode == 1
     assert unknown.stderr == "Unknown option: --hoo\n"
 
@@ -589,3 +606,38 @@ def test_default_install_helpers_ignore_outer_runtime_roots(tmp_path: Path, monk
     for root, paths in sentinels.items():
         assert sorted(str(path.relative_to(root)) for path in root.rglob("*")) == paths
         assert (root / "sentinel.txt").read_text() == "must remain unchanged\n"
+
+
+@pytest.mark.parametrize(("category", "selected", "other", "entry"), [
+    ("5", "claude", "codex", "hooks/hook-dispatcher.sh"),
+    ("6", "codex", "claude", "settings.json"),
+])
+def test_partial_upgrade_does_not_redirect_the_other_cli(
+    tmp_path: Path, category: str, selected: str, other: str, entry: str,
+) -> None:
+    from tests.test_generate_ai_assets import copy_repository
+
+    repo = copy_repository(tmp_path)
+    home = tmp_path / "home"
+    (home / ".claude/vendor/agent-skills/.git").mkdir(parents=True)
+    previous = repo / ".generated/ai-assets" / other / entry
+    previous.parent.mkdir(parents=True)
+    previous.write_text("previous runtime")
+    installed = home / f".{other}" / entry
+    installed.parent.mkdir(exist_ok=True, parents=True)
+    installed.symlink_to(previous)
+    env = {**os.environ, "HOME": str(home), "DOTFILES_EXTERNAL_SKILLS_OFFLINE": "1"}
+    result = subprocess.run(
+        [repo / "install.sh"], cwd=tmp_path, env=env, input=f"{category}\nn\ny\n",
+        text=True, capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home / f".{selected}/hooks/run-python.sh").is_file()
+    assert installed.read_text() == "previous runtime"
+    assert not (home / f".{other}/hooks/python-runtime").exists()
+    result = subprocess.run(
+        [sys.executable, repo / "scripts/generate-ai-assets.py", "--repo", repo],
+        env=env, cwd=tmp_path, text=True, capture_output=True, timeout=30,
+    )
+    assert result.returncode != 0 and "install.sh" in result.stderr
+    assert installed.read_text() == "previous runtime"

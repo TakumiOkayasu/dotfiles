@@ -9,17 +9,13 @@ This skill verifies that current changes comply with all active `codex/rules/*.m
 
 ## Mandatory sequence
 
-1. Run deterministic scanner first:
+1. Run the scanner from the installed hooks directory.
 
 ```sh
-codex/hooks/rules-enforce.sh --report
+"${CODEX_HOME:-$HOME/.codex}/hooks/run-python.sh" rules-enforce.py --report
 ```
 
-If the repo is installed through plugin only, use the plugin copy when available:
-
-```sh
-"${CODEX_HOME:-$HOME/.codex}/plugins/dotfile-work-codex/hooks/rules-enforce.sh" --report
-```
+If the scanner is unavailable, record the missing check as a blocker and continue the semantic review.
 
 1. Read applicable rules:
 
@@ -65,4 +61,4 @@ For large diffs, high-risk changes, or review tasks, ask one focused subagent to
 - Prohibit: feature suggestions, style-only comments not backed by rules, implementation changes
 - Output: `PASS` or `BLOCK` with `file:line`, rule name, evidence, and fix
 
-Do not rely on the subagent alone. Parent session must run `rules-enforce.sh` and make the final decision.
+The parent session must run the scanner and make the final decision.

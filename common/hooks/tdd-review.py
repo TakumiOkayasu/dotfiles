@@ -9,7 +9,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -98,9 +97,8 @@ def block(message: str) -> int:
 
 def run_review(runtime: str, **payload) -> dict:
     runner = Path.home() / '.local/bin/tdd-review-check'
-    python = sys.executable if sys.version_info >= (3, 14) else shutil.which('python3.14')
-    if not python or not runner.is_file():
-        raise ValueError('Python 3.14+ と ~/.local/bin/tdd-review-check が必要です。')
+    if not runner.is_file():
+        raise ValueError('~/.local/bin/tdd-review-check が必要です。')
     data = json.dumps(payload, ensure_ascii=False).encode()
     if SENSITIVE.search(data.decode()):
         raise ValueError('秘密情報の可能性があるため審査へ送信できません。')
@@ -109,7 +107,7 @@ def run_review(runtime: str, **payload) -> dict:
     final_review = 'diff' in payload
     stage = '最終審査' if final_review else '設計審査'
     try:
-        result = subprocess.run([python, '-I', str(runner), 'auto', '--runtime', runtime],
+        result = subprocess.run([sys.executable, '-I', str(runner), 'auto', '--runtime', runtime],
                                 input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=420 if final_review else 3400)
     except subprocess.TimeoutExpired as error:

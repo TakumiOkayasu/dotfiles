@@ -1063,12 +1063,14 @@ def install_hooks(runtime, config):
 
     hooks = config / 'hooks'
     hooks.mkdir(parents=True)
-    for name in ('tdd-review.py', 'rules-lib.sh', 'rules-inject.sh', 'rules-guard.sh'):
+    (hooks / 'python-runtime').write_text(f"{sys.executable}\n{sys.version.split()[0]}\n")
+    for name in ('run-python.sh', 'tdd-review.py', 'rules-lib.sh', 'rules-inject.sh', 'rules-guard.sh'):
         shutil.copy2(ROOT / 'common/hooks' / name, hooks)
     if runtime == 'codex':
         for name in ('command-approval.py', 'command-policy.json'):
             shutil.copy2(ROOT / 'common/hooks' / name, hooks)
         shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
+        shutil.copy2(ROOT / 'codex/hooks/rules-enforce.py', hooks)
         for name in (
             'command-guard.sh', 'admin-command-block.sh', 'secret-leak-check.sh', 'file-protection.py',
             'destructive-command-block.sh', 'docker-build-check.sh', 'language-version-check.sh',
