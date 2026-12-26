@@ -294,6 +294,75 @@ def test_rules_discovery_uses_selected_root_and_keeps_project_priority(tmp_path:
     assert rules() == [str(config / "rules/sample.md")]
 
 
+@pytest.mark.parametrize("runtime,source,plugin,expected", [
+    ("claude", "home", "plugin", ["common", "home"]),
+    ("codex", "home", "alias", ["common", "home"]),
+    ("codex", "plugin", "plugin", ["common", "home", "plugin"]),
+    ("codex", "source", "plugin", ["common", "home", "plugin", "source"]),
+])
+def test_rules_discovery_scans_each_directory_once(
+    tmp_path: Path, runtime: str, source: str, plugin: str, expected: list[str],
+) -> None:
+    for name in ("home", "source", "plugin", "common"):
+        directory = tmp_path / name / "rules"
+        directory.mkdir(parents=True)
+        (directory / f"{name}.md").touch()
+
+    (tmp_path / "alias").symlink_to(tmp_path / "home", target_is_directory=True)
+    # Observe the real traversal, including common/rules via the sibling path.
+    command = r"""
+        . "$1"
+        rules_select_runtime "$2"
+        find() {
+            printf '%s\n' "$2" >> scans
+            command find "$@"
+        }
+        rules_collect_rule_files "$PWD" files "$3"
+    """
+    env = _runtime_env(tmp_path, runtime, tmp_path / "home")
+    env["PLUGIN_ROOT"] = str(tmp_path / plugin)
+    subprocess.run(
+        ["sh", "-c", command, "sh", str(ROOT / "common/hooks/rules-lib.sh"), runtime, str(tmp_path / source)],
+        cwd=tmp_path, env=env, check=True, timeout=10,
+    )
+    selected = (tmp_path / "files").read_text().splitlines()
+    assert selected == [str(tmp_path / name / "rules" / f"{name}.md") for name in expected]
+    scans = (tmp_path / "scans").read_text().splitlines()
+    assert sorted(Path(path).resolve() for path in scans) == [tmp_path / name / "rules" for name in expected]
+
+
+def test_rules_discovery_retries_failed_scan_at_next_location(tmp_path: Path) -> None:
+    config = tmp_path / "home"
+    shared = tmp_path / "common/rules"
+    for directory in (config / "rules", shared):
+        directory.mkdir(parents=True)
+        (directory / "same.md").touch()
+
+    (config / "rules/recovered.md").touch()
+    # The first scan fails. The hook root still provides a second path to home.
+    command = r"""
+        . "$1"
+        find() {
+            if [ ! -f attempted ]; then
+                touch attempted
+                return 1
+            fi
+            command find "$@"
+        }
+        rules_collect_rule_files "$PWD" files "$2"
+    """
+    project = tmp_path / "work"
+    project.mkdir()
+    subprocess.run(
+        ["sh", "-c", command, "sh", str(ROOT / "common/hooks/rules-lib.sh"), str(config)],
+        cwd=project, env=_runtime_env(tmp_path, "codex", config), check=True, timeout=10,
+    )
+    assert (project / "files").read_text().splitlines() == [
+        str(config / "rules/recovered.md"),
+        str(config / "../common/rules/same.md"),
+    ]
+
+
 @pytest.mark.parametrize("runtime,relative", (("claude", "skills/qa-nightmare"), ("codex", "agents/qa-nightmare")))
 def test_preflight_locates_selected_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, relative: str) -> None:
     config = tmp_path / "selected runtime"
