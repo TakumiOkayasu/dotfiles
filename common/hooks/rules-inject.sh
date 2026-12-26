@@ -23,6 +23,14 @@ JQ=$(command -v jaq 2>/dev/null || command -v jq 2>/dev/null || echo "")
 if [ -n "$JQ" ] && [ -n "$INPUT" ]; then
     CWD=$(printf '%s\n' "$INPUT" | "$JQ" -r '.cwd // empty' 2>/dev/null) || CWD=""
     HOOK_EVENT=$(printf '%s\n' "$INPUT" | "$JQ" -r '.hook_event_name // empty' 2>/dev/null) || HOOK_EVENT=""
+    case "$HOOK_EVENT" in
+        SessionStart|session-start)
+            # 圧縮は同じ依頼の続き。以前の記録を残し、変更の有無は rules-guard で再検査する。
+            if printf '%s\n' "$INPUT" | "$JQ" -e '.source == "compact"' >/dev/null 2>&1; then
+                exit 0
+            fi
+            ;;
+    esac
     PROMPT=$(printf '%s\n' "$INPUT" | "$JQ" -r '.prompt // empty' 2>/dev/null) || PROMPT=""
 else
     CWD=""

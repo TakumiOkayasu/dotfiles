@@ -2145,7 +2145,7 @@ class TestFreshInstallationReadback:
         rule.write_text("before")
 
         def invoke(event: str, **payload: object) -> subprocess.CompletedProcess[str]:
-            match = str(payload.get("tool_name", ""))
+            match = str(payload.get("tool_name", payload.get("source", "")))
             command = _installed_rule_hook(installed_home, runtime, event, match)
             return _run_installed_hook(installed_home, tmp_path, command, hook_event_name=event, **payload)
 
@@ -2166,15 +2166,22 @@ class TestFreshInstallationReadback:
         assert "mode=enforced" in marker.read_text()
         assert not other_marker.exists()
         guard(0)
+        # 自動圧縮は新しい依頼ではない。同じルールのまま編集を継続できる。
+        assert invoke("SessionStart", source="compact").returncode == 0
+        guard(0)
         other_marker.parent.mkdir(exist_ok=True)
         marker.rename(other_marker)
         guard(2)
         other_marker.rename(marker)
         rule.write_text("after")
         guard(2)
+        # 自動圧縮を挟んでも、未確認の変更を有効化しない。
+        assert invoke("SessionStart", source="compact").returncode == 0
+        guard(2)
         assert invoke("UserPromptSubmit", prompt="修正して").returncode == 0
         guard(0)
         assert invoke("UserPromptSubmit", prompt="READMEを要約して").returncode == 0
+        assert invoke("SessionStart", source="compact").returncode == 0
         guard(2)
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
