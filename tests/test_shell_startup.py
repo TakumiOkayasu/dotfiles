@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -519,9 +520,8 @@ class TestShellListing:
                     assert "◐ 読み込み中".encode() in visible
                     if interrupt:
                         os.killpg(result.pid, signal.SIGINT)
-                        end = self._terminal_output_until(terminal.fileno(), b"\x1b[2K")
+                        self._terminal_output_until(terminal.fileno(), b"\x1b[2K")
                         assert result.wait(timeout=5) == 130
-                        assert b"\x1b[2K" in end
                     else:
                         result.stdin.write(b"\n")
                         result.stdin.flush()
@@ -573,10 +573,15 @@ class TestShellListing:
 
     def _terminal_output_until(self, fd: int, *expected: bytes) -> bytes:
         output = b""
+        deadline = time.monotonic() + 5
         while any(pattern not in output for pattern in expected):
-            readable, _, _ = select.select([fd], [], [], 2)
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, output
+            readable, _, _ = select.select([fd], [], [], min(2, remaining))
             assert readable, output
-            output += os.read(fd, 8192)
+            chunk = os.read(fd, 8192)
+            assert chunk, output
+            output += chunk
         return output
 
     @pytest.mark.skipif(os.name != "posix", reason="requires a POSIX shell fixture")

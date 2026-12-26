@@ -119,12 +119,14 @@ try {
     Assert-Equal ($script:poshArguments[0..2] -join ' ') 'init pwsh --config' 'Repository theme flag'
     Assert-Equal $script:poshArguments[3] (Join-Path $fixtureRepo 'poshthemes/00_custom_shell.omp.json') 'Repository theme path'
 
+    $script:failedMiseEvaluated = $false
     function mise {
         $global:LASTEXITCODE = 1
-        'throw "Failed initializer output must not execute"'
+        '$script:failedMiseEvaluated = $true'
     }
     $env:OH_MY_POSH_CONFIG = Join-Path $fixture 'shared theme.omp.json'
     . ([scriptblock]::Create($poshLoader)) -LocalProfilePath $localProfile -WarningVariable activationWarnings
+    Assert-Equal $script:failedMiseEvaluated $false 'Failed initializer output must not execute'
     Assert-Equal ($activationWarnings -match 'mise' | Measure-Object).Count 2 'Failed activation and completion must warn'
     Assert-Equal $script:poshArguments.Count 4 'Oh My Posh theme path must be a single argument'
     Assert-Equal ($script:poshArguments[0..2] -join ' ') 'init pwsh --config' 'Oh My Posh theme flag'
