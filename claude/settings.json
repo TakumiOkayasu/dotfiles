@@ -15,11 +15,18 @@
       "Bash(ai-qcd *)"
     ],
     "deny": [
+      "Read(.env)",
       "Read(.env.local)",
       "Read(.env.development)",
       "Read(.env.production)",
       "Read(.env.staging)",
       "Read(.env.test)",
+      "Edit(.env)",
+      "Edit(.env.local)",
+      "Edit(.env.development)",
+      "Edit(.env.production)",
+      "Edit(.env.staging)",
+      "Edit(.env.test)",
       "Read(~/.ssh/id_rsa)",
       "Read(~/.ssh/id_ed25519)",
       "Read(~/.ssh/id_ecdsa)",
@@ -78,20 +85,11 @@
         ]
       },
       {
-        "matcher": "Bash|Read|Edit",
+        "matcher": "Bash|Read|Edit|Write|MultiEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/env-file-protect.sh\""
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/main-branch-code-warning.sh\""
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/file-protection.py\" claude || exit 2"
           }
         ]
       },

@@ -1047,7 +1047,7 @@ def install_hooks(runtime, config):
     shutil.copy2(ROOT / 'common/hooks/tdd-review.py', hooks)
     if runtime == 'codex':
         shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
-        for name in ('admin-command-block.sh', 'secret-leak-check.sh'):
+        for name in ('admin-command-block.sh', 'secret-leak-check.sh', 'file-protection.py'):
             shutil.copy2(ROOT / 'common/hooks' / name, hooks)
         return tomllib.loads((ROOT / 'codex/config.toml.template').read_text())
     return json.loads((ROOT / 'claude/settings.json').read_text())
@@ -1438,6 +1438,8 @@ class TestReviewHooks:
         send('Stop', cwd=private)
         send('UserPromptSubmit', prompt='これお願い')
         send('PreToolUse', 'Write', tool_input={'file_path': str(path.parent / '.env')}, code=2)
+        # .env 専用の検査が先に拒否しても、審査側の機密ファイル検査を独立に確認する。
+        assert '秘密情報' in send('PreToolUse', 'Write', tool_input={'file_path': str(path.parent / 'secret.txt')}, code=2)
         assert not records()
 
     def test_no_secret_sent_to_worker_for_fresh_edits(self, workflow):

@@ -191,7 +191,7 @@ make_input() {
 
 echo "=== Codex hooks ==="
 
-ENV_HOOK="${HOOK_DIR}/env-file-protect.sh"
+FILE_HOOK="${HOOK_DIR}/file-protection.py"
 PATCH_ENV='*** Begin Patch
 *** Update File: .env
 @@
@@ -203,11 +203,17 @@ PATCH_ENV_EXAMPLE='*** Begin Patch
 +TOKEN=
 *** End Patch'
 
-run_hook_test "$ENV_HOOK" "apply_patch blocks .env edits" "$(make_input apply_patch command "$PATCH_ENV")" 2
-run_hook_test "$ENV_HOOK" "apply_patch allows .env.example" "$(make_input apply_patch command "$PATCH_ENV_EXAMPLE")" 0
-run_hook_test "$ENV_HOOK" "Write blocks .env edits" "$(make_input Write file_path ".env.local")" 2
+run_hook_test "$FILE_HOOK" "apply_patch blocks .env edits" "$(make_input apply_patch command "$PATCH_ENV")" 2
+run_hook_test "$FILE_HOOK" "apply_patch allows .env.example" "$(make_input apply_patch command "$PATCH_ENV_EXAMPLE")" 0
+run_hook_test "$FILE_HOOK" "Write blocks .env edits" "$(make_input Write file_path ".env.local")" 2
 
-MAIN_HOOK="${HOOK_DIR}/main-branch-code-warning.sh"
+PATCH_MIXED='*** Begin Patch
+*** Update File: .env.sample
+*** Move to: .env.local
+*** End Patch'
+run_hook_test "$FILE_HOOK" "ApplyPatch checks every move destination" "$(make_input ApplyPatch patch "$PATCH_MIXED")" 2
+run_hook_test "$FILE_HOOK" "MultiEdit blocks .env edits" "$(make_input MultiEdit path ".env")" 2
+
 REPO_DIR="$TEST_DIR/repo"
 git init -b main "$REPO_DIR" >/dev/null 2>&1
 
@@ -222,10 +228,10 @@ PATCH_DOC='*** Begin Patch
 +note
 *** End Patch'
 
-run_hook_test "$MAIN_HOOK" "main branch apply_patch blocks code files" "$(make_input apply_patch command "$PATCH_CODE")" 2 "$REPO_DIR"
-run_hook_test "$MAIN_HOOK" "main branch apply_patch allows docs" "$(make_input apply_patch command "$PATCH_DOC")" 0 "$REPO_DIR"
+run_hook_test "$FILE_HOOK" "main branch apply_patch blocks code files" "$(make_input apply_patch command "$PATCH_CODE")" 2 "$REPO_DIR"
+run_hook_test "$FILE_HOOK" "main branch apply_patch allows docs" "$(make_input apply_patch command "$PATCH_DOC")" 0 "$REPO_DIR"
 git -C "$REPO_DIR" switch -c feat/test >/dev/null 2>&1
-run_hook_test "$MAIN_HOOK" "feature branch apply_patch allows code files" "$(make_input apply_patch command "$PATCH_CODE")" 0 "$REPO_DIR"
+run_hook_test "$FILE_HOOK" "feature branch apply_patch allows code files" "$(make_input apply_patch command "$PATCH_CODE")" 0 "$REPO_DIR"
 
 LANG_HOOK="${HOOK_DIR}/language-version-check.sh"
 run_hook_test "$LANG_HOOK" "blocks floating language image tag" "$(make_input Bash command "docker run --rm python:slim python -V")" 2

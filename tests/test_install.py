@@ -1914,7 +1914,7 @@ class TestFreshInstallationReadback:
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
         for name in (
-            "admin-command-block.sh", "secret-leak-check.sh",
+            "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
             "project-environment-check.sh", "primary-source-reminder.sh",
         ):
             source = REPO_ROOT / "common/hooks" / name
@@ -1965,7 +1965,90 @@ class TestFreshInstallationReadback:
             assert result.stdout == ""
         assert "dummy-value" not in result.stdout + result.stderr
 
-    @pytest.mark.parametrize("name", ["admin-command-block.sh", "secret-leak-check.sh"])
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("tool", "payload", "expected"), [
+        ("Read", {"file_path": ".env"}, "env"),
+        ("Read", {"file_path": "app/.env.example.local"}, "env"),
+        ("Read", {"file_path": "app/.env.template"}, "allow"),
+        ("Edit", {"file_path": ".env.production"}, "env"),
+        ("Bash", {"command": "cat .env.example .env.local"}, "env"),
+        ("Bash", {"command": "test -f .env && cat .env"}, "env"),
+        ("Bash", {"command": "ls -l .env"}, "allow"),
+        ("Bash", {"command": "ls -l .env 2>/dev/null"}, "allow"),
+        ("Bash", {"command": "docker run --env-file=.env.example --rm app"}, "allow"),
+        ("Bash", {"command": "docker run --env-file=.env.local --rm app"}, "env"),
+        ("Bash", {"command": "cat .env.example .env.dist"}, "allow"),
+        ("Edit", {"file_path": "src/app.py"}, "branch"),
+        ("Write", {"file_path": "README.MD"}, "allow"),
+        ("Write", {"file_path": "tool.toml"}, "allow"),
+        ("Write", {"file_path": ".env"}, "env"),
+        ("Write", {"file_path": "app/.env.local"}, "env"),
+        ("MultiEdit", {"file_path": "app/.env.custom"}, "env"),
+    ])
+    def test_installed_file_protection(
+        self, installed_home: Path, tmp_path: Path, runtime: str, tool: str, payload: dict, expected: str,
+    ) -> None:
+        # ブランチ保護や独立審査がなくても .env 専用の検査だけで拒否する。
+        branch = "feature" if expected == "env" else "main"
+        subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
+        if runtime == "codex":
+            prompt, = _installed_hook_commands(installed_home, runtime, "UserPromptSubmit")
+            result = _run_installed_hook(
+                installed_home, tmp_path, prompt, hook_event_name="UserPromptSubmit", prompt="バグを修正して",
+            )
+            assert result.returncode == 0, result.stderr
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", tool)
+        results = [
+            _run_installed_hook(installed_home, tmp_path, command, hook_event_name="PreToolUse",
+                                tool_name=tool, tool_input=payload)
+            for command in commands
+        ]
+        assert results
+        stdout = "".join(result.stdout for result in results)
+        stderr = "".join(result.stderr for result in results)
+        failures = [result.returncode for result in results if result.returncode]
+        if expected == "env":
+            assert failures == [2] and "[.env保護]" in stderr, (stdout, stderr)
+            assert ".env.local" not in stderr
+        elif expected == "branch" and runtime == "codex":
+            assert failures == [2] and "[mainブランチ保護]" in stderr, stderr
+        elif expected == "branch":
+            assert not failures, stderr
+            assert "main" in json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+        else:
+            assert not failures and not stdout, (stdout, stderr)
+
+    def test_claude_denies_private_env_files_in_permissions_and_sandbox(self, installed_home: Path) -> None:
+        settings = json.loads((installed_home / ".claude/settings.json").read_text())
+        names = {".env", ".env.local", ".env.development", ".env.production", ".env.staging", ".env.test"}
+        deny = set(settings["permissions"]["deny"])
+        for tool in ("Read", "Edit"):
+            assert {f"{tool}({name})" for name in names} <= deny
+        for key in ("denyRead", "denyWrite"):
+            assert names <= set(settings["sandbox"]["filesystem"][key])
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_review_rejects_env_write_independently(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
+        # ディスパッチャーは最初の拒否で止まるため、後段の独立審査も単独で確認する。
+        hook = installed_home / f".{runtime}/hooks/tdd-review.py"
+        result = _run_installed_hook(
+            installed_home, tmp_path, f'"{hook}" {runtime}', hook_event_name="PreToolUse",
+            session_id="private-env-test", tool_name="Write",
+            tool_input={"file_path": "app/.env.custom", "content": "synthetic-value"},
+        )
+        assert result.returncode == 2 and "秘密情報" in result.stderr, result.stderr
+        assert "synthetic-value" not in result.stdout + result.stderr
+
+    def test_claude_stops_if_file_guard_is_missing(self, installed_home: Path, tmp_path: Path) -> None:
+        commands = _installed_hook_commands(installed_home, "claude", "PreToolUse", "Read")
+        command, = (line for line in commands if "file-protection.py" in line)
+        result = _run_installed_hook(
+            tmp_path, tmp_path, command, hook_event_name="PreToolUse", tool_name="Read",
+            tool_input={"file_path": ".env"},
+        )
+        assert result.returncode == 2 and "file-protection.py" in result.stderr
+
+    @pytest.mark.parametrize("name", ["admin-command-block.sh", "secret-leak-check.sh", "file-protection.py"])
     @pytest.mark.parametrize("failure", ["missing", "not-executable", "error"])
     def test_codex_stops_if_a_shared_guard_is_unavailable(
         self, installed_home: Path, tmp_path: Path, name: str, failure: str,
