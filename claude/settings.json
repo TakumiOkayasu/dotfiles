@@ -61,7 +61,7 @@
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/language-version-check.sh\""
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/language-version-check.sh\" --reject-numbered"
           },
           {
             "type": "command",

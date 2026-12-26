@@ -2096,6 +2096,41 @@ class TestFreshInstallationReadback:
                 link = local_bin / bin_file.name
                 assert link.is_symlink(), f"{bin_file.name} should be symlinked"
 
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("image", "blocked_by"), [
+        ("python:3.14-slim", "claude"),
+        ("python:slim", "codex"),
+        ("node:latest", "codex"),
+        ("app:3.14", None),
+    ])
+    def test_language_image_guard_keeps_arguments_out_of_diagnostics(
+        self, installed_home: Path, tmp_path: Path, runtime: str, image: str, blocked_by: str | None,
+    ) -> None:
+        if runtime == "claude":
+            settings = json.loads((installed_home / ".claude/settings.json").read_text())
+            script = "language-version-check.sh"
+        else:
+            settings = tomllib.loads((installed_home / ".codex/config.toml").read_text())
+            script = "hook-dispatcher.sh"
+        command, = (
+            hook["command"] for group in settings["hooks"]["PreToolUse"]
+            if re.fullmatch(group["matcher"], "Bash")
+            for hook in group["hooks"] if script in hook["command"]
+        )
+        payload = {
+            "hook_event_name": "PreToolUse", "cwd": str(tmp_path), "tool_name": "Bash",
+            "tool_input": {"command": f"docker run -e DUMMY=synthetic-value {image}"},
+        }
+        result = subprocess.run(
+            ["sh", "-c", command], cwd=tmp_path, input=json.dumps(payload),
+            text=True, capture_output=True, timeout=10,
+            env={"HOME": str(installed_home), "PATH": os.environ["PATH"]},
+        )
+        assert result.returncode == (2 if blocked_by == runtime else 0), result.stderr
+        if blocked_by == runtime:
+            assert "バージョン" in result.stderr
+        assert "synthetic-value" not in result.stdout + result.stderr
+
     def test_install_creates_xdg_gitignore(self, installed_home: Path) -> None:
         """install 後 ~/.config/git/ignore が base+variant マージの実体ファイル"""
         home = installed_home
