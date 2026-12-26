@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 from typing import ClassVar
 
@@ -2070,6 +2072,33 @@ def _run_installed_hook(home: Path, cwd: Path, command: str, **event: object) ->
     )
 
 
+type PrepareProject = Callable[[Path, str, str, str | None], None]
+
+
+@pytest.fixture(scope="class")
+def prepare_project(installed_home: Path, tmp_path_factory: pytest.TempPathFactory) -> PrepareProject:
+    """実フックで依頼を受けた直後の状態を作り、検査ごとに別の作業ツリーへ複製する。"""
+    # セッションIDやプロジェクト固有のルールを持たず、参照先が共通のHOMEだけの場合に限る。
+    @cache
+    def template(runtime: str, prompt: str, branch: str | None) -> Path:
+        project = tmp_path_factory.mktemp("prompted")
+        if branch is not None:
+            subprocess.run(["git", "init", "-q", "-b", branch, str(project)], check=True)
+        handlers = _installed_hook_commands(installed_home, runtime, "UserPromptSubmit")
+        assert handlers
+        for handler in handlers:
+            result = _run_installed_hook(
+                installed_home, project, handler, hook_event_name="UserPromptSubmit", prompt=prompt,
+            )
+            assert result.returncode == 0, result.stderr
+        return project
+
+    def prepare(cwd: Path, runtime: str, prompt: str, branch: str | None) -> None:
+        shutil.copytree(template(runtime, prompt, branch), cwd, symlinks=True, dirs_exist_ok=True)
+
+    return prepare
+
+
 class TestFreshInstallationReadback:
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_shell_refresh_settings_do_not_turn_a_question_into_an_edit_request(
@@ -2213,15 +2242,11 @@ class TestFreshInstallationReadback:
     ])
     def test_installed_file_protection(
         self, installed_home: Path, tmp_path: Path, runtime: str, tool: str, payload: dict, expected: str,
+        prepare_project: PrepareProject,
     ) -> None:
         # ブランチ保護や独立審査がなくても .env 専用の検査だけで拒否する。
         branch = "feature" if expected == "env" else "main"
-        subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
-        for prompt in _installed_hook_commands(installed_home, runtime, "UserPromptSubmit"):
-            result = _run_installed_hook(
-                installed_home, tmp_path, prompt, hook_event_name="UserPromptSubmit", prompt="バグを修正して",
-            )
-            assert result.returncode == 0, result.stderr
+        prepare_project(tmp_path, runtime, "バグを修正して", branch)
         commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", tool)
         results = [
             _run_installed_hook(installed_home, tmp_path, command, hook_event_name="PreToolUse",
@@ -2445,13 +2470,10 @@ class TestFreshInstallationReadback:
     @pytest.mark.parametrize(("command", "mode", "expected"), APPROVAL_CASES)
     def test_approval_requires_direct_interactive_command(
         self, installed_home: Path, tmp_path: Path, runtime: str, command: str, mode: str | None, expected: int,
+        prepare_project: PrepareProject,
     ) -> None:
         # 0 はネイティブの承認判定へ渡す。フック単体で許可を返してはならない。
-        for handler in _installed_hook_commands(installed_home, runtime, "UserPromptSubmit"):
-            result = _run_installed_hook(
-                installed_home, tmp_path, handler, hook_event_name="UserPromptSubmit", prompt="テストを修正して",
-            )
-            assert result.returncode == 0, result.stderr
+        prepare_project(tmp_path, runtime, "テストを修正して", None)
         event = {"permission_mode": mode} if mode else {}
         results = [
             _run_installed_hook(installed_home, tmp_path, handler, hook_event_name="PreToolUse",
@@ -2823,6 +2845,7 @@ class TestFreshInstallationReadback:
     ])
     def test_language_image_guard_uses_same_policy_without_exposing_arguments(
         self, installed_home: Path, tmp_path: Path, runtime: str, image: str, expected: int,
+        prepare_project: PrepareProject,
     ) -> None:
         if runtime == "claude":
             settings = json.loads((installed_home / ".claude/settings.json").read_text())
@@ -2830,14 +2853,11 @@ class TestFreshInstallationReadback:
         else:
             settings = tomllib.loads((installed_home / ".codex/config.toml").read_text())
             script = "hook-dispatcher.sh"
-            # 通常のセッションと同じく、先に作業ツリーのルールを読み込む。
-            prompt, = (hook["command"] for group in settings["hooks"]["UserPromptSubmit"]
-                       for hook in group["hooks"] if script in hook["command"])
-            subprocess.run(
-                ["sh", "-c", prompt], cwd=tmp_path, check=True, capture_output=True, text=True, timeout=10,
-                input=json.dumps({"cwd": str(tmp_path), "hook_event_name": "UserPromptSubmit", "prompt": "テストを修正して"}),
-                env={"HOME": str(installed_home), "PATH": os.environ["PATH"]},
-            )
+            assert sum(
+                script in hook["command"] for group in settings["hooks"]["UserPromptSubmit"]
+                for hook in group["hooks"]
+            ) == 1
+            prepare_project(tmp_path, runtime, "テストを修正して", None)
         command, = (
             hook["command"] for group in settings["hooks"]["PreToolUse"]
             if re.fullmatch(group["matcher"], "Bash")
