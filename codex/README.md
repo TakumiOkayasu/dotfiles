@@ -67,6 +67,25 @@ codex --profile fast
 codex --profile deep-review
 ```
 
+### LM Studio のモデルを Codex CLI で使う
+
+普段と同じ `CODEX_HOME` と作業ディレクトリで対話型の Codex を使う。ツール実行は Codex が担当し、既存のフックと承認ルールを使う。[LM Studio のチャットから直接呼ぶ MCP](https://lmstudio.ai/docs/app/mcp) にはこの設定は適用されない。
+
+`--oss` でも外部通信や課金が発生する場合がある。起動前に次の2点を確認する。
+
+- [独立審査](../common/skills/tdd/references/test-design-review.md) は自動で動く。`tdd-review-check` は GitHub から CLI を取得し、別の `codex app-server` で審査する。親の起動オプションは引き継がない。設定と契約によっては要件や差分が外部 API に送られ、利用枠を消費したり料金が発生したりする。
+- 既定のモデル、推論強度、コンテキスト長は GPT 向け。profile と [サブエージェント](agents/) にもモデル指定がある。親の `-m` だけではサブエージェントの利用モデルや接続先を保証できない。外部送信や課金に制約があり、送信先や契約を確認できない場合は作業を始めない。
+
+1. [LM Studio のローカルサーバー](https://lmstudio.ai/docs/integrations/codex) が動いていることを確認する。[`lms ps`](https://lmstudio.ai/docs/cli/local-models/ps) で読み込み済みモデルの `Identifier` を確認し、LM Studio 側のコンテキスト長と Codex の設定を照合する。
+2. [承認設定](../docs/ai-runtime-configuration.md) を確認する。初期設定は `approval_policy = "on-request"`、`approvals_reviewer = "user"`。[設定一覧](#セッション開始時の設定一覧) で `PreToolUse` の登録を確認する。既存の設定はインストールで上書きされない。
+3. `MODEL_ID` を確認した識別子に置き換え、[CLI の引数](https://learn.chatgpt.com/docs/developer-commands?surface=cli) で推論先とモデルを指定する。
+
+   ```sh
+   codex --oss --local-provider lmstudio -m 'MODEL_ID'
+   ```
+
+4. [`/status`](https://learn.chatgpt.com/docs/developer-settings?surface=cli) でモデルと承認方針、[`/hooks`](https://learn.chatgpt.com/docs/hooks) でフックの内容と有効状態を確認する。本人承認が必要な操作には毎回の確認を残す。承認できない場合は実行しない。
+
 ### Subagentのmodel/effort
 
 全subagentの既定値は `config.toml.template` の `agents` tableで管理し、role定義で上書きする。
