@@ -38,6 +38,7 @@ class TestWorkflowSkillDescriptions(unittest.TestCase):
             self.assertEqual(snapshot(), {})
             generate()
             first = snapshot()
+            self.assertFalse(any(path.suffix == ".bak" for path in first))
             existing = Path("codex/skills/review/SKILL.md")
             self.assertIn(existing, first)
             (repo / existing).write_bytes(b"local edit")
