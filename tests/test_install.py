@@ -1712,6 +1712,28 @@ class TestRulesEnforceScanner:
                                          hook_event_name="Stop")
             assert result.returncode == status, result.stderr
 
+    @pytest.mark.parametrize("tracked", [False, True])
+    @pytest.mark.parametrize("indent", [None, 2])
+    def test_manifest_comment_does_not_hide_an_unrelated_dependency(
+        self, tmp_path: Path, tracked: bool, indent: int | None,
+    ) -> None:
+        self._git(tmp_path, "init", "-q")
+        package = tmp_path / "package.json"
+        if tracked:
+            package.write_text('{"dependencies":{"demo":"1.0.0"}}')
+            self._git(tmp_path, "add", ".")
+            self._git(tmp_path, "commit", "-qm", "baseline")
+        marker = "-".join(("codex", "rule-ignore"))
+        package.write_text(json.dumps({
+            "dependencies": {"demo": "latest"},
+            "_comment": f"{marker}: unrelated fixture rationale",
+        }, indent=indent))
+        result = subprocess.run([sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
+                                input="{}", text=True, capture_output=True, timeout=10)
+        assert result.returncode == 2
+        assert result.stderr.count("latest or wildcard") == 1
+        assert "unrelated fixture" not in result.stderr
+
     def test_existing_dependency_change_is_checked_without_rescanning_legacy_lines(self, tmp_path: Path) -> None:
         self._git(tmp_path, "init", "-q")
         package = tmp_path / "package.json"

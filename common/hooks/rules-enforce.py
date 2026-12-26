@@ -222,24 +222,25 @@ def dependency_versions(source: str) -> dict[tuple[str, str], str]:
     }
 
 
-def scan_dependencies(root: Path | None, path: str, changed: dict[int, AddedLine]) -> list[Violation]:
+def scan_dependencies(root: Path | None, path: str, changed: list[AddedLine]) -> list[Violation]:
     # Git の変更前の blob を使い、改名や整形で既存の依存を追加扱いしない。
-    first = next(iter(changed.values()))
+    first = changed[0]
     previous = {}
     if root is not None and first.old_blob:
         result = run(["git", "cat-file", "blob", first.old_blob], cwd=str(root))
         result.check_returncode()
         previous = dependency_versions(result.stdout)
     lines = (read_source(root / path) if root is not None and not first.is_untracked
-             else [item.text for item in changed.values()])
+             else [item.text for item in changed])
     current = dependency_versions("\n".join(lines))
     violations = []
     for key, version in current.items():
-        if previous.get(key) == version:
+        # 他のプロパティの除外理由は、この依存のバージョン指定には適用しない。
+        if previous.get(key) == version or has_ignore_marker(version):
             continue
         # 行番号は診断位置にのみ使用し、判定には使わない。
         name = json.dumps(key[1], ensure_ascii=False)
-        item = next((line for line in changed.values() if name in line.text), first)
+        item = next((line for line in changed if name in line.text), first)
         if version in {"latest", "*"}:
             violations.append(violation("implementation-policy.md", item, "Dependency version must not use latest or wildcard."))
         elif not ALLOW_DEPENDENCY_CHANGE:
@@ -289,19 +290,26 @@ def scan_common_code_line(item: AddedLine, suffix: str) -> list[Violation]:
     return violations
 
 
+def has_ignore_marker(text: str) -> bool:
+    return ALLOW_RULE_IGNORE and "codex-rule-ignore" in text  # codex-rule-ignore: recognize the supported marker
+
+
 def scan_added_lines(lines: Iterable[AddedLine], root: Path | None = None) -> list[Violation]:
     violations: list[Violation] = []
-    manifests: dict[str, dict[int, AddedLine]] = {}
+    manifests: dict[str, list[AddedLine]] = {}
 
     for item in lines:
         if should_skip(item.path):
             continue
-        if ALLOW_RULE_IGNORE and "codex-rule-ignore" in item.text:  # codex-rule-ignore: recognize the supported marker
+        # 未追跡ファイルは全行が必要。除外理由の検査より前に JSON を確保する。
+        manifest = Path(item.path).name == "package.json"
+        if manifest:
+            manifests.setdefault(item.path, []).append(item)
+        if has_ignore_marker(item.text):
             if not re.search(r"codex-rule-ignore(?::|\s+-\s+).{8,}", item.text):  # codex-rule-ignore: scanner definition validates this marker
                 violations.append(violation("RULES_CORE", item, "codex-rule-ignore requires a concrete reason."))  # codex-rule-ignore: scanner diagnostic names its supported suppression marker
             continue
-        if item.path.endswith("package.json"):
-            manifests.setdefault(item.path, {})[item.line_no] = item
+        if manifest:
             continue
         suffix = ext(item.path)
         comment_only = is_comment_only(item.text, item.path)
