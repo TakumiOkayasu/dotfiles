@@ -6,6 +6,11 @@
 `install.sh` は `scripts/generate-ai-assets.py` で各環境のフックを生成し、設定先の `hooks/` に1ファイルずつリンクする。
 共有ファイルと同名のファイルを `claude/hooks/` や `codex/hooks/` に置くと、生成時にエラーになる。
 
+インストール先のリンクは `.generated/ai-assets-<id>/` を参照する。
+`<id>` は `HOME` と両 CLI の設定先から決まり、片方だけをインストールするときは末尾に `-claude` または `-codex` が付く。
+別のホームへのインストールや片方の CLI だけの更新で、既存のフックが使う Python は変わらない。
+旧版のリンクは対象の CLI を再インストールすると切り替わる。
+
 | 処理 | Claude Code | Codex |
 | --- | --- | --- |
 | フックの呼び出し | `settings.json` から直接実行 | `config.toml` から主に `hook-dispatcher.sh` を経由 |
@@ -66,7 +71,7 @@ Claude CodeとCodexの `PostToolUse` と `Stop` で同じ `common/hooks/rules-en
 
 ## Claude Code
 
-`install.sh` は tracked な `claude/` と `common/` から Claude 用 view を `.generated/ai-assets/claude/` に生成・検証してから `~/.claude/` へリンクする。`global_CLAUDE.md` は `CLAUDE.md` にリネームされる。外部スキルは共通の一覧から配置する。
+`install.sh` は tracked な `claude/` と `common/` から Claude 用 view を `.generated/ai-assets-<id>/claude/` に生成・検証してから `~/.claude/` へリンクする。`global_CLAUDE.md` は `CLAUDE.md` にリネームされる。外部スキルは共通の一覧から配置する。
 
 | ディレクトリ | 内容 |
 | --- | --- |
@@ -93,7 +98,7 @@ Claude固有の設定、フック、エージェントは `claude/` に追加す
 | `config.toml.template` | 初回生成する `~/.codex/config.toml` の雛形。hook定義を含む |
 | `codex/hooks/` | Codex固有のフックとイベントごとの呼び出し処理 |
 | `skills/` | Codex固有skillの正本だけを置く。共有skillと標準workflowはinstall時生成 |
-| `.generated/ai-assets/codex/rules/` | Git管理しない生成view。正本は `common/rules/` と生成script |
+| `.generated/ai-assets-<id>/codex/rules/` | Git管理しない生成view。正本は `common/rules/` と生成script |
 
 Codex設定の使い方は [Codexの使い方](../codex/README.md)を参照。初回起動時に hook レビュー警告が出た場合は、Codex 上で `/hooks` を開いて許可する。
 
@@ -134,7 +139,7 @@ Codex の `PreToolUse` は `ask` をサポートしないため、承認要求�
 
 ### スキルとプラグインの生成
 
-共有skillは `common/skills/` を正本にし、Codex固有skillだけを `codex/skills/` で管理する。Claude/Codex向けview、標準workflow、rules集約、`plugins/dotfile-work-codex*` は `.generated/ai-assets/` に生成し、Git管理しない。
+共有skillは `common/skills/` を正本にし、Codex固有skillだけを `codex/skills/` で管理する。Claude/Codex向けview、標準workflow、rules集約、`plugins/dotfile-work-codex*` は Git 管理しない。
 
 `scripts/ai-assets-manifest.json` はcommand変換、許可するnested resource、Codex固有skill、core/extra分類の正本である。生成/同期/検証scriptは同じmanifestを読み、分類のずれを検出する。rules indexとbundleも共通rendererから生成し、verifierが元ruleとの一致を検査する。
 
@@ -144,7 +149,9 @@ Codex の `PreToolUse` は `ask` をサポートしないため、承認要求�
 python3 scripts/generate-ai-assets.py --repo .
 ```
 
-生成は一時treeで全pipelineを完走し、成功した場合だけ `.generated/ai-assets` を差し替える。途中で失敗した場合は直前の完全なtreeを保持する。
+このコマンドは検査用の `.generated/ai-assets/` に出力する。
+変更を CLI に反映するには `install.sh` を実行する。
+どちらの生成処理も検証に成功したときだけ出力先を差し替える。
 
 Codexを選択したinstallでは `~/.codex/plugins/` と `~/.agents/plugins/marketplace.json` も同時に配置する。`/plugins` で `dotfile-work-codex` を有効化し、`dotfile-work-codex-extra` は必要な時だけ有効化する。
 

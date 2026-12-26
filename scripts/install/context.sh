@@ -55,8 +55,7 @@ initialize_installer() {
 
     VENDOR_SKILLS="composition-patterns react-best-practices web-design-guidelines"
     AI_ASSET_GENERATOR_REL="scripts/generate-ai-assets.py"
-    AI_ASSET_ROOT_REL=".generated/ai-assets"
-    AI_ASSET_ROOT="${DOTFILES_DIR}/${AI_ASSET_ROOT_REL}"
+    AI_ASSET_ROOT_REL=""
     AI_PROFILE_SUFFIX=""
 
     DOTWORK_MARKER_BEGIN="# === dotfile-work: BEGIN ==="
