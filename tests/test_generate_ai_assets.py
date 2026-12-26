@@ -14,6 +14,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = REPO_ROOT / "scripts" / "generate-ai-assets.py"
 ASSET_MANIFEST_NAME = "ai-assets-manifest.json"
+NATIVE_EXTRAS = ("dig", "fix-ci", "decomposition", "deslop")
 
 
 def copy_repository(destination: Path) -> Path:
@@ -146,73 +147,6 @@ class TestGenerateAiAssets(unittest.TestCase):
                     self.assertNotEqual(0, result.returncode)
                     self.assertIn("command-policy", result.stderr)
 
-    def test_should_apply_the_same_output_review_to_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            generated = repo / ".generated/ai-assets"
-            relative = Path("rules/writing-output.md")
-            policy = (repo / "common" / relative).read_text(encoding="utf-8")
-            for term in ("日本語のみ", "進捗", "質問", "委譲", "識別子", "既存のコメント"):
-                self.assertIn(term, policy)
-            instructions = (generated / "codex/global_AGENTS.md").read_text(encoding="utf-8")
-            self.assertNotIn("別の言語を指定しない限り", instructions)
-            self.assertNotIn("paths:", policy)
-            self.assertEqual((generated / "claude" / relative).read_text(encoding="utf-8"), policy)
-            codex_instructions = (generated / "codex/global_AGENTS.md").read_text(encoding="utf-8")
-            self.assertEqual(codex_instructions.count(policy.partition("\n")[2].strip()), 1)
-            self.assertNotIn("<!-- writing-output-policy -->", codex_instructions)
-
-            for phrase in (
-                "直接編集", "何から何を生成", "どこに変更が反映", "食い違った", "何を優先", "推測で決めない",
-                "カタカナのほうが伝わりやすい",
-            ):
-                self.assertIn(phrase, policy)
-            for runtime in ("claude", "codex"):
-                guide = (generated / runtime / "rules/natural-japanese.md").read_text(encoding="utf-8")
-                self.assertNotIn("後で参照しない固有名", guide, runtime)
-                self.assertIn("一度しか出てこなくても書く", guide, runtime)
-
-            manifest = json.loads((generated / "manifest.json").read_text(encoding="utf-8"))
-            for runtime, destination in (
-                ("claude", ".claude/rules/writing-output.md"), ("codex", ".codex/AGENTS.md"),
-            ):
-                self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
-
-    def test_known_risks_are_in_both_default_instructions_and_review_workflows(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            generated = repo / ".generated/ai-assets"
-            targets = json.loads((generated / "manifest.json").read_text(encoding="utf-8"))["targets"]
-            files = {
-                entry["destination"]: generated / entry["source"]
-                for runtime in ("claude", "codex")
-                for entry in targets[runtime]
-            }
-            rule = "review-reporting.md"
-            policy = (repo / "common/rules" / rule).read_text(encoding="utf-8").strip()
-            self.assertTrue(policy.startswith("# "))
-            self.assertNotIn("paths:", policy)
-            self.assertIn("見つけた時点でユーザーに伝える", policy)
-            self.assertRegex(policy, r"PR作成前.*完了報告.*照合")
-            self.assertRegex(policy, r"CI.*検出できない")
-            claude = files[f".claude/rules/{rule}"].read_text(encoding="utf-8")
-            self.assertEqual(claude.strip(), policy)
-            instructions = files[".codex/AGENTS.md"].read_text(encoding="utf-8")
-            self.assertEqual(instructions.count(f"#{policy}"), 1)
-            self.assertNotIn("<!-- review-reporting-policy -->", instructions)
-            for workflow in (
-                ".claude/commands/deep-review.md",
-                ".codex/plugins/dotfile-work-codex/skills/deep-review/SKILL.md",
-            ):
-                with self.subTest(workflow=workflow):
-                    self.assertIn(rule, files[workflow].read_text(encoding="utf-8"))
-
     def test_rejects_missing_or_duplicate_reporting_marker(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
@@ -225,205 +159,6 @@ class TestGenerateAiAssets(unittest.TestCase):
                     result = run_generator(repo)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("expected one review-reporting marker", result.stderr)
-
-    def test_ui_design_review_is_required_for_screen_work_in_both_runtimes(self) -> None:
-        """両環境で画面作業の必須指示から手順と判断例をたどれることを確認する。"""
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            generated = repo / ".generated/ai-assets"
-            targets = json.loads((generated / "manifest.json").read_text())["targets"]
-            relative = "skills/ui-design-review"
-            source = repo / "common" / relative
-            _, body = (source / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)
-            # Codex は先頭の見出しの後にランタイム固有の説明を挿入する。
-            steps = body.lstrip().partition("\n")[2].strip()
-            reference = "references/decisions.md"
-            examples = (source / reference).read_text(encoding="utf-8").partition("\n")[2].strip()
-            self.assertTrue(steps, "Missing review instructions")
-            self.assertTrue(examples, "Missing decision examples")
-
-            for runtime, home in (("claude", ".claude"), ("codex", ".codex/plugins/dotfile-work-codex")):
-                with self.subTest(runtime=runtime):
-                    files = {entry["destination"]: generated / entry["source"] for entry in targets[runtime]}
-                    rule = files[f".{runtime}/rules/dads-design.md"].read_text(encoding="utf-8")
-                    scope = rule.partition("## 適用")[2].partition("## 設計前")[0]
-                    self.assertRegex(
-                        scope,
-                        r"UIや画面の設計・実装・変更・レビュー.*明示指定を待たずに `ui-design-review` を必ず適用する",
-                    )
-                    self.assertRegex(scope, r"バックエンドのみ.*文章校正のみ.*対象外")
-                    self.assertIn("画面に関わる部分だけ", scope)
-                    self.assertNotIn(steps, rule)
-
-                    prefix = f"{home}/{relative}"
-                    instructions = files[f"{prefix}/SKILL.md"].read_text(encoding="utf-8")
-                    header = instructions.split("\n---\n", 1)[0]
-                    self.assertIn("name: ui-design-review", header)
-                    self.assertRegex(header, r"(?m)^description:[ \t]+\S")
-                    self.assertIn(steps, instructions)
-                    self.assertIn(f"]({reference})", instructions)
-                    self.assertIn(examples, files[f"{prefix}/{reference}"].read_text(encoding="utf-8"))
-                    if runtime == "claude":
-                        self.assertNotIn("disable-model-invocation: true", instructions)
-                    else:
-                        global_text = files[".codex/AGENTS.md"].read_text(encoding="utf-8")
-                        self.assertRegex(global_text, r"設計・実装・変更・レビュー.*dads-design[.]md")
-                        self.assertNotIn(steps, global_text)
-                        policy = files[f"{prefix}/agents/openai.yaml"].read_text(encoding="utf-8")
-                        self.assertIn("allow_implicit_invocation: true", policy)
-                        self.assertNotIn("Explicit invocation recommended.", policy)
-
-    def test_reconcile_schema_before_design_in_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for relative in (
-                "claude/commands/feat.md",
-                "plugins/dotfile-work-codex/skills/feat/references/claude-command.md",
-            ):
-                with self.subTest(relative=relative):
-                    content = (generated / relative).read_text(encoding="utf-8")
-                    section = content.partition("### 2.")[2].partition("\n##")[0]
-                    for term in ('DB設計案', 'ER図', 'マイグレーション', 'エンティティ', '新設', '無効状態', '矛盾'):
-                        self.assertIn(term, section)
-
-    def test_should_distribute_grilling_with_provenance_as_an_explicit_extra_skill(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            relative = Path("skills/grilling")
-            source = repo / "common" / relative
-            self.assertTrue((source / "SKILL.md").is_file())
-            body = (source / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)[1]
-            contract = body.lstrip().partition("\n")[2]
-            provenance = (source / "references/upstream.md").read_text(encoding="utf-8")
-
-            result = run_generator(repo)
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for runtime in ("claude", "codex", "plugins/dotfile-work-codex-extra"):
-                with self.subTest(runtime=runtime):
-                    skill = generated / runtime / relative
-                    self.assertTrue((skill / "SKILL.md").read_text().endswith(contract))
-                    notice = (skill / "references/upstream.md").read_text()
-                    self.assertTrue(notice.endswith(provenance.partition("\n")[2]))
-                    if runtime == "claude":
-                        self.assertIn("disable-model-invocation: true", (skill / "SKILL.md").read_text())
-                    else:
-                        self.assertIn("allow_implicit_invocation: false", (skill / "agents/openai.yaml").read_text())
-            self.assertFalse((generated / "plugins/dotfile-work-codex" / relative).exists())
-            manifest = json.loads((generated / "manifest.json").read_text())
-            for runtime, prefix in (
-                ("claude", ".claude/skills/grilling"),
-                ("codex", ".codex/plugins/dotfile-work-codex-extra/skills/grilling"),
-            ):
-                destinations = {entry["destination"] for entry in manifest["targets"][runtime]}
-                self.assertIn(f"{prefix}/SKILL.md", destinations)
-                self.assertIn(f"{prefix}/references/upstream.md", destinations)
-            self.assertNotIn(
-                ".codex/skills/grilling/SKILL.md",
-                {entry["destination"] for entry in manifest["targets"]["codex"]},
-            )
-
-    def test_should_preserve_test_design_runtime_contracts_in_generated_views(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            relative = Path("skills/tdd/references/test-design-review.md")
-            contract = (repo / "common" / relative).read_text(encoding="utf-8").partition("\n")[2]
-
-            result = run_generator(repo)
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for runtime in ("claude", "codex", "plugins/dotfile-work-codex"):
-                with self.subTest(runtime=runtime):
-                    output = (generated / runtime / relative).read_text(encoding="utf-8")
-                    self.assertTrue(output.endswith(contract), runtime)
-
-    def test_should_ship_test_analysis_alongside_tdd(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            generated = repo / ".generated/ai-assets"
-            for runtime in ("claude", "plugins/dotfile-work-codex"):
-                with self.subTest(runtime=runtime):
-                    skills = generated / runtime / "skills"
-                    tdd = (skills / "tdd/SKILL.md").read_text(encoding="utf-8")
-                    reference = "../test-analysis/SKILL.md"
-                    self.assertIn(f"]({reference})", tdd)
-                    linked_skill = (skills / "tdd" / reference).read_text(encoding="utf-8")
-                    self.assertIn("\nname: test-analysis\n", linked_skill)
-
-            manifest = json.loads((generated / "manifest.json").read_text(encoding="utf-8"))
-            for runtime, destination in (
-                ("claude", ".claude/skills/test-analysis/SKILL.md"),
-                ("codex", ".codex/plugins/dotfile-work-codex/skills/test-analysis/SKILL.md"),
-            ):
-                self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
-
-    def test_link_acceptance_to_observations_in_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for relative in (
-                "claude/skills/test-analysis/SKILL.md",
-                "plugins/dotfile-work-codex/skills/test-analysis/SKILL.md",
-            ):
-                with self.subTest(relative=relative):
-                    content = (generated / relative).read_text(encoding="utf-8")
-                    section = content.partition("## ケースとレビュー")[2].partition("\n##")[0]
-                    for term in ('要件ID', 'テスト名', '根拠', '未検証', '受付', '配信'):
-                        self.assertIn(term, section)
-                    verify = (generated / relative.replace("/test-analysis/", "/tdd/")).read_text()
-                    self.assertIn("要件ID", verify.partition("### VERIFY")[2].partition("\n##")[0])
-
-    def test_renamed_asset_manifest_preserves_default_pipeline_contract(self) -> None:
-        """default生成は正本manifestのcommandとtier分類に従う。"""
-
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            manifest = json.loads(
-                (repo / "scripts" / ASSET_MANIFEST_NAME).read_text(encoding="utf-8")
-            )
-            self.assertTrue(manifest["commands"])
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            generated = repo / ".generated" / "ai-assets"
-            install_manifest = json.loads(
-                (generated / "manifest.json").read_text(encoding="utf-8")
-            )
-            codex_destinations = {
-                entry["destination"] for entry in install_manifest["targets"]["codex"]
-            }
-            for mapping in manifest["commands"]:
-                skill = mapping["skill"]
-                reference = mapping["reference"]
-                source = mapping["source"]
-                plugin = (
-                    "dotfile-work-codex"
-                    if skill in manifest["core_skills"]
-                    else "dotfile-work-codex-extra"
-                )
-                generated_reference = (
-                    generated / "codex" / "skills" / skill / reference
-                )
-                self.assertIn(
-                    f"source={source}", generated_reference.read_text(encoding="utf-8")
-                )
-                self.assertIn(
-                    f".codex/plugins/{plugin}/skills/{skill}/{reference}",
-                    codex_destinations,
-                )
 
     def assert_generated_views(self, generated: Path) -> None:
         claude_skill = generated / "claude" / "skills" / "tdd" / "SKILL.md"
@@ -441,16 +176,14 @@ class TestGenerateAiAssets(unittest.TestCase):
         self.assertIn("INSTALL_GENERATION_SENTINEL", plugin_skill.read_text())
         self.assertFalse((generated / "claude" / "skills" / "untracked-only").exists())
         self.assertFalse((generated / "codex" / "skills" / "untracked-only").exists())
-        self.assertTrue(
-            (generated / ".agents" / "plugins" / "marketplace.json").is_file()
-        )
-        marketplace = json.loads(
-            (generated / ".agents" / "plugins" / "marketplace.json").read_text()
-        )
+        self.assert_marketplace(generated)
+
+    def assert_marketplace(self, generated: Path) -> None:
+        plugins = json.loads((generated / ".agents/plugins/marketplace.json").read_text())["plugins"]
         self.assertEqual(
             {
                 plugin["source"]["path"]
-                for plugin in marketplace["plugins"]
+                for plugin in plugins
                 if plugin["source"]["source"] == "local"
             },
             {
@@ -459,9 +192,7 @@ class TestGenerateAiAssets(unittest.TestCase):
             },
         )
         external = {
-            plugin["name"]: plugin
-            for plugin in marketplace["plugins"]
-            if plugin["source"]["source"] != "local"
+            item["name"]: item for item in plugins if item["source"]["source"] != "local"
         }
         self.assertEqual(
             {name: plugin["source"]["url"] for name, plugin in external.items()},
@@ -490,17 +221,6 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertRegex(plugin["source"]["ref"], r"^[0-9a-f]{40}$")
             self.assertEqual(plugin["policy"]["installation"], "AVAILABLE")
 
-    def test_stop_repeated_hook_rejections_in_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for runtime in ("claude", "plugins/dotfile-work-codex-extra"):
-                text = (generated / runtime / "skills/failure-logging/SKILL.md").read_text(encoding="utf-8")
-                for term in ('PreToolUse', '2回', '再試行', '原文', '秘密', '解除条件'):
-                    self.assertIn(term, text, runtime)
-
     def test_repository_tracks_sources_not_generated_codex_views(self) -> None:
         tracked = subprocess.run(
             ["git", "ls-files", "-z", "--", "codex/skills", "codex/rules"],
@@ -522,7 +242,7 @@ class TestGenerateAiAssets(unittest.TestCase):
                 "codex/skills/rules-compliance-review/SKILL.md",
                 *(
                     f"codex/skills/{name}/{resource}"
-                    for name in ("dig", "fix-ci", "decomposition", "deslop")
+                    for name in NATIVE_EXTRAS
                     for resource in ("SKILL.md", "LICENSE", "references/upstream.md")
                 ),
             },
@@ -559,22 +279,6 @@ class TestGenerateAiAssets(unittest.TestCase):
             repeated = run_generator(repo)
             self.assertEqual(repeated.returncode, 0, repeated.stderr)
             self.assertEqual(tree_digest(generated), first_digest)
-
-    def test_check_comments_against_behavior_in_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for relative in (
-                "claude/commands/deep-review.md",
-                "plugins/dotfile-work-codex/skills/deep-review/references/claude-command.md",
-            ):
-                with self.subTest(relative=relative):
-                    content = (generated / relative).read_text(encoding="utf-8")
-                    section = content.partition("### 2.")[2].partition("\n##")[0]
-                    for term in ("コメント", "APIドキュメント", "実装", "呼び出し側", "テスト", "影響"):
-                        self.assertIn(term, section)
 
     @unittest.skipUnless(os.name == "posix", "Requires POSIX directory symlink replacement")
     def test_dads_rule_reaches_both_runtimes_and_core_plugin(self) -> None:
@@ -621,26 +325,6 @@ class TestGenerateAiAssets(unittest.TestCase):
                     )
                 self.assertEqual(source.read_text(), expected)
 
-    def test_keep_commit_planning_read_only_in_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for relative in (
-                "claude/commands/commit.md",
-                "plugins/dotfile-work-codex/skills/commit-msg/references/claude-command.md",
-            ):
-                with self.subTest(relative=relative):
-                    content = (generated / relative).read_text(encoding="utf-8")
-                    section = content.partition("### 1.")[2].partition("\n##")[0]
-                    for term in ('分割案', '未ステージ', '未追跡', '依存順', 'git add', 'git reset'):
-                        self.assertIn(term, section)
-            native = (generated / "plugins/dotfile-work-codex/skills/commit-msg/SKILL.md").read_text()
-            self.assertIn("split plan", native)
-            self.assertIn("Do not stage", native)
-            self.assertNotIn("If staged diff is empty, stop.", native)
-
     def test_failed_generation_preserves_last_complete_tree(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = copy_repository(Path(directory))
@@ -664,22 +348,6 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertIn("unsupported Claude skill resource: tdd/invalid.bin", failed.stderr)
             self.assertEqual(generated.readlink(), previous_target)
             self.assertEqual(tree_digest(generated), before)
-
-    def test_check_test_scope_and_report_results_in_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for runtime in ("claude", "plugins/dotfile-work-codex"):
-                text = (generated / runtime / "skills/tdd/SKILL.md").read_text(encoding="utf-8")
-                with self.subTest(runtime=runtime):
-                    red = text.partition("### RED")[2].partition("\n##")[0]
-                    verify = text.partition("### VERIFY")[2].partition("\n##")[0]
-                    for term in ("実行前", "展開後", "存在", "全件実行"):
-                        self.assertIn(term, red)
-                    for term in ("構文検査", "振る舞いのテスト", "0件"):
-                        self.assertIn(term, verify)
 
     @unittest.skipUnless(os.name == "posix", "install.sh requires POSIX (use WSL on Windows)")
     def test_installer_stops_before_home_changes_when_generation_fails(self) -> None:
@@ -715,56 +383,327 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertIn("unsupported Claude skill resource: tdd/invalid.bin", result.stderr)
             self.assertEqual(list(home.iterdir()), [])
 
+
+class TestGeneratedViews(unittest.TestCase):
+    """読み取り専用の検査だけで、同じ正本から生成した配布物を共有する。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        root = cls.enterClassContext(tempfile.TemporaryDirectory())
+        cls.repo = copy_repository(Path(root))
+        result = run_generator(cls.repo)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        cls.generated = cls.repo / ".generated/ai-assets"
+
+    def test_native_optional_skills_keep_license_and_provenance(self) -> None:
+        manifest = json.loads((self.repo / "scripts" / ASSET_MANIFEST_NAME).read_text())
+        for name in NATIVE_EXTRAS:
+            with self.subTest(skill=name):
+                self.assertIn(name, manifest["codex_native_skills"])
+                self.assertNotIn(name, manifest["core_skills"])
+                relative = Path("skills") / name
+                source = self.repo / "codex" / relative
+                plugin = self.generated / "plugins/dotfile-work-codex-extra" / relative
+                for resource in ("SKILL.md", "LICENSE", "references/upstream.md"):
+                    original = (source / resource).read_bytes()
+                    self.assertEqual((plugin / resource).read_bytes(), original, resource)
+                self.assertIn(b"GNU GENERAL PUBLIC LICENSE", (source / "LICENSE").read_bytes())
+                self.assertFalse((self.generated / "claude" / relative).exists())
+                self.assertFalse((self.generated / "plugins/dotfile-work-codex" / relative).exists())
+                metadata = (plugin / "agents/openai.yaml").read_text()
+                self.assertIn("allow_implicit_invocation: false", metadata)
+
+    def test_should_apply_the_same_output_review_to_both_runtimes(self) -> None:
+        relative = Path("rules/writing-output.md")
+        policy = (self.repo / "common" / relative).read_text(encoding="utf-8")
+        for term in ("日本語のみ", "進捗", "質問", "委譲", "識別子", "既存のコメント"):
+            self.assertIn(term, policy)
+        instructions = (self.generated / "codex/global_AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("別の言語を指定しない限り", instructions)
+        self.assertNotIn("paths:", policy)
+        self.assertEqual((self.generated / "claude" / relative).read_text(encoding="utf-8"), policy)
+        self.assertEqual(instructions.count(policy.partition("\n")[2].strip()), 1)
+        self.assertNotIn("<!-- writing-output-policy -->", instructions)
+
+        for phrase in (
+            "直接編集", "何から何を生成", "どこに変更が反映", "食い違った", "何を優先", "推測で決めない",
+            "カタカナのほうが伝わりやすい",
+        ):
+            self.assertIn(phrase, policy)
+        for runtime in ("claude", "codex"):
+            guide = (self.generated / runtime / "rules/natural-japanese.md").read_text(encoding="utf-8")
+            self.assertNotIn("後で参照しない固有名", guide, runtime)
+            self.assertIn("一度しか出てこなくても書く", guide, runtime)
+
+        manifest = json.loads((self.generated / "manifest.json").read_text(encoding="utf-8"))
+        for runtime, destination in (
+            ("claude", ".claude/rules/writing-output.md"), ("codex", ".codex/AGENTS.md"),
+        ):
+            self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
+
+    def test_known_risks_are_in_both_default_instructions_and_review_workflows(self) -> None:
+        targets = json.loads((self.generated / "manifest.json").read_text(encoding="utf-8"))["targets"]
+        files = {
+            entry["destination"]: self.generated / entry["source"]
+            for runtime in ("claude", "codex")
+            for entry in targets[runtime]
+        }
+        rule = "review-reporting.md"
+        policy = (self.repo / "common/rules" / rule).read_text(encoding="utf-8").strip()
+        self.assertTrue(policy.startswith("# "))
+        self.assertNotIn("paths:", policy)
+        self.assertIn("見つけた時点でユーザーに伝える", policy)
+        self.assertRegex(policy, r"PR作成前.*完了報告.*照合")
+        self.assertRegex(policy, r"CI.*検出できない")
+        claude = files[f".claude/rules/{rule}"].read_text(encoding="utf-8")
+        self.assertEqual(claude.strip(), policy)
+        instructions = files[".codex/AGENTS.md"].read_text(encoding="utf-8")
+        self.assertEqual(instructions.count(f"#{policy}"), 1)
+        self.assertNotIn("<!-- review-reporting-policy -->", instructions)
+        for workflow in (
+            ".claude/commands/deep-review.md",
+            ".codex/plugins/dotfile-work-codex/skills/deep-review/SKILL.md",
+        ):
+            with self.subTest(workflow=workflow):
+                self.assertIn(rule, files[workflow].read_text(encoding="utf-8"))
+
+    def test_ui_design_review_is_required_for_screen_work_in_both_runtimes(self) -> None:
+        """両環境で画面作業の必須指示から手順と判断例をたどれることを確認する。"""
+        targets = json.loads((self.generated / "manifest.json").read_text())["targets"]
+        relative = "skills/ui-design-review"
+        source = self.repo / "common" / relative
+        _, body = (source / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        # Codex は先頭の見出しの後にランタイム固有の説明を挿入する。
+        steps = body.lstrip().partition("\n")[2].strip()
+        reference = "references/decisions.md"
+        examples = (source / reference).read_text(encoding="utf-8").partition("\n")[2].strip()
+        self.assertTrue(steps, "Missing review instructions")
+        self.assertTrue(examples, "Missing decision examples")
+
+        for runtime, home in (("claude", ".claude"), ("codex", ".codex/plugins/dotfile-work-codex")):
+            with self.subTest(runtime=runtime):
+                files = {entry["destination"]: self.generated / entry["source"] for entry in targets[runtime]}
+                rule = files[f".{runtime}/rules/dads-design.md"].read_text(encoding="utf-8")
+                scope = rule.partition("## 適用")[2].partition("## 設計前")[0]
+                self.assertRegex(
+                    scope,
+                    r"UIや画面の設計・実装・変更・レビュー.*明示指定を待たずに `ui-design-review` を必ず適用する",
+                )
+                self.assertRegex(scope, r"バックエンドのみ.*文章校正のみ.*対象外")
+                self.assertIn("画面に関わる部分だけ", scope)
+                self.assertNotIn(steps, rule)
+
+                prefix = f"{home}/{relative}"
+                instructions = files[f"{prefix}/SKILL.md"].read_text(encoding="utf-8")
+                header = instructions.split("\n---\n", 1)[0]
+                self.assertIn("name: ui-design-review", header)
+                self.assertRegex(header, r"(?m)^description:[ \t]+\S")
+                self.assertIn(steps, instructions)
+                self.assertIn(f"]({reference})", instructions)
+                self.assertIn(examples, files[f"{prefix}/{reference}"].read_text(encoding="utf-8"))
+                if runtime == "claude":
+                    self.assertNotIn("disable-model-invocation: true", instructions)
+                else:
+                    global_text = files[".codex/AGENTS.md"].read_text(encoding="utf-8")
+                    self.assertRegex(global_text, r"設計・実装・変更・レビュー.*dads-design[.]md")
+                    self.assertNotIn(steps, global_text)
+                    policy = files[f"{prefix}/agents/openai.yaml"].read_text(encoding="utf-8")
+                    self.assertIn("allow_implicit_invocation: true", policy)
+                    self.assertNotIn("Explicit invocation recommended.", policy)
+
+    def test_reconcile_schema_before_design_in_both_runtimes(self) -> None:
+        for relative in (
+            "claude/commands/feat.md",
+            "plugins/dotfile-work-codex/skills/feat/references/claude-command.md",
+        ):
+            with self.subTest(relative=relative):
+                content = (self.generated / relative).read_text(encoding="utf-8")
+                section = content.partition("### 2.")[2].partition("\n##")[0]
+                for term in ('DB設計案', 'ER図', 'マイグレーション', 'エンティティ', '新設', '無効状態', '矛盾'):
+                    self.assertIn(term, section)
+
+    def test_should_distribute_grilling_with_provenance_as_an_explicit_extra_skill(self) -> None:
+        relative = Path("skills/grilling")
+        source = self.repo / "common" / relative
+        body = (source / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)[1]
+        contract = body.lstrip().partition("\n")[2]
+        provenance = (source / "references/upstream.md").read_text(encoding="utf-8")
+
+        for runtime in ("claude", "codex", "plugins/dotfile-work-codex-extra"):
+            with self.subTest(runtime=runtime):
+                skill = self.generated / runtime / relative
+                self.assertTrue((skill / "SKILL.md").read_text().endswith(contract))
+                notice = (skill / "references/upstream.md").read_text()
+                self.assertTrue(notice.endswith(provenance.partition("\n")[2]))
+                if runtime == "claude":
+                    self.assertIn("disable-model-invocation: true", (skill / "SKILL.md").read_text())
+                else:
+                    self.assertIn("allow_implicit_invocation: false", (skill / "agents/openai.yaml").read_text())
+        self.assertFalse((self.generated / "plugins/dotfile-work-codex" / relative).exists())
+        manifest = json.loads((self.generated / "manifest.json").read_text())
+        for runtime, prefix in (
+            ("claude", ".claude/skills/grilling"),
+            ("codex", ".codex/plugins/dotfile-work-codex-extra/skills/grilling"),
+        ):
+            destinations = {entry["destination"] for entry in manifest["targets"][runtime]}
+            self.assertIn(f"{prefix}/SKILL.md", destinations)
+            self.assertIn(f"{prefix}/references/upstream.md", destinations)
+        self.assertNotIn(
+            ".codex/skills/grilling/SKILL.md",
+            {entry["destination"] for entry in manifest["targets"]["codex"]},
+        )
+
+    def test_should_preserve_test_design_runtime_contracts_in_generated_views(self) -> None:
+        relative = Path("skills/tdd/references/test-design-review.md")
+        contract = (self.repo / "common" / relative).read_text(encoding="utf-8").partition("\n")[2]
+
+        for runtime in ("claude", "codex", "plugins/dotfile-work-codex"):
+            with self.subTest(runtime=runtime):
+                output = (self.generated / runtime / relative).read_text(encoding="utf-8")
+                self.assertTrue(output.endswith(contract), runtime)
+
+    def test_should_ship_test_analysis_alongside_tdd(self) -> None:
+        for runtime in ("claude", "plugins/dotfile-work-codex"):
+            with self.subTest(runtime=runtime):
+                skills = self.generated / runtime / "skills"
+                tdd = (skills / "tdd/SKILL.md").read_text(encoding="utf-8")
+                reference = "../test-analysis/SKILL.md"
+                self.assertIn(f"]({reference})", tdd)
+                linked_skill = (skills / "tdd" / reference).read_text(encoding="utf-8")
+                self.assertIn("\nname: test-analysis\n", linked_skill)
+
+        manifest = json.loads((self.generated / "manifest.json").read_text(encoding="utf-8"))
+        for runtime, destination in (
+            ("claude", ".claude/skills/test-analysis/SKILL.md"),
+            ("codex", ".codex/plugins/dotfile-work-codex/skills/test-analysis/SKILL.md"),
+        ):
+            self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
+
+    def test_link_acceptance_to_observations_in_both_runtimes(self) -> None:
+        for relative in (
+            "claude/skills/test-analysis/SKILL.md",
+            "plugins/dotfile-work-codex/skills/test-analysis/SKILL.md",
+        ):
+            with self.subTest(relative=relative):
+                content = (self.generated / relative).read_text(encoding="utf-8")
+                section = content.partition("## ケースとレビュー")[2].partition("\n##")[0]
+                for term in ('要件ID', 'テスト名', '根拠', '未検証', '受付', '配信'):
+                    self.assertIn(term, section)
+                verify = (self.generated / relative.replace("/test-analysis/", "/tdd/")).read_text()
+                self.assertIn("要件ID", verify.partition("### VERIFY")[2].partition("\n##")[0])
+
+    def test_renamed_asset_manifest_preserves_default_pipeline_contract(self) -> None:
+        """default生成は正本manifestのcommandとtier分類に従う。"""
+
+        manifest = json.loads(
+            (self.repo / "scripts" / ASSET_MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+        self.assertTrue(manifest["commands"])
+
+        install_manifest = json.loads(
+            (self.generated / "manifest.json").read_text(encoding="utf-8")
+        )
+        codex_destinations = {
+            entry["destination"] for entry in install_manifest["targets"]["codex"]
+        }
+        for mapping in manifest["commands"]:
+            skill = mapping["skill"]
+            reference = mapping["reference"]
+            source = mapping["source"]
+            plugin = (
+                "dotfile-work-codex"
+                if skill in manifest["core_skills"]
+                else "dotfile-work-codex-extra"
+            )
+            generated_reference = (
+                self.generated / "codex" / "skills" / skill / reference
+            )
+            self.assertIn(
+                f"source={source}", generated_reference.read_text(encoding="utf-8")
+            )
+            self.assertIn(
+                f".codex/plugins/{plugin}/skills/{skill}/{reference}",
+                codex_destinations,
+            )
+
+    def test_stop_repeated_hook_rejections_in_both_runtimes(self) -> None:
+        for runtime in ("claude", "plugins/dotfile-work-codex-extra"):
+            text = (self.generated / runtime / "skills/failure-logging/SKILL.md").read_text(encoding="utf-8")
+            for term in ('PreToolUse', '2回', '再試行', '原文', '秘密', '解除条件'):
+                self.assertIn(term, text, runtime)
+
+    def test_check_comments_against_behavior_in_both_runtimes(self) -> None:
+        for relative in (
+            "claude/commands/deep-review.md",
+            "plugins/dotfile-work-codex/skills/deep-review/references/claude-command.md",
+        ):
+            with self.subTest(relative=relative):
+                content = (self.generated / relative).read_text(encoding="utf-8")
+                section = content.partition("### 2.")[2].partition("\n##")[0]
+                for term in ("コメント", "APIドキュメント", "実装", "呼び出し側", "テスト", "影響"):
+                    self.assertIn(term, section)
+
+    def test_keep_commit_planning_read_only_in_both_runtimes(self) -> None:
+        for relative in (
+            "claude/commands/commit.md",
+            "plugins/dotfile-work-codex/skills/commit-msg/references/claude-command.md",
+        ):
+            with self.subTest(relative=relative):
+                content = (self.generated / relative).read_text(encoding="utf-8")
+                section = content.partition("### 1.")[2].partition("\n##")[0]
+                for term in ('分割案', '未ステージ', '未追跡', '依存順', 'git add', 'git reset'):
+                    self.assertIn(term, section)
+        native = (self.generated / "plugins/dotfile-work-codex/skills/commit-msg/SKILL.md").read_text()
+        self.assertIn("split plan", native)
+        self.assertIn("Do not stage", native)
+        self.assertNotIn("If staged diff is empty, stop.", native)
+
+    def test_check_test_scope_and_report_results_in_both_runtimes(self) -> None:
+        for runtime in ("claude", "plugins/dotfile-work-codex"):
+            text = (self.generated / runtime / "skills/tdd/SKILL.md").read_text(encoding="utf-8")
+            with self.subTest(runtime=runtime):
+                red = text.partition("### RED")[2].partition("\n##")[0]
+                verify = text.partition("### VERIFY")[2].partition("\n##")[0]
+                for term in ("実行前", "展開後", "存在", "全件実行"):
+                    self.assertIn(term, red)
+                for term in ("構文検査", "振る舞いのテスト", "0件"):
+                    self.assertIn(term, verify)
+
     def test_measure_outcomes_without_guessing_in_both_runtimes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            generated = repo / ".generated/ai-assets"
-            for relative in (
-                "claude/skills/instruction-surface-audit/SKILL.md",
-                "plugins/dotfile-work-codex-extra/skills/instruction-surface-audit/SKILL.md",
-            ):
-                with self.subTest(relative=relative):
-                    content = (generated / relative).read_text(encoding="utf-8")
-                    section = content.partition("## 1.")[2].partition("\n##")[0]
-                    for term in (
-                        "初回承認率", "要件の再説明", "人が発見した見落とし", "同一原因の再発",
-                        "フックの誤拒否率", "完了時間", "分母が0", "不明", "重複", "中央値",
-                    ):
-                        self.assertIn(term, section)
+        for relative in (
+            "claude/skills/instruction-surface-audit/SKILL.md",
+            "plugins/dotfile-work-codex-extra/skills/instruction-surface-audit/SKILL.md",
+        ):
+            with self.subTest(relative=relative):
+                content = (self.generated / relative).read_text(encoding="utf-8")
+                section = content.partition("## 1.")[2].partition("\n##")[0]
+                for term in (
+                    "初回承認率", "要件の再説明", "人が発見した見落とし", "同一原因の再発",
+                    "フックの誤拒否率", "完了時間", "分母が0", "不明", "重複", "中央値",
+                ):
+                    self.assertIn(term, section)
 
     def test_generated_manifest_lists_link_sources_for_ai_targets(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            repo = copy_repository(Path(directory))
-            result = run_generator(repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            for target, destination_prefixes in (
-                ("claude", (".claude/",)),
-                ("codex", (".codex/", ".agents/")),
-            ):
-                listed = subprocess.run(
-                    [
-                        sys.executable,
-                        str(repo / "scripts" / GENERATOR.name),
-                        "--repo",
-                        str(repo),
-                        "--list-target",
-                        target,
-                    ],
-                    cwd=repo,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=False,
-                )
-                self.assertEqual(listed.returncode, 0, listed.stderr)
-                specs = [line.split(":", 1) for line in listed.stdout.splitlines()]
-                self.assertTrue(specs, target)
-                for source, destination in specs:
-                    self.assertTrue((repo / source).is_file(), source)
-                    self.assertTrue(destination.startswith(destination_prefixes), destination)
+        targets = json.loads((self.generated / "manifest.json").read_text())["targets"]
+        for target, prefixes in (("claude", (".claude/",)), ("codex", (".codex/", ".agents/"))):
+            listed = subprocess.run(
+                [sys.executable, self.repo / "scripts" / GENERATOR.name, "--repo", self.repo,
+                 "--list-target", target],
+                cwd=self.repo, capture_output=True, text=True, timeout=60, check=True,
+            )
+            expected = []
+            destinations = set()
+            for entry in targets[target]:
+                source = self.generated / entry["source"]
+                destination = entry["destination"]
+                self.assertTrue(destination.startswith(prefixes), destination)
+                self.assertNotIn(destination, destinations)
+                destinations.add(destination)
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), entry["sha256"], source)
+                expected.append(f"{source.relative_to(self.repo)}:{destination}")
+            self.assertTrue(expected, target)
+            self.assertCountEqual(listed.stdout.splitlines(), expected, target)
 
 
 class TestDadsDesignPolicy(unittest.TestCase):
