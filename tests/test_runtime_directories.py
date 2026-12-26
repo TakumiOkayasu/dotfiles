@@ -176,7 +176,7 @@ def test_registered_hook_runs_from_selected_root(tmp_path: Path, runtime: str) -
     home = tmp_path / "home"
     config = tmp_path / f"{runtime} account"
     (config / "hooks").mkdir(parents=True)
-    hook = config / "hooks" / ("destructive-command-block.sh" if runtime == "claude" else "hook-dispatcher.sh")
+    hook = config / "hooks" / ("command-guard.sh" if runtime == "claude" else "hook-dispatcher.sh")
     hook.write_text('#!/bin/sh\nprintf "selected:%s\\n" "$*"\n')
     hook.chmod(0o755)
     if runtime == "claude":

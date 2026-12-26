@@ -21,13 +21,6 @@ else
     INPUT=$(cat)
 fi
 
-JQ=$(command -v jaq 2>/dev/null || command -v jq 2>/dev/null || echo "")
-if [ -n "$INPUT" ] && [ -n "$JQ" ]; then
-    TOOL_NAME=$(printf '%s\n' "$INPUT" | "$JQ" -r '.tool_name // ""' 2>/dev/null) || TOOL_NAME=""
-else
-    TOOL_NAME=""
-fi
-
 run_hook() {
     _hook="$1"
     if [ ! -f "${SCRIPT_DIR}/${_hook}" ] || [ ! -x "${SCRIPT_DIR}/${_hook}" ]; then
@@ -59,14 +52,11 @@ case "$EVENT" in
     pre-tool-use)
         run_hook rules-guard.sh
         run_hook file-protection.py required
+        # jq がなくてもファイル操作は Bash と区別し、Python のファイル保護を適用する。
+        TOOL_NAME=$(printf '%s\n' "$INPUT" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tool_name"])' 2>/dev/null) || TOOL_NAME=""
         case "$TOOL_NAME" in
             Bash|"")
-                run_hook destructive-command-block.sh
-                run_hook docker-build-check.sh
-                run_hook language-version-check.sh
-                run_hook local-command-block.sh
-                run_hook admin-command-block.sh required
-                run_hook secret-leak-check.sh required >&2
+                run_hook command-guard.sh required >&2
                 ;;
         esac
         run_hook tdd-review.py
