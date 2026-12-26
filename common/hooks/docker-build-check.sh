@@ -1,5 +1,5 @@
 #!/bin/sh
-# docker-build-check.sh - ビルド/インストールコマンドのDocker外実行を警告
+# docker-build-check.sh - ビルド/インストールコマンドのDocker外実行を拒否
 #
 # 責務:
 #   - パッケージマネージャ/ビルドツールの検知 (ツール+アクション方式)
@@ -29,11 +29,9 @@ fi
 
 # ブロック: git commit/push (destructive-command-block.sh と二重チェック)
 case "$CMD" in
-    "git commit"|"git commit "*|*" git commit"|*" git commit "*)
-        echo "[CLAUDE.md ルール違反] git commit/push はユーザーのみ操作可能です。" >&2
-        exit 2 ;;
+    "git commit"|"git commit "*|*" git commit"|*" git commit "*|\
     "git push"|"git push "*|*" git push"|*" git push "*)
-        echo "[CLAUDE.md ルール違反] git commit/push はユーザーのみ操作可能です。" >&2
+        echo "[Git操作禁止] git commit/push はユーザーのみ操作可能です。" >&2
         exit 2 ;;
 esac
 
@@ -48,25 +46,26 @@ esac
 
 # --- Slow path: ツール+アクション検知 (1回の grep) ---
 
-DANGEROUS='(npm|npx|yarn|pnpm|bun)\s+(install|add|ci|link|update|upgrade|build|init|rebuild)'
+# プロジェクトの Runner (cargo build、npm run build 等) は許可。
+# go build などの直接実行は local-command-block.sh で判定する。
+DANGEROUS='(npm|npx|yarn|pnpm|bun)\s+(install|add|ci|link|update|upgrade|init|rebuild)'
 DANGEROUS="$DANGEROUS|(pip|pip3|pipx)\s+(install|download|wheel)"
-DANGEROUS="$DANGEROUS|poetry\s+(install|add|update|lock|build)"
+DANGEROUS="$DANGEROUS|poetry\s+(install|add|update|lock)"
 DANGEROUS="$DANGEROUS|uv\s+(pip\s+install|sync|lock|add)"
 DANGEROUS="$DANGEROUS|gem\s+(install|update|build)"
 DANGEROUS="$DANGEROUS|bundle\s+(install|update|add)"
-DANGEROUS="$DANGEROUS|cargo\s+(install|build|add|update)"
-DANGEROUS="$DANGEROUS|go\s+(install|build|get)"
+DANGEROUS="$DANGEROUS|cargo\s+(install|add|update)"
+DANGEROUS="$DANGEROUS|go\s+(install|get)"
 DANGEROUS="$DANGEROUS|composer\s+(install|require|update)"
-DANGEROUS="$DANGEROUS|mvn\s+(install|compile|package|deploy)"
-DANGEROUS="$DANGEROUS|gradle\s+(build|install|compile|assemble)"
-DANGEROUS="$DANGEROUS|dotnet\s+(build|add|restore|publish)"
+DANGEROUS="$DANGEROUS|mvn\s+(install|deploy)"
+DANGEROUS="$DANGEROUS|gradle\s+(install)"
+DANGEROUS="$DANGEROUS|dotnet\s+(add|restore|publish)"
 DANGEROUS="$DANGEROUS|mix\s+deps\.(get|compile|update)"
 DANGEROUS="$DANGEROUS|make\s+(install|build|all)"
 DANGEROUS="$DANGEROUS|cmake\s"
 
 if printf '%s\n' "$CMD" | grep -qE "$DANGEROUS"; then
     echo "[Docker推奨] このコマンドはDocker内で実行してください。" >&2
-    echo "検知: $CMD" >&2
     exit 2
 fi
 

@@ -8,15 +8,22 @@
 #   echo '{"tool_input":{"command":"python3 script.py"}}' | ./local-command-block.sh
 #
 # デバッグ:
-#   CODEX_HOOK_DEBUG=1 で /tmp/codex_hook_debug.log にログ出力
+#   CLAUDE_HOOK_DEBUG=1 または CODEX_HOOK_DEBUG=1 で判定理由を記録
 
 # set -e もtrap ERRも使わない（POSIX sh非互換 + exit 1 = 許可扱いリスク）
 # 代わりに各操作で明示的にエラーチェックし、失敗時は安全側（ブロック: exit 2）にフォールバック
 
+CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
 # --- デバッグログ ---
-DEBUG_LOG="/tmp/codex_hook_debug.log"
 debug_log() {
-    [ "${CODEX_HOOK_DEBUG:-0}" = "1" ] || return 0
+    if [ "${CLAUDE_HOOK_DEBUG:-0}" = "1" ]; then
+        DEBUG_LOG="/tmp/claude_hook_debug.log"
+    elif [ "${CODEX_HOOK_DEBUG:-0}" = "1" ]; then
+        DEBUG_LOG="/tmp/codex_hook_debug.log"
+    else
+        return 0
+    fi
     printf '[%s] local-command-block: %s\n' "$(date '+%H:%M:%S')" "$1" >> "$DEBUG_LOG"
 }
 
@@ -28,13 +35,15 @@ local-command-block.sh - ローカル環境のコマンド実行をブロック
   echo '{"tool_input":{"command":"python3 script.py"}}' | ./local-command-block.sh
 
 説明:
-  Python, Node.js, PHP, Ruby, Go などのコマンドをDocker外で直接実行しようとした場合にブロックします。
+  Python, Node.js, PHP, Ruby, Go などのコマンドを
+  Docker外で直接実行しようとした場合にブロックします。
   docker exec/run/compose 経由の実行は許可されます。
   Runnerサブコマンド (npm run, poetry run, cargo build 等) も許可されます。
   難読化によるバイパス (base64, eval, hex, curl|sh 等) も検知します。
   チェーンコマンド (&&, ||, ;) やサブシェル $() 内のコマンドも検知します。
 
 デバッグ:
+  CLAUDE_HOOK_DEBUG=1 で /tmp/claude_hook_debug.log にログ出力
   CODEX_HOOK_DEBUG=1 で /tmp/codex_hook_debug.log にログ出力
 
 依存関係:
@@ -50,16 +59,17 @@ fi
 
 # --- コンテナ内判定: 早期exit ---
 # 既にコンテナ内で作業中ならDocker経由強制は不要
-# CODEX_HOOK_TEST_MODE=1 はテストハーネス専用（本hookがDocker内テストで常時スキップされるのを防ぐ）
-if [ "${CODEX_HOOK_TEST_MODE:-0}" != "1" ]; then
+# テストハーネスでは Docker 内でもホスト側の判定を検証する
+if [ "${CLAUDE_HOOK_TEST_MODE:-0}" != "1" ] && [ "${CODEX_HOOK_TEST_MODE:-0}" != "1" ]; then
     if [ -f /.dockerenv ] || [ -n "${REMOTE_CONTAINERS:-}" ]; then
         debug_log "CONTAINER_DETECTED: 早期許可"
         exit 0
     fi
 fi
 
+# 分割したコマンド内のワイルドカードを作業ディレクトリで展開しない。
+set -f
 INPUT=$(cat)
-debug_log "RAW_INPUT: $INPUT"
 
 # --- ブロック対象パターン（jqチェックより前に定義すること） ---
 # 言語ランタイム
@@ -75,34 +85,44 @@ is_docker_command() {
     printf '%s\n' "$1" | grep -qE '^\s*(cd\s+[^;&|]+\s*(&&|;)\s*)*(docker\s+(exec|run|compose)|docker-compose)\b'
 }
 
+# --- Codex companion 起動かチェックする関数 ---
+# node/bun で ~/.claude/plugins/cache/openai-codex/codex/<version>/scripts/codex-companion.mjs を
+# 起動する場合は許可 (codex:rescue / codex:setup から内部呼び出しされるため)
+is_codex_companion_command() {
+    _companion_argument=$(printf '%s\n' "$1" | sed -nE 's/^[[:space:]]*(node|bun)[[:space:]]+//p')
+    case "$_companion_argument" in
+        \"*) _companion_path=${_companion_argument#\"}; _companion_path=${_companion_path%%\"*} ;;
+        \'*) _companion_path=${_companion_argument#\'}; _companion_path=${_companion_path%%\'*} ;;
+        *) _companion_path=${_companion_argument%%[[:space:]]*} ;;
+    esac
+    _companion_prefix="${CLAUDE_CONFIG_DIR}/plugins/cache/openai-codex/codex/"
+    case "$_companion_path" in
+        "$_companion_prefix"*) _companion_relative=${_companion_path#"$_companion_prefix"} ;;
+        *) return 1 ;;
+    esac
+    case "${_companion_relative%%/*}" in
+        .|..) return 1 ;;
+    esac
+    printf '%s\n' "$_companion_relative" | grep -qE '^[^/"[:space:]]+/scripts/codex-companion\.mjs$'
+}
+
 # --- Runner系サブコマンドかチェックする関数 ---
 # プロジェクト紐付きのビルド/実行系 (npm run, poetry run, cargo build 等) を許可
 # インストール系 (npm install, poetry add, cargo install 等) は許可しない
-# パス付き (/usr/bin/npm, ./gradlew) / env prefix (FOO=bar npm) も get_first_command で吸収
 is_runner_command() {
-    _ir_cmd=$(get_first_command "$1")
-    case "$_ir_cmd" in
+    case "$1" in
         npm|yarn|pnpm|poetry|pipenv|cargo|gradle|gradlew|sbt|dotnet|mvn) ;;
         *) return 1 ;;
     esac
-    # コマンド名直後のトークン (サブコマンド) を抽出
-    _ir_sub=$(printf '%s' "$1" | awk -v cmd="$_ir_cmd" '
-        BEGIN { found = 0 }
-        {
-            for (i=1; i<=NF; i++) {
-                if (found) { print $i; exit }
-                n = split($i, parts, "/")
-                if (parts[n] == cmd) { found = 1 }
-            }
-        }')
-    case "$_ir_sub" in
+    case "${2%% *}" in
         run|exec|test|build|start|check|tasks|shell) return 0 ;;
         *) return 1 ;;
     esac
 }
 
-# --- コマンドセグメントから実行コマンド名を抽出 ---
-get_first_command() {
+# env やパスを除き、実行コマンド名とその引数を空白1つで区切る。
+# Runner とバージョン確認が同じ位置から引数を読むようにする。
+normalize_command() {
     printf '%s' "$1" | awk '{
         for (i=1; i<=NF; i++) {
             if ($i ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
@@ -117,10 +137,55 @@ get_first_command() {
                 if (i>NF) exit
             }
             n = split($i, parts, "/")
-            print parts[n]
+            printf "%s ", parts[n]
+            for (i++; i<=NF; i++) printf "%s%s", $i, (i<NF ? " " : "")
             exit
         }
     }'
+}
+
+# --- クォート対応のセグメント分割 ---
+# シェル演算子 (&& || ; |) で分割するが、引用符 ('...' "...") 内の演算子は区切らない。
+# これによりクォート内文字列 (grep パターン "a|b|c" 等) の | が誤って分割され、
+# バラのトークン (php 等) が BLOCKED_EXACT に誤マッチするのを防ぐ。
+split_segments() {
+    printf '%s' "$1" | awk '
+    {
+        seg = ""; sq = 0; dq = 0; n = length($0); i = 1
+        while (i <= n) {
+            c = substr($0, i, 1); d = substr($0, i + 1, 1)
+            if (dq == 0 && c == "\047") { sq = !sq; seg = seg c; i++; continue }
+            if (sq == 0 && c == "\042") { dq = !dq; seg = seg c; i++; continue }
+            if (sq == 0 && dq == 0) {
+                if ((c == "&" && d == "&") || (c == "|" && d == "|")) { print seg; seg = ""; i += 2; continue }
+                if (c == "|" || c == ";") { print seg; seg = ""; i++; continue }
+            }
+            seg = seg c; i++
+        }
+        print seg
+    }'
+}
+
+# --- バージョン/存在確認コマンドかチェックする関数 ---
+# `php -v`, `node --version`, `go version` 等のバージョン/存在確認は実行とみなさず許可する。
+# (`command -v xx` / `which xx` は第1コマンドが command/which のため元から許可される)
+is_version_probe() {
+    # 引数がバージョン/ヘルプフラグ単独の場合のみ許可 (実行引数が続く場合はブロック継続)
+    case "$2" in
+        --version|-h|--help) return 0 ;;
+        version) [ "$1" = go ] ;;
+        -v)
+            case "$1" in
+                node|php|ruby|perl|npm|npx|yarn|pnpm|mvn|gradle|gradlew) return 0 ;;
+                *) return 1 ;;
+            esac ;;
+        -V)
+            case "$1" in
+                python*|deno|pip|pip3|poetry|composer|cargo|rustc) return 0 ;;
+                *) return 1 ;;
+            esac ;;
+        *) return 1 ;;
+    esac
 }
 
 # --- 個別セグメントのブロックチェック関数 ---
@@ -130,14 +195,24 @@ check_segment() {
     if is_docker_command "$_seg"; then
         return 0
     fi
-    if is_runner_command "$_seg"; then
-        debug_log "RUNNER_COMMAND: 許可 $_seg"
+    if is_codex_companion_command "$_seg"; then
+        debug_log "CODEX_COMPANION: 許可"
         return 0
     fi
-    _cmd=$(get_first_command "$_seg")
+    _line=$(normalize_command "$_seg")
+    _cmd=${_line%% *}
+    _args=${_line#* }
     [ -z "$_cmd" ] && return 0
+    if is_runner_command "$_cmd" "$_args"; then
+        debug_log "RUNNER_COMMAND: 許可"
+        return 0
+    fi
+    if is_version_probe "$_cmd" "$_args"; then
+        debug_log "VERSION_PROBE: 許可"
+        return 0
+    fi
     if printf '%s\n' "$_cmd" | grep -qE "$BLOCKED_EXACT"; then
-        debug_log "BLOCKED_SEGMENT: $_seg (cmd=$_cmd)"
+        debug_log "BLOCKED_SEGMENT"
         return 1
     fi
     return 0
@@ -147,14 +222,14 @@ check_segment() {
 check_raw_input_fallback() {
     _raw_cmd=$(printf '%s' "$INPUT" | sed -n 's/.*"command"\s*:\s*"\([^"]*\)".*/\1/p')
     [ -z "$_raw_cmd" ] && return 0
-    _fallback_segs=$(printf '%s' "$_raw_cmd" | awk '{
-        gsub(/&&/, "\n"); gsub(/\|\|/, "\n"); gsub(/;/, "\n"); gsub(/\|/, "\n"); print
-    }')
+    _fallback_segs=$(split_segments "$_raw_cmd")
     _oldifs="$IFS"; IFS='
 '
     for _fseg in $_fallback_segs; do
         _fseg=$(printf '%s' "$_fseg" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-        _fcmd=$(get_first_command "$_fseg")
+        _line=$(normalize_command "$_fseg")
+        _fcmd=${_line%% *}
+        is_version_probe "$_fcmd" "${_line#* }" && continue
         if [ -n "$_fcmd" ] && printf '%s\n' "$_fcmd" | grep -qE "$BLOCKED_EXACT" 2>/dev/null; then
             IFS="$_oldifs"
             return 1
@@ -177,7 +252,6 @@ if [ -z "$JQ" ]; then
 fi
 
 COMMAND=$(printf '%s\n' "$INPUT" | "$JQ" -r '.tool_input.command // ""' 2>/dev/null) || COMMAND=""
-debug_log "PARSED_COMMAND: $COMMAND"
 
 # --- jq解析失敗時の安全フォールバック ---
 if [ -z "$COMMAND" ]; then
@@ -192,17 +266,10 @@ fi
 
 # --- 層1a: メインコマンド + チェーン/パイプ/サブシェル分割チェック ---
 
-# まずメインコマンド全体がDocker経由かチェック
-if is_docker_command "$COMMAND"; then
-    debug_log "DOCKER_COMMAND: 許可"
-    exit 0
-fi
-
+# Docker 経由かはセグメントごとに確認する。後続のホストコマンドは別途判定する。
 # チェーンコマンド分割 (&&, ||, ;, | で分割して各セグメントをチェック)
-# awk使用でPOSIX準拠
-SEGMENTS=$(printf '%s\n' "$COMMAND" | awk '{
-    gsub(/&&/, "\n"); gsub(/\|\|/, "\n"); gsub(/;/, "\n"); gsub(/\|/, "\n"); print
-}')
+# 引用符内の演算子は区切らない (split_segments がクォートを解釈)
+SEGMENTS=$(split_segments "$COMMAND")
 OLDIFS="$IFS"
 IFS='
 '
@@ -211,7 +278,6 @@ for seg in $SEGMENTS; do
     seg=$(printf '%s\n' "$seg" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     if ! check_segment "$seg"; then
         echo "[ローカルコマンド禁止] このコマンドはDockerコンテナ内で実行してください。" >&2
-        echo "検知セグメント: $seg" >&2
         IFS="$OLDIFS"
         exit 2
     fi
@@ -226,11 +292,10 @@ if [ -n "$SUBSHELL_CMDS" ]; then
 '
     for subcmd in $SUBSHELL_CMDS; do
         # $( と ) を除去
-        # shellcheck disable=SC2016
+        # shellcheck disable=SC2016  # sedパターンは $( をリテラル一致させるため展開不可が正
         inner=$(printf '%s\n' "$subcmd" | sed 's/^\$([[:space:]]*//; s/[[:space:]]*)$//')
         if ! check_segment "$inner"; then
             echo "[ローカルコマンド禁止] サブシェル内のコマンドはDockerコンテナ内で実行してください。" >&2
-            echo "検知: $subcmd" >&2
             IFS="$OLDIFS"
             exit 2
         fi
@@ -239,18 +304,17 @@ if [ -n "$SUBSHELL_CMDS" ]; then
 fi
 
 # バッククォート展開: `...` 内のコマンドを抽出してチェック
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016  # grepパターンはバッククォートをリテラル一致させるため展開不可が正
 BACKTICK_CMDS=$(printf '%s\n' "$COMMAND" | grep -oE '`[^`]+`' 2>/dev/null || true)
 if [ -n "$BACKTICK_CMDS" ]; then
     OLDIFS="$IFS"
     IFS='
 '
     for btcmd in $BACKTICK_CMDS; do
-        # shellcheck disable=SC2016
+        # shellcheck disable=SC2016  # sedパターンはバッククォートをリテラル一致させるため展開不可が正
         inner=$(printf '%s\n' "$btcmd" | sed 's/^`//; s/`$//')
         if ! check_segment "$inner"; then
             echo "[ローカルコマンド禁止] バッククォート内のコマンドはDockerコンテナ内で実行してください。" >&2
-            echo "検知: $btcmd" >&2
             IFS="$OLDIFS"
             exit 2
         fi
