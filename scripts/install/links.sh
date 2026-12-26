@@ -64,7 +64,7 @@ execute_link_backend() (
             set -- "$@" --preview-source "${AI_ASSET_ROOT#"$DOTFILES_DIR"/}" "$AI_ASSET_ROOT_REL"
         fi
     fi
-    "$DOTFILES_DIR/scripts/install/links.py" "$@"
+    "$DOTFILES_PYTHON" -I "$DOTFILES_DIR/scripts/install/links.py" "$@"
 )
 
 record_link_package() {

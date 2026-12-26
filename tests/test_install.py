@@ -8,6 +8,7 @@ import runpy
 import shlex
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import ClassVar
@@ -111,7 +112,7 @@ def _run_performance_profile(repo: Path) -> subprocess.CompletedProcess[str]:
     (repo / policy).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(REPO_ROOT / policy, repo / policy)
     return subprocess.run(
-        ["python3", str(PERFORMANCE_PROFILE_SCRIPT), "--repo", str(repo)],
+        [sys.executable, str(PERFORMANCE_PROFILE_SCRIPT), "--repo", str(repo)],
         check=False,
         cwd=str(REPO_ROOT),
         capture_output=True,
@@ -1054,11 +1055,42 @@ class TestCodexAgentDefinitions:
 
 
 class TestInstallTestDockerfile:
-    def test_should_use_python_314_and_fail_on_warnings(self) -> None:
-        """install-test はPython 3.14を正とし、warningを見逃さない"""
+    def test_compose_uses_repository_pin_even_from_another_project(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        project = tmp_path / "other project"
+        project.mkdir()
+        (project / ".python-version").write_text("3.12.0\n")
+        _write_executable(
+            tmp_path / "docker", '#!/bin/sh\nprintf "%s\\n" "$DOTFILES_PYTHON_VERSION" "$@"\n'
+        )
+        monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        monkeypatch.setenv("DOTFILES_PYTHON_VERSION", "3.12.0")
+        args = ["run", "--build", "--rm", "install-test", "-k", "a or b"]
+        result = subprocess.run(
+            [REPO_ROOT / "tests/compose.sh", *args],
+            cwd=project,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert result.stdout.splitlines() == [
+            (REPO_ROOT / ".python-version").read_text().strip(),
+            "compose", "-f", str(REPO_ROOT / "tests/compose.yml"),
+            *args,
+        ]
+
+    @pytest.mark.parametrize("filename", ["Dockerfile", "Dockerfile.install"])
+    def test_images_use_the_python_build_argument(self, filename: str) -> None:
+        content = (REPO_ROOT / "tests" / filename).read_text(encoding="utf-8")
+        assert content.startswith(
+            "ARG DOTFILES_PYTHON_VERSION\nFROM python:${DOTFILES_PYTHON_VERSION}-slim\n"
+        )
+
+    def test_should_fail_on_warnings(self) -> None:
+        """install-test で warning を見逃さない"""
         content = INSTALL_TEST_DOCKERFILE.read_text(encoding="utf-8")
 
-        assert content.startswith("FROM python:3.14-slim\n")
         assert "PYTHONWARNINGS=error" in content
         assert "python3-pytest" not in content
         assert 'ENTRYPOINT ["python", "-m", "pytest"' in content
@@ -1479,7 +1511,7 @@ class TestScriptCli:
         """install-time pipeline は `${HOME}` を未定義変数として評価しない"""
         result = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(REPO_ROOT / "scripts" / "generate-ai-assets.py"),
                 "--repo",
                 str(REPO_ROOT),
@@ -1608,6 +1640,7 @@ class TestInstallPathConflicts:
             'INSTALLER_LIB_DIR="$1/scripts/install"\n'
             '. "$INSTALLER_LIB_DIR/library.sh"\n'
             'initialize_installer "$1"\n'
+            'resolve_installer_python\n'
             'shift\n'
             'MODE_DRY_RUN=${TEST_DRY_RUN:-false}\n'
             'apply_link_specs "$TEST_PACKAGE" "$HOME" install "$TEST_SPECS"\n',

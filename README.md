@@ -4,6 +4,8 @@
 
 ## クイックスタート
 
+Git と [指定版の Python](.python-version) を用意する。mise ではこのディレクトリで設定を確認し、`mise trust`、`mise install` の順に実行する。グローバルの `python@latest` は変更しない。[mise を使わない場合](docs/installation.md#python-の選択)も同じ版を使用する。
+
 ```bash
 ./install.sh -n           # ドライラン (プレビュー)
 ./install.sh -f           # 全カテゴリをインストール

@@ -1,8 +1,16 @@
+x-hooks: &hooks
+  context: ..
+  dockerfile: tests/Dockerfile
+  args:
+    DOTFILES_PYTHON_VERSION: ${DOTFILES_PYTHON_VERSION:?Run ./tests/compose.sh}
+
+x-installer: &installer
+  <<: *hooks
+  dockerfile: tests/Dockerfile.install
+
 services:
   hooks-test:
-    build:
-      context: ..
-      dockerfile: tests/Dockerfile
+    build: *hooks
     entrypoint:
       - sh
       - -c
@@ -17,9 +25,7 @@ services:
       - ../common/hooks:/workspace/common-hooks:ro
       - ./test_hooks.sh:/workspace/test_hooks.sh:ro
   codex-hooks-test:
-    build:
-      context: ..
-      dockerfile: tests/Dockerfile
+    build: *hooks
     entrypoint:
       - sh
       - -c
@@ -37,9 +43,7 @@ services:
       - ./test_codex_hooks.sh:/workspace/test_codex_hooks.sh:ro
       - ./test_simple_engineering_hook.sh:/workspace/test_simple_engineering_hook.sh:ro
   bin-test:
-    build:
-      context: ..
-      dockerfile: tests/Dockerfile
+    build: *hooks
     entrypoint:
       - sh
       - -c
@@ -55,18 +59,12 @@ services:
       - ./test_ai_init_project.sh:/workspace/test_ai_init_project.sh:ro
       - ./test_git_new_feature_validation.sh:/workspace/test_git_new_feature_validation.sh:ro
   shell-lint-test:
-    build:
-      context: ..
-      dockerfile: tests/Dockerfile
+    build: *hooks
     entrypoint: ["sh", "/workspace/tests/test_shell_lint.sh"]
     volumes:
       - ..:/workspace:ro
   shell-test:
-    build:
-      context: ..
-      dockerfile: tests/Dockerfile.install
+    build: *installer
     entrypoint: ["python", "-m", "pytest", "tests/test_shell_startup.py", "tests/test_shell_completion.py", "tests/test_shell_harness.py", "-q", "--durations=5"]
   install-test:
-    build:
-      context: ..
-      dockerfile: tests/Dockerfile.install
+    build: *installer

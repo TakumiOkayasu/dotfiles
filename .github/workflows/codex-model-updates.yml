@@ -11,6 +11,7 @@ on:
         type: string
   pull_request:
     paths:
+      - ".python-version"
       - "scripts/update-codex-models.py"
       - "scripts/update-qcd-routes.py"
       - "tests/test_update_codex_models.py"
@@ -39,6 +40,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
       - name: Test catalog selection and QCD evaluation
         run: |
           python3 tests/test_update_codex_models.py
@@ -64,6 +68,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
       - name: Discover candidates and evaluate submitted evidence
         id: update
         run: |
@@ -102,7 +109,7 @@ jobs:
         if: steps.update.outputs.changed == 'true' && steps.pending.outputs.count == '0'
         run: |
           python3 scripts/generate-ai-assets.py --repo .
-          docker compose -f tests/compose.yml run --build --rm install-test
+          ./tests/compose.sh run --build --rm install-test
           python3 tests/test_ai_qcd.py
           git diff --check
       - name: Open a draft update PR

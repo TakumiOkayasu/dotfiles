@@ -7,7 +7,7 @@ _codex_check_existing_config() {
     fi
     _dest="$CODEX_CONFIG_ROOT/config.toml"
     if [ -e "$_dest" ] || [ -L "$_dest" ]; then
-        python3 -I "$INSTALLER_LIB_DIR/codex_config.py" "$_dest" "" "" check
+        "$DOTFILES_PYTHON" -I "$INSTALLER_LIB_DIR/codex_config.py" "$_dest" "" "" check
     fi
 }
 
@@ -38,7 +38,7 @@ _codex_generate_config_from_template() {
             _preview="[ドライラン] "
         fi
         _backup=$(next_backup_path "$_dest")
-        _notice=$(python3 -I "$INSTALLER_LIB_DIR/codex_config.py" "$_dest" "$_template" "$_backup" "$_config_mode") || return $?
+        _notice=$("$DOTFILES_PYTHON" -I "$INSTALLER_LIB_DIR/codex_config.py" "$_dest" "$_template" "$_backup" "$_config_mode") || return $?
         case "$_notice" in
             update*)
                 print_info "${_preview}更新: $_dest - ${_notice#update }"

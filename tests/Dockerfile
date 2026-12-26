@@ -1,9 +1,9 @@
-FROM ubuntu:latest
+ARG DOTFILES_PYTHON_VERSION
+FROM python:${DOTFILES_PYTHON_VERSION}-slim
 
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 \
     jq \
     grep \
     coreutils \
