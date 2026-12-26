@@ -40,7 +40,7 @@ def flood_preflight_output():
 
 if __name__ == '__main__':
     sys.path.insert(0, '__REPO__')
-    from tests.test_tdd_review_check import cli_response
+    from tests.fixtures.tdd_review import cli_response
 
     args = sys.argv[1:]
     plugins_disabled = 'features.plugins=false' in args
