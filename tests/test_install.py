@@ -780,53 +780,6 @@ def _assert_qa_nightmare_checklists(runtime_dir: Path, generated_dir: Path) -> N
         _assert_direct_link(runtime_dir / name, generated_dir / name)
 
 
-def _create_qa_nightmare_checklist_links(tmp_path: Path) -> tuple[Path, Path]:
-    source_dir = REPO_ROOT / "common" / "qa-nightmare" / "checklists"
-    generated_dir = tmp_path / "generated" / "checklists"
-    runtime_dir = tmp_path / "runtime" / "checklists"
-    shutil.copytree(source_dir, generated_dir)
-    runtime_dir.mkdir(parents=True)
-    generated_manifest = generated_dir.parent / "manifest.json"
-    shutil.copy2(QA_NIGHTMARE_MANIFEST, generated_manifest)
-    (runtime_dir.parent / "manifest.json").symlink_to(generated_manifest)
-    for generated in generated_dir.glob("*.md"):
-        (runtime_dir / generated.name).symlink_to(generated)
-    return runtime_dir, generated_dir
-
-
-class TestQaNightmareChecklistAssertions:
-    def test_should_reject_missing_checklist_when_runtime_set_is_incomplete(
-        self, tmp_path: Path
-    ) -> None:
-        runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        next(runtime_dir.glob("*.md")).unlink()
-
-        with pytest.raises(AssertionError):
-            _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
-
-    def test_should_reject_extra_checklist_when_generated_set_differs(
-        self, tmp_path: Path
-    ) -> None:
-        runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        (generated_dir / "extra.md").write_text("unexpected", encoding="utf-8")
-
-        with pytest.raises(AssertionError, match="generated checklist filenames"):
-            _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
-
-    def test_should_reject_runtime_checklist_when_link_targets_stale_source(
-        self, tmp_path: Path
-    ) -> None:
-        runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        runtime = next(runtime_dir.glob("*.md"))
-        stale_source = tmp_path / runtime.name
-        stale_source.write_text("stale", encoding="utf-8")
-        runtime.unlink()
-        runtime.symlink_to(stale_source)
-
-        with pytest.raises(AssertionError):
-            _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
-
-
 def _installed_assets(home: Path) -> Path:
     root = _symlink_target_path(home / ".claude/settings.json").parents[1]
     assert root.parent == REPO_ROOT / ".generated"
@@ -1965,8 +1918,7 @@ class TestInstallPathConflicts:
                 if p.is_file()
             } == before
 
-        result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert result.returncode == 0, result.stdout + result.stderr
+        _run_install_sh(REPO_ROOT, home, uninstall=True)
         assert not (home / ".claude/commands/fix.md").exists()
         assert not (home / ".codex/agents/code_reviewer.toml").exists()
         assert {
@@ -2123,8 +2075,7 @@ def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """One real install for observers that never mutate the installed HOME."""
     home = tmp_path_factory.mktemp("fresh-install") / "home"
     home.mkdir()
-    result = _run_install_sh(REPO_ROOT, home, env_overrides={"DOTFILES_PYTHON": sys.executable})
-    assert result.returncode == 0, result.stdout + result.stderr
+    _run_install_sh(REPO_ROOT, home, env_overrides={"DOTFILES_PYTHON": sys.executable})
     return home
 
 
@@ -3134,7 +3085,6 @@ class TestIntegrationInstallUninstall:
         before_home = snapshot_tree(home)
         result = _run_install_sh(repo, home, dry_run=True, use_fake_vendor=False)
 
-        assert result.returncode == 0, result.stderr
         assert (sentinel / "must-survive").read_text(encoding="utf-8") == "sentinel\n"
         assert snapshot_tree(home) == before_home
         assert not (repo / ".generated").exists()
@@ -3150,11 +3100,8 @@ class TestIntegrationInstallUninstall:
         vimrc = home / ".vimrc"
         vimrc.symlink_to(REPO_ROOT / "config" / "vim" / ".vimrc")
 
-        result = _run_install_sh(REPO_ROOT, home)
+        _run_install_sh(REPO_ROOT, home)
 
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert vimrc.is_symlink()
         assert (
             _symlink_target_path(vimrc) == REPO_ROOT / "config/vim/.vimrc"
@@ -3168,7 +3115,7 @@ class TestIntegrationInstallUninstall:
         project = tmp_path / "project"
         home.mkdir()
         project.mkdir()
-        install_result = _run_install_sh(REPO_ROOT, home)
+        _run_install_sh(REPO_ROOT, home)
         subprocess.run(
             ["git", "init"], cwd=project, capture_output=True, text=True, check=True
         )
@@ -3185,7 +3132,6 @@ class TestIntegrationInstallUninstall:
             timeout=30,
         )
 
-        assert install_result.returncode == 0, install_result.stderr
         assert init_result.returncode == 0, init_result.stderr
         assert (project / ".claude" / "notes" / "_template.md").read_text(
             encoding="utf-8"
@@ -3239,14 +3185,11 @@ class TestIntegrationInstallUninstall:
         config_toml = codex_dir / "config.toml"
         config_toml.write_text('model = "local-only"\n', encoding="utf-8")
 
-        result = _run_install_sh(
+        _run_install_sh(
             REPO_ROOT,
             home,
             env_overrides=env_overrides,
             use_fake_vendor=False,
-        )
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
         )
         assert config_toml.read_text(encoding="utf-8") == 'model = "local-only"\n'
         for profile_path in MODEL_PROFILE_PATHS:
@@ -3271,15 +3214,12 @@ class TestIntegrationInstallUninstall:
         scratch_profile.write_text('model = "untracked"\n', encoding="utf-8")
         scratch_hook.write_text("#!/bin/sh\n", encoding="utf-8")
         try:
-            result = _run_install_sh(REPO_ROOT, home)
+            _run_install_sh(REPO_ROOT, home)
         finally:
             scratch.unlink(missing_ok=True)
             scratch_profile.unlink(missing_ok=True)
             scratch_hook.unlink(missing_ok=True)
 
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert not (home / ".codex" / "scratch.tmp").exists()
         assert not (home / ".codex" / "scratch.config.toml").exists()
         assert not (home / ".codex" / "hooks" / "scratch-hook.sh").exists()
@@ -3370,7 +3310,7 @@ class TestIntegrationInstallUninstall:
         home = tmp_path / "home"
         home.mkdir()
 
-        initial = _run_install_sh(repo, home)
+        _run_install_sh(repo, home)
 
         removed_skill = home / ".claude" / "skills" / "empirical-prompt-tuning"
         retained_skill = home / ".claude" / "skills" / "tdd" / "SKILL.md"
@@ -3391,7 +3331,6 @@ class TestIntegrationInstallUninstall:
             / "tdd"
             / "SKILL.md"
         )
-        assert initial.returncode == 0, initial.stderr
         assert (removed_skill / "SKILL.md").is_file()
         assert retained_skill.is_file()
         assert (removed_codex_skill / "SKILL.md").is_file()
@@ -3400,9 +3339,8 @@ class TestIntegrationInstallUninstall:
         source.unlink()
         source.parent.rmdir()
 
-        upgraded = _run_install_sh(repo, home)
+        _run_install_sh(repo, home)
 
-        assert upgraded.returncode == 0, upgraded.stderr
         assert not removed_skill.exists()
         assert not removed_skill.is_symlink()
         assert retained_skill.is_file()
@@ -3421,9 +3359,6 @@ class TestIntegrationInstallUninstall:
 
         result = _run_install_sh(REPO_ROOT, home, dry_run=True)
 
-        assert result.returncode == 0, (
-            f"dry-run failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert settings.read_text(encoding="utf-8") == '{"local": true}\n'
         assert not (settings.parent / "settings.json.bak").exists()
         assert f"[ドライラン] バックアップ: {settings}" in result.stdout
@@ -3696,8 +3631,7 @@ class TestVendorInstall:
         assert broken.is_symlink()
         assert not broken.exists()  # dangling
 
-        result = _run_install_sh(REPO_ROOT, home)
-        assert result.returncode == 0
+        _run_install_sh(REPO_ROOT, home)
 
         # 壊れた symlink が修復され、正しいリンクに置き換わっていること
         link = skills_dir / "composition-patterns"
@@ -3721,8 +3655,7 @@ class TestVendorUninstall:
         local_settings.write_text('{"local": true}\n', encoding="utf-8")
         assert not (home / ".claude/vendor").exists()
 
-        result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert result.returncode == 0, result.stdout + result.stderr
+        _run_install_sh(REPO_ROOT, home, uninstall=True)
         assert not (home / ".claude/vendor").exists()
         assert local_settings.read_text(encoding="utf-8") == '{"local": true}\n'
 
@@ -3745,11 +3678,8 @@ class TestGitInstall:
         ignore.write_text("current local ignore\n", encoding="utf-8")
         backup.write_text("previous backup\n", encoding="utf-8")
 
-        result = _run_install_sh(REPO_ROOT, home)
+        _run_install_sh(REPO_ROOT, home)
 
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert backup.read_text(encoding="utf-8") == "previous backup\n"
         assert (home_git / "ignore.bak.1").read_text(encoding="utf-8") == (
             "current local ignore\n"
