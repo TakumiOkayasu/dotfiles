@@ -78,6 +78,7 @@ _run_install_mode() {
     else
         _apply_force_mode_defaults
     fi
+    run_selected_operation "$CODEX_SELECTED" _codex_check_existing_config || return $?
     generate_ai_assets
     install_files
 }
