@@ -659,22 +659,28 @@ class TestScopedConfiguration:
         home = tmp_path / "home"
         home.mkdir()
 
-        result = subprocess.run(
-            ["sh", str(INSTALL_SH)],
-            check=False,
-            cwd=REPO_ROOT,
-            env={**os.environ, "HOME": str(home)},
-            input="1\n2\n1\nn\ny\n",
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-
-        assert result.returncode == 0, result.stdout + result.stderr
+        _run_interactive_install(home, "1\n2\n1\nn\ny\n")
         _assert_direct_link(
             home / ".zsh" / "macos.zprofile",
             MACOS_ZPROFILE,
         )
+
+
+def _run_interactive_install(home: Path, answers: str, *, uninstall: bool = False) -> None:
+    cmd = ["sh", str(INSTALL_SH)]
+    if uninstall:
+        cmd.append("-u")
+    result = subprocess.run(
+        cmd,
+        check=False,
+        cwd=REPO_ROOT,
+        env={**os.environ, "HOME": str(home)},
+        input=answers,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _run_install_sh(
@@ -1849,17 +1855,7 @@ class TestInstallPathConflicts:
         }
 
         for _ in range(2):
-            result = subprocess.run(
-                ["sh", str(INSTALL_SH)],
-                check=False,
-                cwd=REPO_ROOT,
-                env={**os.environ, "HOME": str(home)},
-                input="5\ny\n6\nn\ny\n",
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            assert result.returncode == 0, result.stdout + result.stderr
+            _run_interactive_install(home, "5\ny\n6\nn\ny\n")
             assert config.read_text(encoding="utf-8") == 'model = "local-only"\n'
             for skill in (vendor_dir / "skills").iterdir():
                 link = home / ".claude/skills" / skill.name
@@ -2029,7 +2025,7 @@ class TestLinkInstallBackend:
         assert not (repo / ".generated").exists()
 
 
-@pytest.fixture(scope="class")
+@pytest.fixture(scope="module")
 def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """One real install for observers that never mutate the installed HOME."""
     home = tmp_path_factory.mktemp("fresh-install") / "home"
@@ -2576,15 +2572,20 @@ class TestFreshInstallationReadback:
     def test_same_response_warnings_and_test_evidence(
         self, installed_home: Path, tmp_path: Path, runtime: str,
     ) -> None:
+        # セッションの検証記録は HOME に保存されるため、共有した導入結果から隔離する。
+        home = shutil.copytree(installed_home, tmp_path / "home", symlinks=True)
+        project = tmp_path / "project"
+        project.mkdir()
+
         def send(event: str, *, reverse: bool = False, **data: object) -> str:
-            commands = _installed_hook_commands(installed_home, runtime, event, str(data.get("tool_name", "")))
+            commands = _installed_hook_commands(home, runtime, event, str(data.get("tool_name", "")))
             assert commands
             messages = []
             if reverse:
                 commands.reverse()
             for command in commands:
                 result = _run_installed_hook(
-                    installed_home, tmp_path, command, hook_event_name=event,
+                    home, project, command, hook_event_name=event,
                     session_id="test-response", **data,
                 )
                 assert result.returncode == 0, (command, result.stderr)
@@ -3054,27 +3055,25 @@ class TestIntegrationInstallUninstall:
         vimrc = home / ".vimrc"
         vimrc.symlink_to(REPO_ROOT / "config" / "vim" / ".vimrc")
 
-        _run_install_sh(REPO_ROOT, home)
-
-        assert vimrc.is_symlink()
-        assert (
-            _symlink_target_path(vimrc) == REPO_ROOT / "config/vim/.vimrc"
-        )
+        _run_interactive_install(home, "3\nn\ny\n")  # Vim
+        _assert_direct_link(vimrc, REPO_ROOT / "config/vim/.vimrc")
+        # 既存のリンクが残るだけでは、管理対象に登録したことを確かめられない。
+        _run_interactive_install(home, "3\ny\n", uninstall=True)
+        assert not os.path.lexists(vimrc)
 
     def test_installed_claude_init_project_uses_installed_templates(
-        self, tmp_path: Path
+        self, installed_home: Path, tmp_path: Path
     ) -> None:
         """install後のCLIはHOMEへ配置したtemplateからprojectを初期化する"""
-        home = tmp_path / "home"
+        home = installed_home
         project = tmp_path / "project"
-        home.mkdir()
         project.mkdir()
-        _run_install_sh(REPO_ROOT, home)
         subprocess.run(
             ["git", "init"], cwd=project, capture_output=True, text=True, check=True
         )
 
         env = os.environ.copy()
+        env.pop("CLAUDE_TEMPLATE_ROOT", None)
         env["HOME"] = str(home)
         init_result = subprocess.run(
             [str(home / ".local" / "bin" / "claude-init-project")],
@@ -3632,7 +3631,7 @@ class TestGitInstall:
         ignore.write_text("current local ignore\n", encoding="utf-8")
         backup.write_text("previous backup\n", encoding="utf-8")
 
-        _run_install_sh(REPO_ROOT, home)
+        _run_interactive_install(home, "2\n2\nn\ny\n")  # Git (work)
 
         assert backup.read_text(encoding="utf-8") == "previous backup\n"
         assert (home_git / "ignore.bak.1").read_text(encoding="utf-8") == (
