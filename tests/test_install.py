@@ -5,6 +5,7 @@ import json
 import os
 import re
 import runpy
+import shlex
 import shutil
 import subprocess
 import tomllib
@@ -2640,6 +2641,47 @@ class TestFreshInstallationReadback:
             attributes.resolve()
             == (REPO_ROOT / "config" / "git" / ".gitattributes").resolve()
         )
+
+    def test_lmstudio_launch_keeps_installed_policy(self, installed_home: Path) -> None:
+        # Parse the documented example as data. Never start a model or server.
+        guide = (REPO_ROOT / "codex/README.md").read_text()
+        examples = [shlex.split(line) for line in guide.splitlines() if line.lstrip().startswith("codex --oss ")]
+        assert examples == [["codex", "--oss", "--local-provider", "lmstudio", "-m", "MODEL_ID"]]
+        config = tomllib.loads((installed_home / ".codex/config.toml").read_text())
+        assert config["approval_policy"] == "on-request"
+        assert config["approvals_reviewer"] == "user"
+        assert config["features"]["hooks"] is True
+        rules = Path("rules/command-safety.rules")
+        assert (installed_home / ".codex" / rules).read_bytes() == (
+            REPO_ROOT / ".generated/ai-assets/codex" / rules
+        ).read_bytes()
+
+    @pytest.mark.parametrize(("command", "expected"), [
+        ("git status", 0), ("cat .env.local", 2), ("git push", 2),
+    ])
+    def test_codex_model_does_not_change_installed_hook_decision(
+        self, installed_home: Path, tmp_path: Path, command: str, expected: int,
+    ) -> None:
+        config = tomllib.loads((installed_home / ".codex/config.toml").read_text())
+        prompt, = _installed_hook_commands(installed_home, "codex", "UserPromptSubmit")
+        hooks = _installed_hook_commands(installed_home, "codex", "PreToolUse", "Bash")
+        assert hooks
+        for label, model in (("default", config["model"]), ("local", "fixture/local-model")):
+            cwd = tmp_path / label
+            cwd.mkdir()
+            result = _run_installed_hook(
+                installed_home, cwd, prompt, hook_event_name="UserPromptSubmit", model=model, prompt="テストを修正して",
+            )
+            assert result.returncode == 0, result.stderr
+            results = [
+                _run_installed_hook(
+                    installed_home, cwd, hook, hook_event_name="PreToolUse", model=model,
+                    tool_name="Bash", tool_input={"command": command},
+                )
+                for hook in hooks
+            ]
+            assert {r.returncode for r in results} <= {0, 2}
+            assert max(r.returncode for r in results) == expected, (model, command, results)
 
 
 class TestIntegrationInstallUninstall:
