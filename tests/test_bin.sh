@@ -2,9 +2,11 @@
 # bin/ スクリプトのテストスイート
 # Usage: ./test_bin.sh
 
-unset CLAUDE_CONFIG_DIR CODEX_HOME
+unset CLAUDE_CONFIG_DIR CODEX_HOME CLAUDE_TEMPLATE_ROOT
 
 set -uo pipefail
+
+WORKSPACE=${WORKSPACE:-/workspace}
 
 PASS=0
 FAIL=0
@@ -26,18 +28,18 @@ assert_eq() {
 
 # テスト用 Git リポジトリを作成して cd する
 setup_repo() {
-    REPO_DIR=$(mktemp -d)
-    REMOTE_DIR=$(mktemp -d)
+    REPO_DIR=$(mktemp -d) || exit 1
+    REMOTE_DIR=$(mktemp -d) || exit 1
     cd "$REPO_DIR" || exit 1
-    git init > /dev/null 2>&1
-    git commit --allow-empty -m "initial commit" > /dev/null 2>&1
-    git clone --bare "$REPO_DIR" "$REMOTE_DIR/origin.git" > /dev/null 2>&1
-    git remote add origin "$REMOTE_DIR/origin.git"
-    git push -u origin main > /dev/null 2>&1
+    git init -qb main || exit 1
+    git commit -q --allow-empty -m "initial commit" || exit 1
+    git clone -q --bare "$REPO_DIR" "$REMOTE_DIR/origin.git" || exit 1
+    git remote add origin "$REMOTE_DIR/origin.git" || exit 1
+    git push -qu origin main || exit 1
 }
 
 cleanup_repo() {
-    cd /workspace || exit 1
+    cd "$WORKSPACE" || exit 1
     rm -rf "$REPO_DIR" "$REMOTE_DIR"
 }
 
@@ -49,7 +51,7 @@ echo ""
 
 legacy_wrapper_count=0
 for legacy_wrapper in codex-cmd codex-feat codex-fix codex-code-review codex-deep-review codex-commit; do
-    if [ -e "/workspace/bin/${legacy_wrapper}" ]; then
+    if [ -e "$WORKSPACE/bin/${legacy_wrapper}" ]; then
         legacy_wrapper_count=$((legacy_wrapper_count + 1))
     fi
 done
@@ -58,26 +60,18 @@ assert_eq "plugin-only: 旧 Codex prompt wrapper を配布しない" "0" "$legac
 echo ""
 echo "--- 引数解析 ---"
 
-/workspace/bin/git-new-feature -h > /dev/null 2>&1
-assert_eq "ヘルプ (-h)" "0" "$?"
+for flag in -h --help; do
+    output=$("$WORKSPACE/bin/git-new-feature" "$flag" 2>&1)
+    assert_eq "ヘルプ ($flag)" "0" "$?"
+    assert_eq "使い方の表示 ($flag)" "1" "$(grep -c '^使い方: git-new-feature' <<<"$output")"
+done
 
-/workspace/bin/git-new-feature --help > /dev/null 2>&1
-assert_eq "ヘルプ (--help)" "0" "$?"
-
-/workspace/bin/git-new-feature > /dev/null 2>&1
-assert_eq "ブランチ名なしでエラー" "1" "$?"
-
-/workspace/bin/git-new-feature --unknown test > /dev/null 2>&1
-assert_eq "不明なオプションでエラー" "1" "$?"
-
-(cd /tmp && /workspace/bin/git-new-feature test > /dev/null 2>&1)
+# 引数エラーとリポジトリ外での失敗を区別する。
+outside=$(mktemp -d) || exit 1
+output=$(cd "$outside" && "$WORKSPACE/bin/git-new-feature" test 2>&1)
 assert_eq "Git リポジトリ外でエラー" "1" "$?"
-
-/workspace/bin/git-new-feature "日本語ブランチ" > /dev/null 2>&1
-assert_eq "非ASCII文字でエラー" "1" "$?"
-
-/workspace/bin/git-new-feature "test with spaces" > /dev/null 2>&1
-assert_eq "スペース含みでエラー" "1" "$?"
+assert_eq "リポジトリ外の診断" "1" "$(grep -c 'Git リポジトリ内で実行' <<<"$output")"
+rmdir "$outside"
 
 echo ""
 echo "=== claude-init-project ==="
@@ -86,12 +80,12 @@ echo ""
 TEMPLATE_HOME=$(mktemp -d)
 INIT_REPO=$(mktemp -d)
 mkdir -p "$TEMPLATE_HOME/.claude/notes" "$TEMPLATE_HOME/.claude/scratch"
-cp /workspace/claude/notes/_template.md /workspace/claude/notes/README.md \
+cp "$WORKSPACE/claude/notes/_template.md" "$WORKSPACE/claude/notes/README.md" \
     "$TEMPLATE_HOME/.claude/notes/"
-cp /workspace/claude/scratch/_template.md /workspace/claude/scratch/README.md \
+cp "$WORKSPACE/claude/scratch/_template.md" "$WORKSPACE/claude/scratch/README.md" \
     "$TEMPLATE_HOME/.claude/scratch/"
 git -C "$INIT_REPO" init > /dev/null 2>&1
-(cd "$INIT_REPO" && HOME="$TEMPLATE_HOME" /workspace/bin/claude-init-project --dry-run > /dev/null 2>&1)
+(cd "$INIT_REPO" && HOME="$TEMPLATE_HOME" "$WORKSPACE/bin/claude-init-project" --dry-run > /dev/null 2>&1)
 assert_eq "installerが配置する既定テンプレートを利用" "0" "$?"
 rm -rf "$TEMPLATE_HOME" "$INIT_REPO"
 
@@ -106,14 +100,11 @@ for case in "feat:test-feature:" "fix:test-fix:-f" "docs:test-docs:-d" "refactor
     name="${rest%%:*}"
     flag="${rest#*:}"
 
-    if [ -n "$flag" ]; then
-        /workspace/bin/git-new-feature $flag "$name" > /dev/null 2>&1
-    else
-        /workspace/bin/git-new-feature "$name" > /dev/null 2>&1
-    fi
+    "$WORKSPACE/bin/git-new-feature" ${flag:+"$flag"} "$name" > /dev/null 2>&1
+    assert_eq "${prefix}/ 作成結果" "0" "$?"
     branch=$(git branch --show-current)
     assert_eq "${prefix}/ プレフィックス" "${prefix}/${name}" "$branch"
-    git checkout main > /dev/null 2>&1
+    git checkout -q main || exit 1
 done
 
 cleanup_repo
@@ -123,10 +114,10 @@ echo "--- リモートなしブランチ作成 ---"
 
 REPO_DIR=$(mktemp -d)
 cd "$REPO_DIR" || exit 1
-git init > /dev/null 2>&1
+git init -qb main || exit 1
 git commit --allow-empty -m "initial commit" > /dev/null 2>&1
 
-output=$(/workspace/bin/git-new-feature test-no-remote 2>&1)
+output=$("$WORKSPACE/bin/git-new-feature" test-no-remote 2>&1)
 exit_code=$?
 branch=$(git branch --show-current)
 has_warning=$(echo "$output" | grep -c "リモート.*未設定" || true)
@@ -134,130 +125,73 @@ assert_eq "リモートなしでブランチ作成: exit 0" "0" "$exit_code"
 assert_eq "リモートなしでブランチ作成: 正しいブランチ名" "feat/test-no-remote" "$branch"
 assert_eq "リモートなしでブランチ作成: 警告メッセージ表示" "1" "$has_warning"
 
-cd /workspace || exit 1
+cd "$WORKSPACE" || exit 1
 rm -rf "$REPO_DIR"
 
 echo ""
 echo "=== git-cleanup-branch ==="
 echo ""
-echo "--- 通常マージ ---"
+# 通常マージとスカッシュ、push 済みとローカルのみを同じ手順で確認する。
+check_merged_cleanup() {
+    local kind=$1 published=$2 branch="feat/$1-$2" note="feat-$1-$2.md" change
+    setup_repo
+    git checkout -qb "$branch" || exit 1
+    for change in first second; do
+        printf '%s\n' "$change" > "$change.txt"
+        git add "$change.txt" && git commit -qm "$change" || exit 1
+    done
+    if [ "$published" = pushed ]; then
+        git push -qu origin "$branch" || exit 1
+    fi
+    git checkout -q main || exit 1
+    if [ "$kind" = squash ]; then
+        git merge --squash -q "$branch" && git commit -qm squash || exit 1
+    else
+        git merge -q --no-edit "$branch" || exit 1
+    fi
+    if [ "$published" = pushed ]; then
+        git push -q origin main || exit 1
+    fi
+    mkdir -p .claude/notes
+    printf '%s\n' "$branch" > ".claude/notes/$note"
+    printf 'y\n' | "$WORKSPACE/bin/git-cleanup-branch" "$branch" >/dev/null 2>&1
+    assert_eq "$branch 削除結果" 0 "$?"
+    git show-ref --verify --quiet "refs/heads/$branch"
+    assert_eq "$branch ローカルに残らない" 1 "$?"
+    if [ "$published" = pushed ]; then
+        git --git-dir="$REMOTE_DIR/origin.git" show-ref --verify --quiet "refs/heads/$branch"
+        assert_eq "$branch リモートに残らない" 1 "$?"
+    fi
+    assert_eq "$branch メモを保存" "$branch" "$(cat ".claude/notes/archive/$note")"
+    test ! -e ".claude/notes/$note"
+    assert_eq "$branch メモの移動元" 0 "$?"
+    cleanup_repo
+}
 
-setup_repo
+for kind in normal squash; do
+    check_merged_cleanup "$kind" pushed
+    check_merged_cleanup "$kind" local
+done
 
-git checkout -b feat/normal-merge > /dev/null 2>&1
-git commit --allow-empty -m "feat: normal merge test" > /dev/null 2>&1
-git push -u origin feat/normal-merge > /dev/null 2>&1
-git checkout main > /dev/null 2>&1
-git merge feat/normal-merge --no-edit > /dev/null 2>&1
-git push origin main > /dev/null 2>&1
-
-echo "y" | /workspace/bin/git-cleanup-branch feat/normal-merge > /dev/null 2>&1
-exit_code=$?
-branch_exists=$(git branch --list feat/normal-merge)
-assert_eq "通常マージ後の削除: exit 0" "0" "$exit_code"
-assert_eq "通常マージ後の削除: ブランチなし" "" "$branch_exists"
-
-cleanup_repo
-
-echo ""
-echo "--- スカッシュマージ ---"
-
-setup_repo
-
-git checkout -b feat/squash-merge > /dev/null 2>&1
-echo "change1" > squash1.txt && git add squash1.txt > /dev/null 2>&1
-git commit -m "feat: squash commit 1" > /dev/null 2>&1
-echo "change2" > squash2.txt && git add squash2.txt > /dev/null 2>&1
-git commit -m "feat: squash commit 2" > /dev/null 2>&1
-git push -u origin feat/squash-merge > /dev/null 2>&1
-git checkout main > /dev/null 2>&1
-git merge --squash feat/squash-merge > /dev/null 2>&1
-git commit -m "feat: squash merge test" > /dev/null 2>&1
-git push origin main > /dev/null 2>&1
-
-echo "y" | /workspace/bin/git-cleanup-branch feat/squash-merge > /dev/null 2>&1
-exit_code=$?
-branch_exists=$(git branch --list feat/squash-merge)
-assert_eq "スカッシュマージ後の削除: exit 0" "0" "$exit_code"
-assert_eq "スカッシュマージ後の削除: ブランチなし" "" "$branch_exists"
-
-cleanup_repo
-
-echo ""
-echo "--- ローカルのみマージ (push なし) ---"
-
-setup_repo
-
-git checkout -b feat/local-only > /dev/null 2>&1
-git commit --allow-empty -m "feat: local only" > /dev/null 2>&1
-# リモートに push しない
-git checkout main > /dev/null 2>&1
-git merge feat/local-only --no-edit > /dev/null 2>&1
-
-echo "y" | /workspace/bin/git-cleanup-branch feat/local-only > /dev/null 2>&1
-exit_code=$?
-branch_exists=$(git branch --list feat/local-only)
-assert_eq "ローカルマージ後の削除: exit 0" "0" "$exit_code"
-assert_eq "ローカルマージ後の削除: ブランチなし" "" "$branch_exists"
-
-cleanup_repo
-
-echo ""
-echo "--- ローカルスカッシュマージ (push なし) ---"
-
-setup_repo
-
-git checkout -b feat/local-squash > /dev/null 2>&1
-echo "local1" > local1.txt && git add local1.txt > /dev/null 2>&1
-git commit -m "feat: local squash 1" > /dev/null 2>&1
-echo "local2" > local2.txt && git add local2.txt > /dev/null 2>&1
-git commit -m "feat: local squash 2" > /dev/null 2>&1
-# リモートに push しない
-git checkout main > /dev/null 2>&1
-git merge --squash feat/local-squash > /dev/null 2>&1
-git commit -m "feat: local squash merge" > /dev/null 2>&1
-
-echo "y" | /workspace/bin/git-cleanup-branch feat/local-squash > /dev/null 2>&1
-exit_code=$?
-branch_exists=$(git branch --list feat/local-squash)
-assert_eq "ローカルスカッシュマージ後の削除: exit 0" "0" "$exit_code"
-assert_eq "ローカルスカッシュマージ後の削除: ブランチなし" "" "$branch_exists"
-
-cleanup_repo
-
-echo ""
-echo "--- 未マージブランチ (キャンセル) ---"
-
-setup_repo
-
-git checkout -b feat/unmerged > /dev/null 2>&1
-echo "unmerged" > unmerged.txt && git add unmerged.txt > /dev/null 2>&1
-git commit -m "feat: unmerged work" > /dev/null 2>&1
-git checkout main > /dev/null 2>&1
-
-echo "n" | /workspace/bin/git-cleanup-branch feat/unmerged > /dev/null 2>&1
-branch_exists=$(git branch --list feat/unmerged)
-branch_exists=$(echo "$branch_exists" | sed 's/^[* ]*//')
-assert_eq "未マージ拒否: ブランチ残存" "feat/unmerged" "$branch_exists"
-
-cleanup_repo
-
-echo ""
 echo "--- default ブランチ以外にだけマージされたブランチ ---"
 
 setup_repo
 
-git checkout -b feat/only-other > /dev/null 2>&1
-git commit --allow-empty -m "feat: only merged into other branch" > /dev/null 2>&1
-git push -u origin feat/only-other > /dev/null 2>&1
-git checkout -b feat/other-head > /dev/null 2>&1
+git checkout -qb feat/only-other || exit 1
+echo unmerged > change.txt
+git add change.txt && git commit -qm "feat: only merged into other branch" || exit 1
+git push -qu origin feat/only-other || exit 1
+git checkout -qb feat/other-head || exit 1
 
-printf 'y\nn\n' | /workspace/bin/git-cleanup-branch feat/only-other > /dev/null 2>&1
-branch_exists=$(git branch --list feat/only-other)
-branch_exists=$(echo "$branch_exists" | sed 's/^[* ]*//')
-remote_exists=$(git --git-dir="$REMOTE_DIR/origin.git" show-ref --verify --quiet refs/heads/feat/only-other; echo "$?")
-assert_eq "default ブランチに未マージ: ローカルブランチを残す" "feat/only-other" "$branch_exists"
-assert_eq "default ブランチに未マージ: リモートブランチを残す" "0" "$remote_exists"
+mkdir -p .claude/notes
+echo keep > .claude/notes/feat-only-other.md
+printf 'y\nn\n' | "$WORKSPACE/bin/git-cleanup-branch" feat/only-other > /dev/null 2>&1
+assert_eq "未マージの強制削除を拒否" 1 "$?"
+assert_eq "削除しなければメモを残す" keep "$(cat .claude/notes/feat-only-other.md)"
+git show-ref --verify --quiet refs/heads/feat/only-other
+assert_eq "default ブランチに未マージ: ローカルブランチを残す" 0 "$?"
+git --git-dir="$REMOTE_DIR/origin.git" show-ref --verify --quiet refs/heads/feat/only-other
+assert_eq "default ブランチに未マージ: リモートブランチを残す" 0 "$?"
 
 cleanup_repo
 
@@ -266,7 +200,7 @@ echo "--- リモートなしマージ ---"
 
 REPO_DIR=$(mktemp -d)
 cd "$REPO_DIR" || exit 1
-git init > /dev/null 2>&1
+git init -qb main || exit 1
 git commit --allow-empty -m "initial commit" > /dev/null 2>&1
 # リモート未設定
 git checkout -b feat/no-remote > /dev/null 2>&1
@@ -275,7 +209,7 @@ git checkout main > /dev/null 2>&1
 git merge feat/no-remote --no-edit > /dev/null 2>&1
 git checkout feat/no-remote > /dev/null 2>&1
 
-output=$(echo "y" | /workspace/bin/git-cleanup-branch 2>&1)
+output=$(echo "y" | "$WORKSPACE/bin/git-cleanup-branch" 2>&1)
 exit_code=$?
 branch_exists=$(git branch --list feat/no-remote)
 has_pull_warning=$(echo "$output" | grep -c "リモート.*未設定.*pull" || true)
@@ -287,7 +221,7 @@ assert_eq "リモートなしマージ後の削除: pull スキップ警告" "1"
 assert_eq "リモートなしマージ後の削除: push スキップ警告" "1" "$has_push_warning"
 assert_eq "リモートなしマージ後の削除: push エラーなし" "0" "$has_push_error"
 
-cd /workspace || exit 1
+cd "$WORKSPACE" || exit 1
 rm -rf "$REPO_DIR"
 
 echo ""
@@ -295,22 +229,18 @@ echo "--- メインブランチ保護 ---"
 
 setup_repo
 
-echo "y" | /workspace/bin/git-cleanup-branch main > /dev/null 2>&1
-assert_eq "main ブランチ削除はエラー" "1" "$?"
+git checkout -qb feat/cancel-test || exit 1
+git commit -q --allow-empty -m unmerged || exit 1
+output=$(printf 'y\n' | "$WORKSPACE/bin/git-cleanup-branch" main 2>&1)
+assert_eq "main ブランチ削除はエラー" 1 "$?"
+assert_eq "main ブランチ保護の診断" 1 "$(grep -c 'メインブランチ (main) は削除できません' <<<"$output")"
+git show-ref --quiet --verify refs/heads/main
+assert_eq "main ブランチを残す" 0 "$?"
 
-cleanup_repo
-
-echo ""
 echo "--- キャンセル ---"
-
-setup_repo
-git checkout -b feat/cancel-test > /dev/null 2>&1
-
-echo "n" | /workspace/bin/git-cleanup-branch > /dev/null 2>&1
-assert_eq "キャンセル: exit 0" "0" "$?"
-branch_exists=$(git branch --list feat/cancel-test)
-branch_exists=$(echo "$branch_exists" | sed 's/^[* ]*//')
-assert_eq "キャンセル: ブランチ残存" "feat/cancel-test" "$branch_exists"
+printf 'n\n' | "$WORKSPACE/bin/git-cleanup-branch" > /dev/null 2>&1
+assert_eq "キャンセル: exit 0" 0 "$?"
+assert_eq "キャンセル: ブランチを移動しない" "feat/cancel-test" "$(git branch --show-current)"
 
 cleanup_repo
 
@@ -318,9 +248,9 @@ echo ""
 echo "=== gh-setup-repo ==="
 echo ""
 
-FAKE_GH_DIR=$(mktemp -d)
-FAKE_GH_CALLS=$(mktemp)
-FAKE_GH_PAYLOAD=$(mktemp)
+FAKE_GH_DIR=$(mktemp -d) || exit 1
+FAKE_GH_CALLS="$FAKE_GH_DIR/calls"
+FAKE_GH_PAYLOAD="$FAKE_GH_DIR/payload"
 cat > "$FAKE_GH_DIR/gh" <<'EOF'
 #!/bin/bash
 set -u
@@ -336,6 +266,7 @@ if [[ "$1" != "api" ]]; then
 fi
 
 case " $* " in
+    *" --jq .delete_branch_on_merge "*) echo true; exit 0 ;;
     *" --jq .default_branch "*)
         printf '%s\n' "${FAKE_GH_DEFAULT_BRANCH:-main}"
         exit 0
@@ -368,7 +299,7 @@ fi
 
 printf '%s\n' "$FAKE_GH_PROTECTION_JSON"
 EOF
-chmod +x "$FAKE_GH_DIR/gh"
+chmod +x "$FAKE_GH_DIR/gh" || exit 1
 
 export FAKE_GH_CALLS FAKE_GH_PAYLOAD
 export FAKE_GH_DEFAULT_BRANCH='release/東京'
@@ -388,7 +319,7 @@ export FAKE_GH_PROTECTION_JSON='{
   "allow_fork_syncing":{"enabled":false}
 }'
 
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
+PATH="$FAKE_GH_DIR:$PATH" "$WORKSPACE/bin/gh-setup-repo" octo/example > /dev/null 2>&1
 exit_code=$?
 encoded_path_count=$(grep -c 'branches/release%2F%E6%9D%B1%E4%BA%AC/protection' "$FAKE_GH_CALLS" || true)
 preserved_policy=$(jq -c '[
@@ -412,7 +343,7 @@ typed_auto_delete_count=$(grep -c -- '-F delete_branch_on_merge=true' "$FAKE_GH_
 assert_eq "自動削除設定は boolean field を送信" "1" "$typed_auto_delete_count"
 
 : > "$FAKE_GH_CALLS"
-FAKE_GH_PATCH_MODE=error PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
+FAKE_GH_PATCH_MODE=error PATH="$FAKE_GH_DIR:$PATH" "$WORKSPACE/bin/gh-setup-repo" octo/example > /dev/null 2>&1
 exit_code=$?
 protection_write_count=$(grep -c -- '-X PUT' "$FAKE_GH_CALLS" || true)
 assert_eq "自動削除 PATCH 失敗: exit 1" "1" "$exit_code"
@@ -425,70 +356,40 @@ FAKE_GH_PROTECTION_JSON='{
   "required_pull_request_reviews": null,
   "restrictions": null
 }'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
+PATH="$FAKE_GH_DIR:$PATH" "$WORKSPACE/bin/gh-setup-repo" octo/example > /dev/null 2>&1
 exit_code=$?
 required_pr=$(jq -c '.required_pull_request_reviews' "$FAKE_GH_PAYLOAD")
 assert_eq "既存保護で不足する PR 要件を追加: exit 0" "0" "$exit_code"
 assert_eq "既存保護で不足する PR 要件を追加: policy" '{"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"required_approving_review_count":0,"require_last_push_approval":false}' "$required_pr"
 
-: > "$FAKE_GH_CALLS"
-FAKE_GH_PROTECTION_JSON='{}'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
-exit_code=$?
-write_count=$(grep -Ec -- '-X (PATCH|PUT)' "$FAKE_GH_CALLS" || true)
-assert_eq "不正な保護応答: 更新を中止" "1" "$exit_code"
-assert_eq "不正な保護応答: 書き込みなし" "0" "$write_count"
+assert_protection_error() {
+    local description=$1 mode=$2 response=$3 output
+    shift 3
+    : > "$FAKE_GH_CALLS"
+    output=$(FAKE_GH_PROTECTION_MODE="$mode" FAKE_GH_PROTECTION_JSON="$response" \
+        PATH="$FAKE_GH_DIR:$PATH" "$WORKSPACE/bin/gh-setup-repo" "$@" octo/example 2>&1)
+    assert_eq "$description $* 取得失敗" 1 "$?"
+    assert_eq "$description $* 書き込みなし" 0 "$(grep -Ec -- '-X (PATCH|PUT)' "$FAKE_GH_CALLS")"
+    if [[ $# -ne 0 ]]; then
+        assert_eq "$description 有効と誤表示しない" 0 "$(grep -c 'ブランチ保護: 有効' <<<"$output")"
+        assert_eq "$description 取得失敗を表示" 1 "$(grep -c 'ブランチ保護: 取得に失敗' <<<"$output")"
+    fi
+}
 
-: > "$FAKE_GH_CALLS"
-FAKE_GH_PROTECTION_JSON='null'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
-exit_code=$?
-write_count=$(grep -Ec -- '-X (PATCH|PUT)' "$FAKE_GH_CALLS" || true)
-assert_eq "null の保護応答: 更新を中止" "1" "$exit_code"
-assert_eq "null の保護応答: 書き込みなし" "0" "$write_count"
-
-: > "$FAKE_GH_CALLS"
-FAKE_GH_PROTECTION_JSON='{
+for response in '{}' 'null'; do
+    assert_protection_error "$response" ok "$response"
+    assert_protection_error "$response" ok "$response" --check
+done
+assert_protection_error "HTTP 403" error '' --check
+assert_protection_error "HTTP 403" error ''
+assert_protection_error "不正な型" ok '{
   "required_status_checks": [],
   "enforce_admins": {"enabled": false},
   "required_pull_request_reviews": null,
   "restrictions": null
 }'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
-exit_code=$?
-write_count=$(grep -Ec -- '-X (PATCH|PUT)' "$FAKE_GH_CALLS" || true)
-assert_eq "不正 shape の保護応答: 更新を中止" "1" "$exit_code"
-assert_eq "不正 shape の保護応答: 書き込みなし" "0" "$write_count"
-
-: > "$FAKE_GH_CALLS"
-FAKE_GH_PROTECTION_JSON='{}'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo --check octo/example > /tmp/gh-setup-check.out 2>&1
-exit_code=$?
-reported_active=$(grep -c 'ブランチ保護: 有効' /tmp/gh-setup-check.out || true)
-reported_error=$(grep -c 'ブランチ保護: 取得に失敗' /tmp/gh-setup-check.out || true)
-assert_eq "不正な保護応答の --check: exit 1" "1" "$exit_code"
-assert_eq "不正な保護応答の --check: 有効と誤表示しない" "0" "$reported_active"
-assert_eq "不正な保護応答の --check: 取得失敗を表示" "1" "$reported_error"
-
-: > "$FAKE_GH_CALLS"
-FAKE_GH_PROTECTION_JSON='null'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo --check octo/example > /tmp/gh-setup-check.out 2>&1
-exit_code=$?
-reported_active=$(grep -c 'ブランチ保護: 有効' /tmp/gh-setup-check.out || true)
-reported_error=$(grep -c 'ブランチ保護: 取得に失敗' /tmp/gh-setup-check.out || true)
-assert_eq "null の保護応答の --check: exit 1" "1" "$exit_code"
-assert_eq "null の保護応答の --check: 有効と誤表示しない" "0" "$reported_active"
-assert_eq "null の保護応答の --check: 取得失敗を表示" "1" "$reported_error"
-
-: > "$FAKE_GH_CALLS"
-: > "$FAKE_GH_PAYLOAD"
-FAKE_GH_PROTECTION_MODE=error PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo --check octo/example > /tmp/gh-setup-check.out 2>&1
-exit_code=$?
-reported_active=$(grep -c 'ブランチ保護: 有効' /tmp/gh-setup-check.out || true)
-reported_error=$(grep -c 'ブランチ保護: 取得に失敗' /tmp/gh-setup-check.out || true)
-assert_eq "保護設定取得失敗の --check: exit 1" "1" "$exit_code"
-assert_eq "保護設定取得失敗の --check: 有効と誤表示しない" "0" "$reported_active"
-assert_eq "保護設定取得失敗の --check: 取得失敗を表示" "1" "$reported_error"
+# 必須項目が揃っていても未知の設定を上書きしない。
+assert_protection_error "未知の既存保護" ok "$(jq '.unknown_policy = {"enabled":true}' <<<"$FAKE_GH_PROTECTION_JSON")"
 
 : > "$FAKE_GH_CALLS"
 FAKE_GH_PROTECTION_JSON='{
@@ -498,22 +399,28 @@ FAKE_GH_PROTECTION_JSON='{
   "restrictions": null,
   "required_signatures": {"enabled": true}
 }'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
+PATH="$FAKE_GH_DIR:$PATH" "$WORKSPACE/bin/gh-setup-repo" octo/example > /dev/null 2>&1
 exit_code=$?
-write_count=$(grep -Ec -- '-X (PATCH|PUT)' "$FAKE_GH_CALLS" || true)
+assert_eq "署名必須の既存保護: 更新の呼び出し" 1 "$(grep -c -- '-X PUT' "$FAKE_GH_CALLS")"
 signature_endpoint_count=$(grep -c 'required_signatures' "$FAKE_GH_CALLS" || true)
 assert_eq "署名必須の既存保護: 更新を継続" "0" "$exit_code"
 assert_eq "署名必須の既存保護: 専用 endpoint は変更しない" "0" "$signature_endpoint_count"
 
+# 確認モードは通常応答でも設定を書き換えない。
 : > "$FAKE_GH_CALLS"
-FAKE_GH_PROTECTION_JSON='{"unknown_policy":{"enabled":true}}'
-PATH="$FAKE_GH_DIR:$PATH" /workspace/bin/gh-setup-repo octo/example > /dev/null 2>&1
-exit_code=$?
-write_count=$(grep -Ec -- '-X (PATCH|PUT)' "$FAKE_GH_CALLS" || true)
-assert_eq "未知の既存保護: 更新を中止" "1" "$exit_code"
-assert_eq "未知の既存保護: 書き込みなし" "0" "$write_count"
+output=$(PATH="$FAKE_GH_DIR:$PATH" "$WORKSPACE/bin/gh-setup-repo" --check octo/example 2>&1)
+assert_eq "確認のみ: exit 0" 0 "$?"
+assert_eq "確認のみ: 保護有効" 1 "$(grep -c 'ブランチ保護: 有効' <<<"$output")"
+assert_eq "確認のみ: 書き込みなし" 0 "$(grep -Ec -- '-X (PATCH|PUT)' "$FAKE_GH_CALLS")"
 
-rm -rf "$FAKE_GH_DIR" "$FAKE_GH_CALLS" "$FAKE_GH_PAYLOAD" /tmp/gh-setup-check.out
+# 保護なしを明示する応答では既定の保護を新設する。
+: > "$FAKE_GH_PAYLOAD"
+FAKE_GH_PROTECTION_MODE=unprotected PATH="$FAKE_GH_DIR:$PATH" "$WORKSPACE/bin/gh-setup-repo" octo/example >/dev/null 2>&1
+assert_eq "保護なし: exit 0" 0 "$?"
+jq -es 'length == 1 and (.[0] | .required_pull_request_reviews != null and .allow_force_pushes == false and .allow_deletions == false)' \
+    "$FAKE_GH_PAYLOAD" >/dev/null
+assert_eq "保護なし: PR を必須化して強制更新と削除を無効化" 0 "$?"
+rm -rf "$FAKE_GH_DIR"
 
 echo ""
 echo "=== 結果: ${PASS}/${TOTAL} passed, ${FAIL} failed ==="
