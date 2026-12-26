@@ -1047,6 +1047,8 @@ def install_hooks(runtime, config):
     shutil.copy2(ROOT / 'common/hooks/tdd-review.py', hooks)
     if runtime == 'codex':
         shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
+        for name in ('admin-command-block.sh', 'secret-leak-check.sh'):
+            shutil.copy2(ROOT / 'common/hooks' / name, hooks)
         return tomllib.loads((ROOT / 'codex/config.toml.template').read_text())
     return json.loads((ROOT / 'claude/settings.json').read_text())
 

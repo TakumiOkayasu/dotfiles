@@ -12,7 +12,7 @@ admin-command-block.sh - 管理者権限コマンドをブロック
   echo '{"tool_input":{"command":"sudo apt update"}}' | ./admin-command-block.sh
 
 説明:
-  Claude Code の PreToolUse hook として動作し、sudo, su, doas 等の
+  Claude Code と Codex の PreToolUse hook として動作し、sudo, su, doas 等の
   管理者権限コマンドを検出した場合に exit 2 でブロックします。
 
 依存関係:

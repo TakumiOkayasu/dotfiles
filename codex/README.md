@@ -1,6 +1,7 @@
 # Codex 設定
 
-Codex固有設定の正本を管理するディレクトリ。共有command/rule/skillの正本は `common/` に置き、install時にCodex形式へ生成する。
+Codex固有の設定は `codex/` で編集する。
+共有するコマンド、ルール、スキル、フックは `common/` に置き、インストール時にCodex用のファイルを生成する。
 
 ## 対応表
 
@@ -12,7 +13,8 @@ Codex固有設定の正本を管理するディレクトリ。共有command/rule
 | `common/rules/` | `.generated/ai-assets/codex/rules/` | 共有正本から生成する設計と実装のルール |
 | `common/skills/` | `.generated/ai-assets/codex/skills/` | 共有正本から生成するplugin配布用view |
 | `common/commands/` | `.generated/ai-assets/codex/skills/*/references/claude-command.md` | Codex-native skillが必要時に読む詳細手順 |
-| `claude/hooks/` | `codex/hooks/` | `config.toml.template` の inline hook から呼ばれる Codex hook 実体 |
+| `common/hooks/` | `.generated/ai-assets/codex/hooks/` | 両方で使うフック |
+| `claude/hooks/` | `codex/hooks/` | 各環境で動作が異なるフックとCodexの呼び出し処理 |
 | `claude/bin/` | `codex/bin/` | 補助スクリプト |
 | `claude/settings.json` の hooks | `codex/config.toml.template` | `~/.codex/config.toml` 初回生成用 template。hook 定義は inline TOML |
 
@@ -228,11 +230,14 @@ command の追加/削除時は manifest を更新し、`$plugin-sync` の手順�
 
 ## hooks
 
-Codex hook は `~/.codex/config.toml` の inline TOML から読み込む。`install.sh` は `codex/config.toml.template` から `~/.codex/config.toml` を初回生成し、`codex/hooks/` を `~/.codex/hooks/` にシンボリックリンク配置する。既存の `~/.codex/config.toml` は上書きしない。
+Codexは `~/.codex/config.toml` からフックの定義を読み込む。
+`install.sh` は初回だけ `codex/config.toml.template` から設定を作り、既存の設定は上書きしない。
+`common/hooks/` と `codex/hooks/` から生成した各ファイルを `~/.codex/hooks/` にリンクする。
+[フックの編集先と動作の違い](../docs/ai-runtime-configuration.md#フックの編集先)を参照。
 
-- `PreToolUse` / `PostToolUse`: 主に Bash ツールの安全ガード
-- `UserPromptSubmit`: 一次ソース確認・方針検証リマインド
-- `SessionStart`: ルール・スキル・環境状態の表示
+- `PreToolUse` / `PostToolUse` では、ツールの実行前後にコマンドや変更内容を検査する。
+- `UserPromptSubmit` では、実装依頼に対して Simple Engineering の必須ルールを表示する。
+- `SessionStart` では、ルール、スキル、プロジェクトの状態を表示する。
 
 hook は補助的な安全機構であり、完全な enforcement 境界ではない。`apply_patch` など一部編集系は hook 側でも検知するが、最終的には `codex/global_AGENTS.md` の指示とテスト・レビューで補完する。
 

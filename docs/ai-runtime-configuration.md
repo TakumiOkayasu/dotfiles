@@ -1,5 +1,29 @@
 # Claude CodeとCodexの設定
 
+## フックの編集先
+
+両方で同じ処理をするフックは `common/hooks/` で編集する。
+`install.sh` は `scripts/generate-ai-assets.py` で各環境のフックを生成し、設定先の `hooks/` に1ファイルずつリンクする。
+共有ファイルと同名のファイルを `claude/hooks/` や `codex/hooks/` に置くと、生成時にエラーになる。
+
+| 処理 | Claude Code | Codex |
+| --- | --- | --- |
+| フックの呼び出し | `settings.json` から直接実行 | `config.toml` から主に `hook-dispatcher.sh` を経由 |
+| 管理者権限と秘密情報の検査 | 違反時は終了コード2。秘密情報の警告は標準出力 | 同じ検査で終了コード2。警告は標準エラー出力 |
+| セッション開始 | DockerとGitの状態は該当時に各1回表示。一次ソースの確認も1回表示 | 同左 |
+| 実装依頼 | `primary-source-check.sh` で確認事項を表示 | `rules-inject.sh` で必須ルールを表示 |
+| mainでのコード変更 | 警告 | 拒否 |
+| 言語イメージのタグ | バージョン番号の指定を拒否 | `latest` や `slim` などの未固定タグを拒否 |
+
+Codexでは配置済みの `${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh` を使う。
+リポジトリ内の `codex/hooks/` だけでは共有フックが揃わない。
+Bash実行前に `admin-command-block.sh` か `secret-leak-check.sh` が欠けている場合、実行できない場合、異常終了した場合は、終了コード2で停止する。
+旧 `~/.codex/hooks/primary-source-check.sh` を独自に登録した場合は、再配置前に登録を見直す。
+
+同名でも許可条件や入力形式が異なるフックは各環境のディレクトリに残す。
+例えば、Codexの `env-file-protect.sh` は `Write` と `apply_patch` も検査する。
+セッションの保存と復元も、記録形式や読み込む範囲が異なるため分けている。
+
 ## Claude Code
 
 `install.sh` は tracked な `claude/` と `common/` から Claude 用 view を `.generated/ai-assets/claude/` に生成・検証してから `~/.claude/` へリンクする。`global_CLAUDE.md` は `CLAUDE.md` にリネームされる。外部スキルは共通の一覧から配置する。
@@ -10,10 +34,13 @@
 | `common/rules/` | Claude配置とCodex変換で共有するルール |
 | `common/skills/` | Claude配置とCodex変換で共有するオンデマンド手順 |
 | `common/vendor/` | 両ランタイムに自動配置する外部スキルの取得先・固定版と共通アダプター |
+| `common/hooks/` | Claude CodeとCodexで共有するフック |
 | `claude/hooks/` | Claude固有の自動処理 |
 | `~/.claude/vendor/` | Claude 専用の外部スキル (vercel-labs/agent-skills) の取得先。`install.sh` が自動 clone し、SessionStart hook で更新 |
 
-共有するcommand/rule/skillは `common/` にだけ追加する。Claude固有の設定、hook、agentは `claude/` に追加する。未追跡ファイルは生成入力に含めない。
+共有するコマンド、ルール、スキル、フックは `common/` にだけ追加する。
+Claude固有の設定、フック、エージェントは `claude/` に追加する。
+未追跡ファイルは生成入力に含めない。
 
 ### セッションのチェックポイント
 
@@ -30,7 +57,7 @@
 | `global_AGENTS.md` | `~/.codex/AGENTS.md` にリネームして配置される Codex 常時指示 |
 | `SUBAGENTS.md` | `~/.codex/SUBAGENTS.md` に配置される subagent mechanics |
 | `config.toml.template` | 初回生成する `~/.codex/config.toml` の雛形。hook定義を含む |
-| `hooks/` | hook 実体スクリプト |
+| `codex/hooks/` | Codex固有のフックとイベントごとの呼び出し処理 |
 | `skills/` | Codex固有skillの正本だけを置く。共有skillと標準workflowはinstall時生成 |
 | `.generated/ai-assets/codex/rules/` | Git管理しない生成view。正本は `common/rules/` と生成script |
 

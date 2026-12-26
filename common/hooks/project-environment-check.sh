@@ -4,10 +4,6 @@
 # 責務:
 #   - Docker環境チェック（compose/Dockerfile検出、サービス状態）
 #   - Git状態チェック（ブランチ、未コミット、未push）
-#   - hookルール出力
-#
-# 配置先: codex-config/hooks/project-environment-check.sh
-#         -> codex/hooks/project-environment-check.sh (symlink)
 
 # set -e を使わない（exit 1 = hookエラー = 許可扱いリスク）
 
@@ -106,15 +102,3 @@ if [ -d ".git" ]; then
     fi
     echo ""
 fi
-
-# ═══════════════════════════════════════════════════════════════
-# hookルール出力（補助ガード）
-# ═══════════════════════════════════════════════════════════════
-
-echo "🚫 補助ガード:"
-echo "  • hook は完全な安全境界ではなく補助機構"
-echo "  • 素のランタイム直接実行は project runner / container を優先"
-echo "  • git commit/push はユーザーが実行"
-echo "  • sudo/admin権限は使わない"
-echo "  • mainブランチ編集は作業ブランチを作成"
-echo ""
