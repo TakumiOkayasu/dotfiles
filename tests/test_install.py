@@ -27,6 +27,7 @@ ZSHRC = INSTALL_SH.parent / "config" / "shell" / "zsh" / "zshrc"
 ZPROFILE = INSTALL_SH.parent / "config" / "shell" / "zsh" / "zprofile"
 MACOS_ZPROFILE = INSTALL_SH.parent / "config" / "shell" / "zsh" / "macos.zprofile"
 GITCONFIG_COMMON = INSTALL_SH.parent / "config" / "git" / ".gitconfig.common"
+HOST_GIT_VARIANT = "private" if sys.platform == "darwin" else "work"
 REPO_ROOT = INSTALL_SH.parent
 GENERATED_CODEX = REPO_ROOT / ".generated" / "ai-assets" / "codex"
 RULES_ENFORCE_PY = REPO_ROOT / "common" / "hooks" / "rules-enforce.py"
@@ -2801,29 +2802,7 @@ class TestFreshInstallationReadback:
         self, installed_home: Path
     ) -> None:
         """~/.gitconfig は common + variant を結合した実体ファイルで、~/.gitconfig.common に依存しない"""
-        home = installed_home
-
-        gitconfig = home / ".gitconfig"
-        assert gitconfig.is_file()
-        assert not gitconfig.is_symlink()
-        git_dir = REPO_ROOT / "config" / "git"
-        assert gitconfig.read_text(encoding="utf-8") == (
-            (git_dir / ".gitconfig.common").read_text(encoding="utf-8")
-            + (git_dir / ".gitconfig.work").read_text(encoding="utf-8")
-        )
-        assert not (home / ".gitconfig.common").exists()
-
-        def git_get(key: str) -> str:
-            return subprocess.run(
-                ["git", "config", "--file", str(gitconfig), "--get", key],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=True,
-            ).stdout.strip()
-
-        assert git_get("alias.s") == "status"
-        assert git_get("user.email") == "t.okayasu@twb.jp"
+        _assert_gitconfig(installed_home, HOST_GIT_VARIANT)
 
     def test_install_creates_direct_vim_symlink(
         self, installed_home: Path
@@ -2960,17 +2939,7 @@ class TestFreshInstallationReadback:
 
     def test_install_creates_xdg_gitignore(self, installed_home: Path) -> None:
         """install 後 ~/.config/git/ignore が base+variant マージの実体ファイル"""
-        home = installed_home
-
-        ignore = home / ".config" / "git" / "ignore"
-        assert ignore.is_file()
-        assert not ignore.is_symlink()
-
-        content = ignore.read_text()
-        # base (.gitignore.common) 由来
-        assert ".DS_Store" in content
-        # variant (.gitignore.work / .private) が結合されていること
-        assert ("**/.codex/" in content) or ("Private-specific" in content)
+        _assert_gitignore(installed_home, HOST_GIT_VARIANT)
 
     def test_install_creates_xdg_gitattributes_symlink(
         self, installed_home: Path
@@ -3959,12 +3928,77 @@ class TestVendorUninstall:
 
 
 # ---------------------------------------------------------------------------
-# git グローバル設定 (ignore / attributes) の XDG 配置
+# Git の環境別設定と XDG 配置
 # ---------------------------------------------------------------------------
 
 
+def _assert_merged_git_file(target: Path, stem: str, variant: str) -> None:
+    sources = REPO_ROOT / "config/git"
+    assert target.is_file() and not target.is_symlink()
+    assert target.read_bytes() == (
+        (sources / f".{stem}.common").read_bytes()
+        + (sources / f".{stem}.{variant}").read_bytes()
+    )
+
+
+def _assert_gitconfig(home: Path, variant: str) -> None:
+    config = home / ".gitconfig"
+    _assert_merged_git_file(config, "gitconfig", variant)
+    assert not os.path.lexists(home / ".gitconfig.common")
+
+    def git_get(path: Path, key: str) -> str:
+        return subprocess.run(
+            ["git", "config", "--file", str(path), "--get", key],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout.strip()
+
+    assert git_get(config, "alias.s") == "status"
+    email = git_get(config, "user.email")
+    work_email = "t.okayasu@twb.jp"
+    if variant == "work":
+        assert email == work_email
+    else:
+        assert email and email != work_email
+        assert email == git_get(REPO_ROOT / "config/git/.gitconfig.private", "user.email")
+
+
+def _assert_gitignore(home: Path, variant: str) -> None:
+    ignore = home / ".config/git/ignore"
+    _assert_merged_git_file(ignore, "gitignore", variant)
+    rules = ignore.read_text(encoding="utf-8").splitlines()
+    assert ".DS_Store" in rules
+    assert ("**/.codex/" in rules) == (variant == "work")
+
+
 class TestGitInstall:
-    """~/.config/git/ 配下への gitignore / gitattributes 配置テスト"""
+    """環境別の Git 設定、バックアップ、アンインストールを検証する。"""
+
+    @pytest.mark.parametrize(
+        ("platform", "variant"), [("macos", "private"), ("linux", "work"), ("wsl", "work")],
+    )
+    def test_force_mode_installs_git_settings_for_platform(
+        self, tmp_path: Path, platform: str, variant: str,
+    ) -> None:
+        result = run_installer_functions(
+            tmp_path,
+            f"detect_platform() {{ echo {platform}; }}\n"
+            "_apply_force_mode_defaults\n"
+            'run_selected_operation "$GIT_SELECTED" install_git_settings',
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        home = tmp_path / "home"
+        _assert_gitconfig(home, variant)
+        _assert_gitignore(home, variant)
+
+        # 共通設定でも .codex/ は除外されるため、仕事用だけの AGENTS.md で区別する。
+        env = {"HOME": str(home), "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+        ignored = subprocess.run(
+            ["git", "check-ignore", "--", ".DS_Store", "AGENTS.md", ".gitmodules"],
+            cwd=tmp_path, env=env, capture_output=True, text=True, check=True, timeout=10,
+        )
+        expected = [".DS_Store", "AGENTS.md"] if variant == "work" else [".DS_Store"]
+        assert ignored.stdout.splitlines() == expected
 
     def test_install_preserves_existing_gitignore_backup(self, tmp_path: Path) -> None:
         """既存 ~/.config/git/ignore.bak は install 時に上書きしない"""
