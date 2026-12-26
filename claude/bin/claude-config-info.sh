@@ -2,7 +2,7 @@
 # claude-config-info.sh - Claude Code 設定情報を出力するユーティリティ
 set -eu
 
-bin=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+bin=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
 # install.sh は共通 CLI を同じ bin に配置する。リポジトリ内では正本を使う。
 if [ ! -f "$bin/config-info.py" ] && [ ! -L "$0" ]; then
     bin="$bin/../../common/bin"
