@@ -105,25 +105,6 @@ def test_global_output_style_limits_workflow_to_applicable_tasks() -> None:
         assert "未承認の破壊的" in content, path
 
 
-def test_uninstall_before_install_returns_zero(tmp_path: Path) -> None:
-    """A clean HOME is already in the desired uninstalled state."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = {**os.environ, "HOME": str(home)}
-
-    result = subprocess.run(
-        ["sh", str(INSTALL_SH), "-u", "-f"],
-        check=False,
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_uninstall_preserves_unmanaged_symlinks(tmp_path: Path) -> None:
     """Uninstall may remove dotfiles-owned links, never unrelated HOME links."""
     home = tmp_path / "home"

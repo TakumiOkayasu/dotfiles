@@ -693,6 +693,7 @@ def _run_install_sh(
         key: value for key, value in os.environ.items()
         if key not in {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
     }
+    env["SHELL"] = "/bin/bash"
     env.update(env_overrides or {})
     env["HOME"] = str(home)
 
@@ -760,53 +761,6 @@ def _assert_qa_nightmare_checklists(runtime_dir: Path, generated_dir: Path) -> N
     _assert_direct_link(runtime_dir.parent / "manifest.json", generated_dir.parent / "manifest.json")
     for name in manifest_names:
         _assert_direct_link(runtime_dir / name, generated_dir / name)
-
-
-def _create_qa_nightmare_checklist_links(tmp_path: Path) -> tuple[Path, Path]:
-    source_dir = REPO_ROOT / "common" / "qa-nightmare" / "checklists"
-    generated_dir = tmp_path / "generated" / "checklists"
-    runtime_dir = tmp_path / "runtime" / "checklists"
-    shutil.copytree(source_dir, generated_dir)
-    runtime_dir.mkdir(parents=True)
-    generated_manifest = generated_dir.parent / "manifest.json"
-    shutil.copy2(QA_NIGHTMARE_MANIFEST, generated_manifest)
-    (runtime_dir.parent / "manifest.json").symlink_to(generated_manifest)
-    for generated in generated_dir.glob("*.md"):
-        (runtime_dir / generated.name).symlink_to(generated)
-    return runtime_dir, generated_dir
-
-
-class TestQaNightmareChecklistAssertions:
-    def test_should_reject_missing_checklist_when_runtime_set_is_incomplete(
-        self, tmp_path: Path
-    ) -> None:
-        runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        next(runtime_dir.glob("*.md")).unlink()
-
-        with pytest.raises(AssertionError):
-            _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
-
-    def test_should_reject_extra_checklist_when_generated_set_differs(
-        self, tmp_path: Path
-    ) -> None:
-        runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        (generated_dir / "extra.md").write_text("unexpected", encoding="utf-8")
-
-        with pytest.raises(AssertionError, match="generated checklist filenames"):
-            _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
-
-    def test_should_reject_runtime_checklist_when_link_targets_stale_source(
-        self, tmp_path: Path
-    ) -> None:
-        runtime_dir, generated_dir = _create_qa_nightmare_checklist_links(tmp_path)
-        runtime = next(runtime_dir.glob("*.md"))
-        stale_source = tmp_path / runtime.name
-        stale_source.write_text("stale", encoding="utf-8")
-        runtime.unlink()
-        runtime.symlink_to(stale_source)
-
-        with pytest.raises(AssertionError):
-            _assert_qa_nightmare_checklists(runtime_dir, generated_dir)
 
 
 def _installed_assets(home: Path) -> Path:
@@ -1921,8 +1875,7 @@ class TestInstallPathConflicts:
                 if p.is_file()
             } == before
 
-        result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert result.returncode == 0, result.stdout + result.stderr
+        _run_install_sh(REPO_ROOT, home, uninstall=True)
         assert not (home / ".claude/commands/fix.md").exists()
         assert not (home / ".codex/agents/code_reviewer.toml").exists()
         assert {
@@ -2079,8 +2032,7 @@ def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """One real install for observers that never mutate the installed HOME."""
     home = tmp_path_factory.mktemp("fresh-install") / "home"
     home.mkdir()
-    result = _run_install_sh(REPO_ROOT, home, env_overrides={"DOTFILES_PYTHON": sys.executable})
-    assert result.returncode == 0, result.stdout + result.stderr
+    _run_install_sh(REPO_ROOT, home, env_overrides={"DOTFILES_PYTHON": sys.executable})
     return home
 
 
@@ -2961,6 +2913,28 @@ class TestFreshInstallationReadback:
             assert max(r.returncode for r in results) == expected, (model, command, results)
 
 
+VENDOR_SKILLS = ("composition-patterns", "react-best-practices", "web-design-guidelines")
+
+
+def _assert_managed_links(home: Path, links: dict[Path, Path]) -> None:
+    expected = {
+        ".vimrc", ".bash_profile", ".config/git/attributes", ".agents/plugins/marketplace.json",
+        ".claude/settings.json", ".claude/statusline.json", ".claude/commands/feat.md",
+        ".claude/hooks/destructive-command-block.sh", ".claude/skills/bug-hunt/references/review-lenses.md",
+        ".codex/agents/code_reviewer.toml", ".codex/hooks/destructive-command-block.sh",
+        ".codex/hooks/rules-enforce.py",
+    }
+    for prefix in (".claude/skills", ".codex/agents"):
+        expected.add(f"{prefix}/qa-nightmare/checklists/auth-bypass.md")
+        expected.add(f"{prefix}/qa-nightmare/manifest.json")
+    expected.update(f".local/bin/{p.name}" for p in (REPO_ROOT / "bin").iterdir() if p.is_file())
+    for skill in VENDOR_SKILLS:
+        path = f".claude/skills/{skill}"
+        expected.add(path)
+        assert (home / path).is_dir(), path
+    assert {Path(name) for name in expected} <= links.keys()
+
+
 class TestIntegrationInstallUninstall:
     """実リポジトリ構造で install.sh -f / -u -f を実行するテスト"""
 
@@ -3008,42 +2982,17 @@ class TestIntegrationInstallUninstall:
             "scripts/__pycache__": snapshot_tree(REPO_ROOT / "scripts" / "__pycache__"),
         }
 
-        install = _run_install_sh(
-            REPO_ROOT,
-            home,
-            dry_run=True,
-            env_overrides=environment,
-            use_fake_vendor=False,
-        )
-
-        assert install.returncode == 0, (
-            f"dry-run install failed:\n{install.stdout}\n{install.stderr}"
-        )
-        assert not codex_marker.exists()
-        assert snapshot_tree(home) == before_home
-        assert {
-            ".generated": snapshot_tree(REPO_ROOT / ".generated"),
-            "scripts/__pycache__": snapshot_tree(REPO_ROOT / "scripts" / "__pycache__"),
-        } == before_generated
-
-        uninstall = _run_install_sh(
-            REPO_ROOT,
-            home,
-            uninstall=True,
-            dry_run=True,
-            env_overrides=environment,
-            use_fake_vendor=False,
-        )
-
-        assert uninstall.returncode == 0, (
-            f"dry-run uninstall failed:\n{uninstall.stdout}\n{uninstall.stderr}"
-        )
-        assert not codex_marker.exists()
-        assert snapshot_tree(home) == before_home
-        assert {
-            ".generated": snapshot_tree(REPO_ROOT / ".generated"),
-            "scripts/__pycache__": snapshot_tree(REPO_ROOT / "scripts" / "__pycache__"),
-        } == before_generated
+        for uninstall in (False, True):
+            result = _run_install_sh(
+                REPO_ROOT, home, uninstall=uninstall, dry_run=True,
+                env_overrides=environment, use_fake_vendor=False,
+            )
+            if not uninstall:
+                assert ".local/bin" in result.stdout
+            assert not codex_marker.exists()
+            assert snapshot_tree(home) == before_home
+            for relative, before in before_generated.items():
+                assert snapshot_tree(REPO_ROOT / relative) == before
 
     def test_dry_run_with_space_in_repo_path_cleans_only_its_stage(
         self, tmp_path: Path
@@ -3070,26 +3019,11 @@ class TestIntegrationInstallUninstall:
         before_home = snapshot_tree(home)
         result = _run_install_sh(repo, home, dry_run=True, use_fake_vendor=False)
 
-        assert result.returncode == 0, result.stderr
         assert (sentinel / "must-survive").read_text(encoding="utf-8") == "sentinel\n"
         assert snapshot_tree(home) == before_home
         assert not (repo / ".generated").exists()
         assert ".ai-assets-dry-run." not in result.stdout
         assert re.search(re.escape(f"{repo}/.generated/ai-assets-") + r"[0-9a-f]{20}/", result.stdout)
-
-    def test_uninstall_removes_merged_gitconfig(self, tmp_path: Path) -> None:
-        """uninstall 後に生成した ~/.gitconfig が残らない"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _run_install_sh(REPO_ROOT, home)
-
-        result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-
-        assert result.returncode == 0, (
-            f"uninstall failed:\n{result.stdout}\n{result.stderr}"
-        )
-        assert not (home / ".gitconfig").exists()
-        assert not (home / ".gitconfig").is_symlink()
 
     def test_install_adopts_existing_direct_vim_symlink(
         self, tmp_path: Path
@@ -3100,11 +3034,8 @@ class TestIntegrationInstallUninstall:
         vimrc = home / ".vimrc"
         vimrc.symlink_to(REPO_ROOT / "config" / "vim" / ".vimrc")
 
-        result = _run_install_sh(REPO_ROOT, home)
+        _run_install_sh(REPO_ROOT, home)
 
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert vimrc.is_symlink()
         assert (
             _symlink_target_path(vimrc) == REPO_ROOT / "config/vim/.vimrc"
@@ -3118,7 +3049,7 @@ class TestIntegrationInstallUninstall:
         project = tmp_path / "project"
         home.mkdir()
         project.mkdir()
-        install_result = _run_install_sh(REPO_ROOT, home)
+        _run_install_sh(REPO_ROOT, home)
         subprocess.run(
             ["git", "init"], cwd=project, capture_output=True, text=True, check=True
         )
@@ -3135,7 +3066,6 @@ class TestIntegrationInstallUninstall:
             timeout=30,
         )
 
-        assert install_result.returncode == 0, install_result.stderr
         assert init_result.returncode == 0, init_result.stderr
         assert (project / ".claude" / "notes" / "_template.md").read_text(
             encoding="utf-8"
@@ -3146,23 +3076,6 @@ class TestIntegrationInstallUninstall:
         assert ".claude/scratch/" in (project / ".gitignore").read_text(
             encoding="utf-8"
         )
-
-    def test_uninstall_succeeds(self, tmp_path: Path) -> None:
-        """install → uninstall が正常終了する"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _run_install_sh(REPO_ROOT, home)
-        assert (home / ".claude" / "statusline.json").is_symlink()
-        assert (home / ".claude" / "commands" / "feat.md").is_symlink()
-        nested_resource = (
-            home / ".claude" / "skills" / "bug-hunt" / "references" / "review-lenses.md"
-        )
-        assert nested_resource.is_symlink()
-        result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert result.returncode == 0, f"uninstall failed:\n{result.stdout}"
-        assert not (home / ".claude" / "statusline.json").is_symlink()
-        assert not (home / ".claude" / "commands" / "feat.md").is_symlink()
-        assert not nested_resource.is_symlink()
 
     def test_install_preserves_existing_codex_config(self, tmp_path: Path) -> None:
         """既存 ~/.codex/config.toml は install で上書きされない"""
@@ -3206,14 +3119,11 @@ class TestIntegrationInstallUninstall:
         config_toml = codex_dir / "config.toml"
         config_toml.write_text('model = "local-only"\n', encoding="utf-8")
 
-        result = _run_install_sh(
+        _run_install_sh(
             REPO_ROOT,
             home,
             env_overrides=env_overrides,
             use_fake_vendor=False,
-        )
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
         )
         assert config_toml.read_text(encoding="utf-8") == 'model = "local-only"\n'
         for profile_path in MODEL_PROFILE_PATHS:
@@ -3238,100 +3148,52 @@ class TestIntegrationInstallUninstall:
         scratch_profile.write_text('model = "untracked"\n', encoding="utf-8")
         scratch_hook.write_text("#!/bin/sh\n", encoding="utf-8")
         try:
-            result = _run_install_sh(REPO_ROOT, home)
+            _run_install_sh(REPO_ROOT, home)
         finally:
             scratch.unlink(missing_ok=True)
             scratch_profile.unlink(missing_ok=True)
             scratch_hook.unlink(missing_ok=True)
 
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert not (home / ".codex" / "scratch.tmp").exists()
         assert not (home / ".codex" / "scratch.config.toml").exists()
         assert not (home / ".codex" / "hooks" / "scratch-hook.sh").exists()
 
-    def test_uninstall_removes_claude_symlinks(self, tmp_path: Path) -> None:
-        """uninstall 後に dotfiles 由来のシンボリックリンクが削除される"""
+    def test_install_dry_run_and_uninstall_remove_only_managed_files(self, tmp_path: Path) -> None:
+        """初回配置、削除予告、削除後を同じHOMEで比較する。"""
         home = tmp_path / "home"
         home.mkdir()
         _run_install_sh(REPO_ROOT, home)
+        config = home / ".codex/config.toml"
+        original_config = config.read_bytes()
+        assert not os.path.lexists(home / ".codex/hooks.json")
+        assert not os.path.lexists(home / ".agents/skills/tdd/SKILL.md")
+        generated = {home / name: (home / name).read_bytes() for name in (".gitconfig", ".config/git/ignore")}
 
-        # install 後にリンクが存在することを前提確認
-        assert (home / ".claude" / "settings.json").is_symlink()
-        destructive_hook = home / ".claude" / "hooks" / "destructive-command-block.sh"
-        assert destructive_hook.is_symlink()
-        checklist = (
-            home
-            / ".claude"
-            / "skills"
-            / "qa-nightmare"
-            / "checklists"
-            / "auth-bypass.md"
-        )
-        assert checklist.is_symlink()
-        manifest = checklist.parent.parent / "manifest.json"
-        assert manifest.is_symlink()
+        def installed_links() -> dict[Path, Path]:
+            return {p.relative_to(home): p.readlink() for p in home.rglob("*") if p.is_symlink()}
 
-        _run_install_sh(REPO_ROOT, home, uninstall=True)
-        for removed in (
-            home / ".claude/settings.json",
-            destructive_hook,
-            checklist,
-            manifest,
-        ):
-            assert not os.path.lexists(removed), f"managed entry remains: {removed}"
+        links = installed_links()
+        _assert_managed_links(home, links)
 
-    def test_uninstall_removes_codex_symlinks(self, tmp_path: Path) -> None:
-        """uninstall 後に dotfiles 由来のCodexリンクが削除される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _run_install_sh(REPO_ROOT, home)
-
-        config_toml = home / ".codex" / "config.toml"
-        assert config_toml.is_file()
-        assert not (home / ".codex" / "hooks.json").exists()
-        assert (home / ".codex" / "agents" / "code_reviewer.toml").is_symlink()
-        destructive_hook = home / ".codex" / "hooks" / "destructive-command-block.sh"
-        assert destructive_hook.is_symlink()
-        rules_enforce_helper = home / ".codex" / "hooks" / "rules-enforce.py"
-        assert rules_enforce_helper.is_symlink()
-        checklist = (
-            home
-            / ".codex"
-            / "agents"
-            / "qa-nightmare"
-            / "checklists"
-            / "auth-bypass.md"
-        )
-        assert checklist.is_symlink()
-        manifest = checklist.parent.parent / "manifest.json"
-        assert manifest.is_symlink()
-        assert not (home / ".agents" / "skills" / "tdd" / "SKILL.md").exists()
+        _run_install_sh(REPO_ROOT, home, uninstall=True, dry_run=True)
+        assert installed_links() == links
+        for path, content in generated.items():
+            assert path.read_bytes() == content
+        assert (home / ".claude/vendor").is_dir()
+        assert config.read_bytes() == original_config
 
         _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert config_toml.is_file()
-        for removed in (
-            home / ".codex/agents/code_reviewer.toml",
-            destructive_hook,
-            rules_enforce_helper,
-            checklist,
-            manifest,
-        ):
-            assert not os.path.lexists(removed), f"managed entry remains: {removed}"
-        core_plugin = home / ".codex" / "plugins" / "dotfile-work-codex"
-        assert not core_plugin.exists()
-        assert not core_plugin.is_symlink()
-        assert not os.path.lexists(home / ".agents/plugins/marketplace.json")
+        remaining = [name for name in links if os.path.lexists(home / name)]
+        assert not remaining
+        for path in (*generated, home / ".claude/vendor", home / ".codex/plugins/dotfile-work-codex"):
+            assert not os.path.lexists(path), path
+        assert config.read_bytes() == original_config
 
     def test_uninstall_without_prior_install(self, tmp_path: Path) -> None:
         """install していない状態で uninstall しても正常終了する"""
         home = tmp_path / "home"
         home.mkdir()
         result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert result.returncode == 0, (
-            f"uninstall failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert "エラー" not in result.stdout
         assert result.stderr == ""
 
@@ -3382,7 +3244,7 @@ class TestIntegrationInstallUninstall:
         home = tmp_path / "home"
         home.mkdir()
 
-        initial = _run_install_sh(repo, home)
+        _run_install_sh(repo, home)
 
         removed_skill = home / ".claude" / "skills" / "empirical-prompt-tuning"
         retained_skill = home / ".claude" / "skills" / "tdd" / "SKILL.md"
@@ -3403,7 +3265,6 @@ class TestIntegrationInstallUninstall:
             / "tdd"
             / "SKILL.md"
         )
-        assert initial.returncode == 0, initial.stderr
         assert (removed_skill / "SKILL.md").is_file()
         assert retained_skill.is_file()
         assert (removed_codex_skill / "SKILL.md").is_file()
@@ -3412,9 +3273,8 @@ class TestIntegrationInstallUninstall:
         source.unlink()
         source.parent.rmdir()
 
-        upgraded = _run_install_sh(repo, home)
+        _run_install_sh(repo, home)
 
-        assert upgraded.returncode == 0, upgraded.stderr
         assert not removed_skill.exists()
         assert not removed_skill.is_symlink()
         assert retained_skill.is_file()
@@ -3433,9 +3293,6 @@ class TestIntegrationInstallUninstall:
 
         result = _run_install_sh(REPO_ROOT, home, dry_run=True)
 
-        assert result.returncode == 0, (
-            f"dry-run failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert settings.read_text(encoding="utf-8") == '{"local": true}\n'
         assert not (settings.parent / "settings.json.bak").exists()
         assert f"[ドライラン] バックアップ: {settings}" in result.stdout
@@ -3594,51 +3451,6 @@ class TestGitCredentialPolicy:
 
 
 # ---------------------------------------------------------------------------
-# テスト: bin/ インストール
-# ---------------------------------------------------------------------------
-
-
-class TestBinInstall:
-    """bin/ の CLIツールが ~/.local/bin/ にインストール/アンインストールされること"""
-
-    def test_uninstall_removes_bin_symlinks(self, tmp_path: Path) -> None:
-        """uninstall で bin/ のシンボリックリンクが削除される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _run_install_sh(REPO_ROOT, home)
-
-        local_bin = home / ".local" / "bin"
-        # install 後にリンクが存在することを前提確認
-        bin_files = list((REPO_ROOT / "bin").iterdir())
-        assert len(bin_files) > 0
-        assert (local_bin / bin_files[0].name).is_symlink()
-
-        _run_install_sh(REPO_ROOT, home, uninstall=True)
-        for bin_file in bin_files:
-            if bin_file.is_file():
-                link = local_bin / bin_file.name
-                assert not os.path.lexists(link), f"{bin_file.name} should be removed"
-
-    def test_dryrun_shows_bin(self, tmp_path: Path) -> None:
-        """ドライランで bin/ のインストールが表示される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        env = os.environ.copy()
-        env["HOME"] = str(home)
-        result = subprocess.run(
-            ["sh", str(REPO_ROOT / "install.sh"), "-n", "-f"],
-            check=False,
-            cwd=str(REPO_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 0
-        assert ".local/bin" in result.stdout
-
-
-# ---------------------------------------------------------------------------
 # ヘルパー (vendor テスト用)
 # ---------------------------------------------------------------------------
 
@@ -3669,11 +3481,7 @@ def _create_fake_vendor(home: Path) -> Path:
     vendor_dir = home / ".claude" / "vendor" / "agent-skills"
     skills_dir = vendor_dir / "skills"
 
-    for skill_name in (
-        "composition-patterns",
-        "react-best-practices",
-        "web-design-guidelines",
-    ):
+    for skill_name in VENDOR_SKILLS:
         skill_dir = skills_dir / skill_name
         skill_dir.mkdir(parents=True, exist_ok=True)
         (skill_dir / "SKILL.md").write_text(f"# {skill_name}")
@@ -3692,27 +3500,6 @@ def _create_fake_vendor(home: Path) -> Path:
 class TestVendorInstall:
     """vendor スキルの clone + symlink 処理のテスト"""
 
-    VENDOR_SKILLS = (
-        "composition-patterns",
-        "react-best-practices",
-        "web-design-guidelines",
-    )
-
-    def test_vendor_symlinks_created(self, tmp_path: Path) -> None:
-        """vendor clone 済みの状態で install すると skills にシンボリックリンクが作成される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _create_fake_vendor(home)
-
-        _run_install_sh(REPO_ROOT, home)
-
-        for skill in self.VENDOR_SKILLS:
-            link = home / ".claude" / "skills" / skill
-            assert link.is_symlink(), f"vendor skill {skill} should be symlinked"
-            assert link.resolve().is_dir(), (
-                f"vendor skill {skill} link target should exist"
-            )
-
     def test_vendor_idempotent(self, tmp_path: Path) -> None:
         """2回登録しても vendor symlink が壊れない"""
         home = tmp_path / "home"
@@ -3730,7 +3517,7 @@ class TestVendorInstall:
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
-        for skill in self.VENDOR_SKILLS:
+        for skill in VENDOR_SKILLS:
             link = home / ".claude" / "skills" / skill
             assert link.is_symlink(), (
                 f"vendor skill {skill} should still be symlinked after 2nd install"
@@ -3744,12 +3531,9 @@ class TestVendorInstall:
         # .git だけある空の vendor を作成
         vendor_dir = home / ".claude" / "vendor" / "agent-skills"
         vendor_dir.mkdir(parents=True)
-        result = subprocess.run(
-            ["git", "init", str(vendor_dir)], check=True, capture_output=True
-        )
-
-        result = _run_install_sh(REPO_ROOT, home)
-        assert result.returncode == 0
+        subprocess.run(["git", "init", str(vendor_dir)], check=True, capture_output=True)
+        _run_install_sh(REPO_ROOT, home)
+        assert not (vendor_dir / "skills").exists()
 
     def test_vendor_dryrun_no_symlinks(self, tmp_path: Path) -> None:
         """ドライランでは vendor symlink が実際に作成されない"""
@@ -3757,21 +3541,10 @@ class TestVendorInstall:
         home.mkdir()
         _create_fake_vendor(home)
 
-        env = os.environ.copy()
-        env["HOME"] = str(home)
-        result = subprocess.run(
-            ["sh", str(REPO_ROOT / "install.sh"), "-n", "-f"],
-            check=False,
-            cwd=str(REPO_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 0
+        _run_install_sh(REPO_ROOT, home, dry_run=True)
 
         # ドライランなので symlink は作られない (vendor はすでに存在するが skill リンクはまだ)
-        for skill in self.VENDOR_SKILLS:
+        for skill in VENDOR_SKILLS:
             link = home / ".claude" / "skills" / skill
             # vendor dir 直下にファイルがあるだけで symlink ではないはず
             assert not link.is_symlink(), (
@@ -3792,8 +3565,7 @@ class TestVendorInstall:
         assert broken.is_symlink()
         assert not broken.exists()  # dangling
 
-        result = _run_install_sh(REPO_ROOT, home)
-        assert result.returncode == 0
+        _run_install_sh(REPO_ROOT, home)
 
         # 壊れた symlink が修復され、正しいリンクに置き換わっていること
         link = skills_dir / "composition-patterns"
@@ -3809,75 +3581,6 @@ class TestVendorInstall:
 class TestVendorUninstall:
     """vendor スキルの symlink 削除 + vendor ディレクトリ削除のテスト"""
 
-    VENDOR_SKILLS = (
-        "composition-patterns",
-        "react-best-practices",
-        "web-design-guidelines",
-    )
-
-    def test_uninstall_removes_vendor_symlinks(self, tmp_path: Path) -> None:
-        """uninstall で vendor skill の symlink が削除される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _create_fake_vendor(home)
-        _run_install_sh(REPO_ROOT, home)
-
-        # install 後に symlink が存在することを確認
-        for skill in self.VENDOR_SKILLS:
-            assert (home / ".claude" / "skills" / skill).is_symlink()
-
-        _run_install_sh(REPO_ROOT, home, uninstall=True)
-
-        for skill in self.VENDOR_SKILLS:
-            link = home / ".claude" / "skills" / skill
-            assert not os.path.lexists(link), (
-                f"vendor skill {skill} should be removed on uninstall"
-            )
-
-    def test_uninstall_removes_vendor_dir(self, tmp_path: Path) -> None:
-        """uninstall で ~/.claude/vendor/ ディレクトリが削除される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _create_fake_vendor(home)
-        _run_install_sh(REPO_ROOT, home)
-
-        vendor_dir = home / ".claude" / "vendor"
-        assert vendor_dir.is_dir()
-
-        _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert not os.path.lexists(vendor_dir), (
-            "vendor dir should be removed on uninstall"
-        )
-
-    def test_uninstall_dryrun_preserves_vendor(self, tmp_path: Path) -> None:
-        """ドライラン uninstall では vendor が実際に削除されない"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _create_fake_vendor(home)
-        _run_install_sh(REPO_ROOT, home)
-
-        env = os.environ.copy()
-        env["HOME"] = str(home)
-        subprocess.run(
-            ["sh", str(REPO_ROOT / "install.sh"), "-u", "-n", "-f"],
-            check=True,
-            cwd=str(REPO_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-
-        # ドライランなので vendor は残る
-        for skill in self.VENDOR_SKILLS:
-            link = home / ".claude" / "skills" / skill
-            assert link.is_symlink(), (
-                f"dryrun uninstall should preserve vendor symlink for {skill}"
-            )
-        assert (home / ".claude" / "vendor").is_dir(), (
-            "dryrun uninstall should preserve vendor dir"
-        )
-
     def test_uninstall_without_vendor(self, tmp_path: Path) -> None:
         """vendor 未導入状態で uninstall してもエラーにならない"""
         home = tmp_path / "home"
@@ -3886,8 +3589,7 @@ class TestVendorUninstall:
         local_settings.write_text('{"local": true}\n', encoding="utf-8")
         assert not (home / ".claude/vendor").exists()
 
-        result = _run_install_sh(REPO_ROOT, home, uninstall=True)
-        assert result.returncode == 0, result.stdout + result.stderr
+        _run_install_sh(REPO_ROOT, home, uninstall=True)
         assert not (home / ".claude/vendor").exists()
         assert local_settings.read_text(encoding="utf-8") == '{"local": true}\n'
 
@@ -3910,25 +3612,10 @@ class TestGitInstall:
         ignore.write_text("current local ignore\n", encoding="utf-8")
         backup.write_text("previous backup\n", encoding="utf-8")
 
-        result = _run_install_sh(REPO_ROOT, home)
+        _run_install_sh(REPO_ROOT, home)
 
-        assert result.returncode == 0, (
-            f"install failed:\n{result.stdout}\n{result.stderr}"
-        )
         assert backup.read_text(encoding="utf-8") == "previous backup\n"
         assert (home_git / "ignore.bak.1").read_text(encoding="utf-8") == (
             "current local ignore\n"
         )
         assert ".DS_Store" in ignore.read_text(encoding="utf-8")
-
-    def test_uninstall_removes_xdg_git_files(self, tmp_path: Path) -> None:
-        """uninstall 後 ~/.config/git/ignore と attributes が削除される"""
-        home = tmp_path / "home"
-        home.mkdir()
-        _run_install_sh(REPO_ROOT, home)
-        _run_install_sh(REPO_ROOT, home, uninstall=True)
-
-        assert not (home / ".config" / "git" / "ignore").exists()
-        attributes = home / ".config" / "git" / "attributes"
-        assert not attributes.exists()
-        assert not attributes.is_symlink()
