@@ -146,6 +146,17 @@ codex debug prompt-input ping
 - `codex/config.toml.template` ではなく `~/.codex/config.toml` が Codex の実行時設定であること
 - skill は plugin から利用可能で、`install.sh` が `~/.agents/skills/` に重複配置しないこと
 
+### セッション開始時の設定一覧
+
+`codex-config-info.sh` と `claude-config-info.sh` は、SessionStart で使う設定一覧を手動でも表示できる。`--hooks`、`--skills`、`--failures` で表示項目を選び、`--json` で JSON に変換する。項目を選ばなければ全項目が対象になる。
+
+```sh
+"${CODEX_HOME:-$HOME/.codex}/bin/codex-config-info.sh" --hooks --json
+"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/bin/claude-config-info.sh" --skills
+```
+
+Codex は設定先と作業ディレクトリの `.codex` から `config.toml` と旧形式の `hooks.json` を読み、作業ディレクトリの `.codex/hooks.local.json` も確認する。表示するのはファイルごとのコマンド登録で、実行の許可状態は Codex の `/hooks` で確認する。TOML の読み込みには Python 3.11 以上が必要で、旧版では警告して TOML だけを読み飛ばす。
+
 ### 使用量ステータスライン
 
 `bin/statusline-provider.py` は [Codex CLI 0.171.0 の公式サンプル](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/skills/src/assets/samples/create-statusline/assets/statusline.py)を基にした MCP provider。Python 3.10 以上が必要で、標準ライブラリだけを使う。
