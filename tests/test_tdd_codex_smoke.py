@@ -69,13 +69,30 @@ class TestSmokeRuntime:
         assert not (tmp_path / 'out').exists()
 
 class TestSmokeResults:
-    def test_io_setup_failure_preserves_completed_checks(self, tmp_path, monkeypatch):
-        auth = tmp_path / 'auth.json'
-        auth.write_text('{}')
+    @pytest.fixture(autouse=True)
+    def offline_preflight(self, monkeypatch):
         monkeypatch.setattr(smoke.review, 'latest_codex', lambda directory: ('unused', {'archive_sha256': 'synthetic-hash'}))
         monkeypatch.setattr(smoke.review, 'codex_output', lambda command: 'codex-cli synthetic')
         monkeypatch.setattr(smoke.review, 'codex_command', lambda executable: ['unused'])
         monkeypatch.setattr(smoke, 'boundary_preflight', lambda command: {'model_turns': 0})
+
+    def test_without_explicit_auth_skips_live_checks_and_returns_77(self, tmp_path, monkeypatch, capsys):
+        def unexpected(*args):
+            pytest.fail('model checks require explicit authentication')
+
+        monkeypatch.setattr(smoke, 'collect_live_checks', unexpected)
+        output = tmp_path / 'out'
+        monkeypatch.setattr(smoke.sys, 'argv', ['smoke_tdd_codex.py', '--output', str(output)])
+        assert smoke.main() == 77
+        report = json.loads((output / 'report.json').read_text())
+        assert json.loads(capsys.readouterr().out) == report
+        assert report['checks']['boundary_preflight']['status'] == 'passed'
+        for name in ('pipeline', 'process_failure', 'io_read_process_network', 'io_write'):
+            assert report['checks'][name]['status'] == 'skipped'
+
+    def test_io_setup_failure_preserves_completed_checks(self, tmp_path, monkeypatch):
+        auth = tmp_path / 'auth.json'
+        auth.write_text('{}')
         monkeypatch.setattr(smoke, 'pipeline', lambda output: {'ready_and_verify': True})
         monkeypatch.setattr(smoke, 'process_failure', lambda output: {'ready': False})
         def unavailable(*args):
