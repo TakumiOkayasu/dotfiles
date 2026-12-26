@@ -30,7 +30,7 @@ REPO_ROOT = INSTALL_SH.parent
 GENERATED_CLAUDE = REPO_ROOT / ".generated" / "ai-assets" / "claude"
 GENERATED_CODEX = REPO_ROOT / ".generated" / "ai-assets" / "codex"
 GENERATED_PLUGINS = REPO_ROOT / ".generated" / "ai-assets" / "plugins"
-RULES_ENFORCE_PY = REPO_ROOT / "codex" / "hooks" / "rules-enforce.py"
+RULES_ENFORCE_PY = REPO_ROOT / "common" / "hooks" / "rules-enforce.py"
 PERFORMANCE_PROFILE_SCRIPT = (
     REPO_ROOT / "scripts" / "apply-codex-performance-profile.py"
 )
@@ -1546,6 +1546,187 @@ class TestScriptCli:
 class TestRulesEnforceScanner:
     """rules scanner の検出順と関数境界を直接検証する"""
 
+    @staticmethod
+    def _git(repo: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+            cwd=repo, capture_output=True, check=True,
+        )
+
+    @pytest.mark.parametrize("state", ["tracked", "staged", "untracked", "initial"])
+    def test_reports_changed_code_without_source_text(self, tmp_path: Path, state: str) -> None:
+        self._git(tmp_path, "init", "-q")
+        code = tmp_path / "変更 file.py"
+        if state != "initial":
+            if state == "tracked":
+                code.write_text("print('legacy')\n")
+                self._git(tmp_path, "add", ".")
+            self._git(tmp_path, "commit", "--allow-empty", "-qm", "baseline")
+        with code.open("a") as stream:
+            stream.write("def synthetic_private_function():\n    print('synthetic-private-value')\n")
+            stream.write("    pass\n" * 45)
+        if state in ("staged", "initial"):
+            self._git(tmp_path, "add", ".")
+        result = subprocess.run(
+            [sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
+            input="{}", text=True, capture_output=True, timeout=10,
+        )
+        assert result.returncode == 2, result.stderr
+        first = 2 if state == "tracked" else 1
+        assert f"{code.name}:{first + 1}: Do not use print" in result.stderr
+        assert f"{code.name}:{first}: Function appears too long" in result.stderr
+        assert "synthetic" not in result.stderr + result.stdout
+        assert result.stderr.count("Do not use print") == 1
+
+    @pytest.mark.parametrize("edit", ["none", "staged", "unstaged"])
+    def test_rename_checks_only_new_lines_and_ignores_links(self, tmp_path: Path, edit: str) -> None:
+        self._git(tmp_path, "init", "-q")
+        (tmp_path / "old.py").write_text("print('previous violation')\nvalue = 1\n")
+        (tmp_path / "old-link.py").symlink_to(".env")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        self._git(tmp_path, "mv", "old.py", "new.py")
+        self._git(tmp_path, "mv", "old-link.py", "new-link.py")
+        (tmp_path / ".env").write_text("print('excluded-marker')\n")
+        if edit != "none":
+            with (tmp_path / "new.py").open("a") as stream:
+                stream.write("print('new')\n")
+            if edit == "staged":
+                self._git(tmp_path, "add", "new.py")
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        added = scanner["collect_added_lines"](tmp_path, scanner["changed_paths"](tmp_path))
+        assert [(line.path, line.line_no) for line in added] == ([] if edit == "none" else [("new.py", 3)])
+
+    def test_only_scannable_paths_reach_git_diff_and_file_reads(self, tmp_path: Path, monkeypatch) -> None:
+        self._git(tmp_path, "init", "-q")
+        eligible = tmp_path / "src.py"
+        blocked = [tmp_path / path for path in (".env.local.py", "data.txt", "vendor/file.py")]
+        for path in [eligible, *blocked]:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("baseline\n")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        eligible.write_text("value = 1\n")
+        blocked.extend([tmp_path / ".env", tmp_path / "record.env.js", tmp_path / "ignored.bin"])
+        for path in blocked:
+            path.write_text("print('excluded-marker')\n")
+        (tmp_path / "alias.py").symlink_to(blocked[0])
+        package = tmp_path / "package.json"
+        package.write_text('{"dependencies": {\n"package": "latest"\n}}\n')
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        run = subprocess.run
+        read = os.open
+        opened = set()
+
+        def observe_command(*args, **kwargs):
+            result = run(*args, **kwargs)
+            assert "excluded-marker" not in result.stdout
+            return result
+
+        def observe_file(path, flags, *args, **kwargs):
+            opened.add(Path(path))
+            return read(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", observe_command)
+        monkeypatch.setattr(os, "open", observe_file)
+        paths = scanner["changed_paths"](tmp_path)
+        added = scanner["collect_added_lines"](tmp_path, paths)
+        assert {line.path for line in added} == {eligible.name, package.name}
+        assert [v.path for v in scanner["scan_added_lines"](added)] == [package.name]
+        assert not scanner["scan_function_length"](tmp_path, paths)
+        assert opened == {eligible, package}
+
+    def test_untracked_file_replaced_by_a_link_is_not_read(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        target = tmp_path / "new.py"
+        target.touch()
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        paths = scanner["changed_paths"](tmp_path)
+        assert set(paths) == {"new.py"}
+        private = tmp_path / ".env"
+        private.write_text("print('excluded-marker')\n")
+        target.unlink()
+        target.symlink_to(private)
+        assert scanner["collect_added_lines"](tmp_path, paths) == []
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize("event,tool", [("Stop", ""), ("PostToolUse", "Edit"), ("PostToolUse", "Bash")])
+    def test_installed_checker_gives_the_same_diagnostics(
+        self, installed_home: Path, tmp_path: Path, runtime: str, event: str, tool: str,
+    ) -> None:
+        self._git(tmp_path, "init", "-q", "-b", "work")
+        app = tmp_path / "app.py"
+        app.write_text("print('synthetic-private-value')\n")
+        (tmp_path / ".env.secret.py").write_text("print('not inspected')\n")
+        commands = _installed_hook_commands(installed_home, runtime, event, tool)
+        command, = (c for c in commands if "rules-enforce.py" in c or "hook-dispatcher.sh" in c)
+
+        def run(prefix=""):
+            return _run_installed_hook(installed_home, tmp_path, prefix + command,
+                                       hook_event_name=event, tool_name=tool)
+
+        result = run()
+        assert result.returncode == 2
+        assert result.stderr.count("Do not use print") == 1
+        assert "app.py:1:" in result.stderr
+        assert "synthetic" not in result.stderr and ".env" not in result.stderr
+        result = run("export CODEX_RULES_ENFORCE_MODE=warn; ")
+        assert result.returncode == 0
+        assert "WARN" in result.stderr and "BLOCK" not in result.stderr
+        assert app.read_text() == "print('synthetic-private-value')\n"
+        app.write_text("value = 1\n")
+        assert run().returncode == 0
+
+    def test_tracked_paths_and_line_numbers_survive_git_formatting(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        self._git(tmp_path, "config", "color.ui", "always")
+        paths = ["a.js", 'b"quoted.js']
+        for name in paths:
+            (tmp_path / name).write_text("const value = 1;\n")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        for name in paths:
+            with (tmp_path / name).open("a") as stream:
+                stream.write("++x;\nconsole.log(x);\n")
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        lines = scanner["collect_added_lines"](tmp_path, scanner["changed_paths"](tmp_path))
+        assert [(line.path, line.line_no) for line in lines] == [(name, n) for name in paths for n in (2, 3)]
+
+    @pytest.mark.parametrize("broken", ["status", "diff"])
+    def test_git_errors_are_not_a_clean_scan(self, tmp_path: Path, monkeypatch, broken, capsys) -> None:
+        self._git(tmp_path, "init", "-q")
+        (tmp_path / "sample.py").write_text("value = 0\n")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        (tmp_path / "sample.py").write_text("value = 1\n")
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        run = scanner["run"]
+
+        def fail(cmd, cwd=None):
+            if broken in cmd:
+                return subprocess.CompletedProcess(cmd, 128, "", "private-marker")
+            return run(cmd, cwd)
+
+        main = scanner["main"]
+        monkeypatch.setitem(main.__globals__, "run", fail)
+        monkeypatch.setitem(main.__globals__, "read_json_stdin", lambda: {"cwd": str(tmp_path)})
+        assert main() == 2
+        err = capsys.readouterr().err
+        assert "Git" in err and "private-marker" not in err
+
+    def test_existing_dependency_change_is_checked_without_rescanning_legacy_lines(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        package = tmp_path / "package.json"
+        package.write_text(json.dumps({"dependencies": {"legacy": "*", "demo": "1.0.0"}}, indent=2))
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        package.write_text(package.read_text().replace("1.0.0", "latest"))
+        result = subprocess.run([sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
+                                input="{}", text=True, capture_output=True, timeout=10)
+        assert result.returncode == 2
+        assert "package.json:4:" in result.stderr
+        assert result.stderr.count("latest or wildcard") == 1
+
     def test_should_preserve_added_line_detection_order(self) -> None:
         scanner = runpy.run_path(str(RULES_ENFORCE_PY))
         added_line = scanner["AddedLine"]
@@ -2022,7 +2203,7 @@ class TestFreshInstallationReadback:
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
         for name in (
-            "rules-inject.sh", "rules-guard.sh", "rules-lib.sh",
+            "rules-inject.sh", "rules-guard.sh", "rules-lib.sh", "rules-enforce.py",
             "session-resume.sh", "session-start-reminder.sh", "pre-compact-backup.sh", "response-check.py",
             "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
             "project-environment-check.sh", "primary-source-reminder.sh", "command-guard.sh",
