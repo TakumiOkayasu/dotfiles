@@ -234,7 +234,13 @@ def assert_restricted_app_server(args):
         assert f'features.{feature}=false' in args
 
 
-def assert_blind_turn(turn, index):
+def assert_blind_turn(start, turn, index):
+    # Each runtime keeps its own model and effort settings for every role.
+    assert all({'model', 'effort', 'reasoningEffort'}.isdisjoint(r['params']) for r in (start, turn))
+    assert start['params']['ephemeral'] is True
+    assert start['params']['environments'] == []
+    assert start['params']['approvalPolicy'] == 'never'
+    assert start['params']['sandbox'] == 'read-only'
     params = turn['params']
     assert params['threadId'] == 'thread-safe'
     assert params['environments'] == []
@@ -274,45 +280,31 @@ class TestCodexCliAdapter:
             return resolver(directory)
         monkeypatch.setattr(review, 'latest_codex', resolve_once)
 
-        ready = review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('codex'))
+        bundle = setup(tmp_path)
+        ready = review.run(bundle, tmp_path / 'out', review.cli_worker('codex'))
 
         assert ready['procedural_status'] == 'ready'
+        assert ready['execution_boundary']['runtime'] == 'codex'
         assert len(resolutions) == 1 and not resolutions[0].exists()
-        assert review.verify(setup(tmp_path), tmp_path / 'out') == ready
+        assert review.verify(bundle, tmp_path / 'out') == ready
         entries = codex_entries(calls)
         commands = [entry for entry in entries if entry['kind'] == 'command']
         app_servers = [entry for entry in commands if entry['args'][0] == 'app-server']
         assert len(app_servers) == 10
         assert len({entry['pid'] for entry in app_servers}) == 10
-        for app_server in app_servers:
-            sent = [entry['message'] for entry in entries
-                    if entry['kind'] == 'sent' and entry['pid'] == app_server['pid']]
+        for index, app_server in enumerate(app_servers):
+            messages = [entry for entry in entries if entry['pid'] == app_server['pid']]
+            sent = [entry['message'] for entry in messages if entry['kind'] == 'sent']
             completion = next(index for index, message in enumerate(sent)
                               if message.get('method') == 'turn/completed')
             turn_reply = next(index for index, message in enumerate(sent)
                               if 'turn' in message.get('result', {}))
             assert completion < turn_reply
-        for entry in app_servers:
-            assert_restricted_app_server(entry['args'])
-
-    def test_codex_turn_payloads_are_blind_and_schema_constrained(self, tmp_path, codex_cli):
-        _, calls = codex_cli
-
-        ready = review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('codex'))
-
-        assert ready['procedural_status'] == 'ready'
-        requests = codex_requests(calls)
-        starts = [entry['request'] for entry in requests if entry['request']['method'] == 'thread/start']
-        turns = [entry['request'] for entry in requests if entry['request']['method'] == 'turn/start']
-        assert len(starts) == len(turns) == 10
-        # Each runtime keeps its own model and effort settings for every role.
-        assert all({'model', 'effort', 'reasoningEffort'}.isdisjoint(r['params']) for r in starts + turns)
-        assert all(start['params']['ephemeral'] is True for start in starts)
-        assert all(start['params']['environments'] == [] for start in starts)
-        assert all(start['params']['approvalPolicy'] == 'never' for start in starts)
-        assert all(start['params']['sandbox'] == 'read-only' for start in starts)
-        for index, turn in enumerate(turns):
-            assert_blind_turn(turn, index)
+            assert_restricted_app_server(app_server['args'])
+            requests = [entry['request'] for entry in messages if entry['kind'] == 'request']
+            start, = (request for request in requests if request['method'] == 'thread/start')
+            turn, = (request for request in requests if request['method'] == 'turn/start')
+            assert_blind_turn(start, turn, index)
 
     @pytest.mark.parametrize('mode', [
         'thread-missing-environments', 'thread-unsafe-environments',
@@ -412,7 +404,7 @@ class TestCodexCliAdapter:
         with pytest.raises(ValueError, match='timed out'):
             review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('codex'))
 
-        assert all(process.poll() is not None for process in processes)
+        assert processes and all(process.poll() is not None for process in processes)
         assert not (tmp_path / 'out/ready.json').exists()
 
     def test_large_turn_input_respects_phase_deadline_when_app_server_stops_reading(self, tmp_path, monkeypatch, codex_cli):
@@ -505,34 +497,23 @@ class TestCodexResponseSchema:
             assert field['type'] == ('integer' if name == 'schema_version' else 'string')
             assert review.response_schema(request)['properties'][name] == {'const': request[name]}
 
-    @pytest.mark.parametrize('phase, names', [
-        ('derive', ('id', 'given', 'when', 'then', 'failure')),
-        ('expectations', ('id', 'given', 'when', 'then', 'failure')),
-        ('integrate', ('id', 'given', 'when', 'then', 'failure')),
-    ])
-    @pytest.mark.parametrize(('text', 'valid'), [
-        ('', False), (' \t\n', False), ('observable outcome', True), ('  observable outcome  ', True),
-    ])
-    def test_contract_text_patterns_reject_only_blank_text(self, phase, names, text, valid):
-        fields = review.codex_response_schema(schema_request(phase))['properties']['items']['items']['properties']
-        assert all(bool(re.search(fields[name]['pattern'], text)) is valid for name in names)
-
-    @pytest.mark.parametrize(('text', 'valid'), [
-        ('', False), ('\n ', False), ('review rationale', True),
-    ])
-    def test_review_text_patterns_reject_only_blank_text(self, text, valid):
-        schema = review.codex_response_schema(schema_request('review'))
-        fields = schema['properties']['items']['items']['properties']
-        patterns = (fields['id']['pattern'], fields['detail']['pattern'], schema['properties']['rationale']['pattern'])
-        assert all(bool(re.search(pattern, text)) is valid for pattern in patterns)
-
-    @pytest.mark.parametrize(('text', 'valid'), [
-        ('', False), ('\t', False), ('preserves the original concern', True),
-    ])
-    def test_every_integrate_status_requires_nonblank_reason(self, text, valid):
-        choices = review.codex_response_schema(schema_request('integrate'))['properties']['dispositions']['items']['anyOf']
-        assert {choice['properties']['status']['enum'][0] for choice in choices} == {'accepted', 'rejected', 'deferred'}
-        assert all(bool(re.search(choice['properties']['reason']['pattern'], text)) is valid for choice in choices)
+    @pytest.mark.parametrize('phase', ['derive', 'expectations', 'review', 'integrate'])
+    def test_schema_requires_concrete_text_for_each_phase(self, phase):
+        schema = review.codex_response_schema(schema_request(phase))['properties']
+        fields = schema['items']['items']['properties']
+        if phase == 'review':
+            required = {'id': fields['id'], 'detail': fields['detail'], 'rationale': schema['rationale']}
+        else:
+            required = {name: fields[name] for name in ('id', 'given', 'when', 'then', 'failure')}
+        if phase == 'integrate':
+            choices = schema['dispositions']['items']['anyOf']
+            statuses = [choice['properties']['status']['enum'][0] for choice in choices]
+            assert sorted(statuses) == ['accepted', 'deferred', 'rejected']
+            for status, choice in zip(statuses, choices, strict=True):
+                required[status + ' reason'] = choice['properties']['reason']
+        for name, field in required.items():
+            for text in ('', '\t', '\n ', ' \t\n', 'observable outcome', '  observable outcome  '):
+                assert bool(re.search(field['pattern'], text)) == bool(text.strip()), (name, text)
 
     def test_codex_nonblank_patterns_do_not_leak_to_opaque_references_or_claude(self):
         codex_review = review.codex_response_schema(schema_request('review'))['properties']
@@ -611,26 +592,39 @@ class TestReviewPipeline:
 
     def test_blind_phases_then_complete_integration(self, tmp_path):
         worker = Worker()
-        result = review.run(setup(tmp_path), tmp_path / 'out', worker)
+        views = ['api', 'state', 'errors', 'dependencies', 'inputs']
+        bundle = setup(tmp_path)
+        result = review.run(bundle, tmp_path / 'out', worker, views=views)
         assert result['procedural_status'] == 'ready'
-        assert len(worker.inputs) == 10
-        for request in worker.inputs[:6]:
-            assert 'candidates' not in request and 'all_items' not in request
-            assert 'expectations' not in request
-        for request in worker.inputs[6:9]:
-            assert len(request['candidates']) == 3
-            assert len(request['expectations']) == 1
-        assert (tmp_path / 'out/ready.json').exists()
+        assert result['semantic_correctness'] == 'not-established'
+        assert review.verify(bundle, tmp_path / 'out') == result
+        assert [(request['phase'], request['view']) for request in worker.inputs] == [
+            (phase, view) for phase in ('derive', 'expectations', 'review') for view in views
+        ] + [('integrate', 'combined')]
+        for request in worker.inputs:
+            if request['phase'] in ('derive', 'expectations'):
+                assert {'candidates', 'all_items', 'expectations'}.isdisjoint(request)
+            elif request['phase'] == 'review':
+                assert [item['id'] for item in request['candidates']] == [f'derive:{view}:1' for view in views]
+                expected, = request['expectations']
+                assert expected['id'] == f"expectations:{request['view']}:1"
 
-    @pytest.mark.parametrize('fault', ['stale', 'duplicate', 'unknown_ref', 'missing_disposition', 'unknown', 'missing_review', 'malformed', 'cli_failure'])
-    def test_fails_closed_and_keeps_evidence(self, tmp_path, fault):
+    @pytest.mark.parametrize('fault,reason', [
+        ('snapshot_digest', 'mismatched snapshot_digest'), ('input_digest', 'mismatched input_digest'),
+        ('duplicate', 'duplicate item id'), ('unknown_ref', 'unresolved evidence'),
+        ('missing_disposition', 'missing or duplicate dispositions'), ('deferred', 'deferred findings'),
+        ('unknown', 'unknowns or blockers'), ('missing_review', 'every candidate must be reviewed'),
+        ('empty_review', 'reviewed candidates must be a list'),
+        ('malformed', 'response must be an object'), ('cli_failure', 'CLI failed'),
+    ])
+    def test_fails_closed_and_keeps_evidence(self, tmp_path, fault, reason):
         worker = Worker()
         def broken(request):
             result = worker(request)
             if fault == 'cli_failure':
                 raise RuntimeError('CLI failed')
-            if fault == 'stale':
-                result['snapshot_digest'] = 'old'
+            if fault in ('snapshot_digest', 'input_digest'):
+                result[fault] = 'old'
             elif fault == 'duplicate':
                 result['items'] *= 2
             elif fault == 'unknown_ref':
@@ -639,15 +633,22 @@ class TestReviewPipeline:
                 result['unknowns'] = ['Unclear quantity contract']
             elif fault == 'malformed':
                 return []
-            elif fault == 'missing_review' and request['phase'] == 'review':
+            elif fault == 'empty_review' and request['phase'] == 'review':
                 result['reviewed'] = []
+            elif fault == 'missing_review' and request['phase'] == 'review':
+                result['reviewed'].pop()
             elif fault == 'missing_disposition' and request['phase'] == 'integrate':
                 result['dispositions'].pop()
+            elif fault == 'deferred' and request['phase'] == 'integrate':
+                result['dispositions'][0].update(status='deferred', test_ids=[])
             return result
-        with pytest.raises((ValueError, RuntimeError)):
+
+        with pytest.raises((ValueError, RuntimeError), match=reason) as failure:
             review.run(setup(tmp_path), tmp_path / 'out', broken)
         assert not (tmp_path / 'out/ready.json').exists()
-        assert (tmp_path / 'out/error.json').exists()
+        assert json.loads((tmp_path / 'out/error.json').read_text()) == {
+            'procedural_status': 'blocked', 'error': str(failure.value),
+        }
 
     def test_snapshot_change_blocks_release(self, tmp_path):
         worker = Worker()
@@ -661,10 +662,12 @@ class TestReviewPipeline:
             review.run(bundle, tmp_path / 'out', changed)
         assert not (tmp_path / 'out/ready.json').exists()
 
-    @pytest.mark.parametrize('views', [[], ['contract'], ['a', 'a', 'b'], ['a', 'b', 'c', 'd', 'e', 'f']])
+    @pytest.mark.parametrize('views', [[], ['contract'], ['a', 'b'], ['a', 'a', 'b'], ['a', 'b', 'c', 'd', 'e', 'f']])
     def test_requires_three_to_five_distinct_views(self, tmp_path, views):
-        with pytest.raises(ValueError):
-            review.run(setup(tmp_path), tmp_path / 'out', Worker(), views=views)
+        worker = Worker()
+        with pytest.raises(ValueError, match='3 to 5 distinct views'):
+            review.run(setup(tmp_path), tmp_path / 'out', worker, views=views)
+        assert not worker.inputs and not (tmp_path / 'out').exists()
 
     def test_never_reuses_existing_output_directory(self, tmp_path):
         bundle = setup(tmp_path)
@@ -672,12 +675,6 @@ class TestReviewPipeline:
         with pytest.raises(FileExistsError):
             review.run(bundle, tmp_path / 'out', Worker())
 
-    def test_codex_factory_identifies_its_own_runtime(self):
-        worker = review.cli_worker('codex')
-        try:
-            assert worker.runtime == 'codex'
-        finally:
-            worker.close()
 
 class TestCliBoundary:
     def test_auto_timeout_reports_only_duration(self, monkeypatch, capsys):
@@ -716,26 +713,17 @@ class TestCliBoundary:
             assert '--no-session-persistence' in command
             assert not {'--resume', '--continue', '--fork-session', '--dangerously-skip-permissions'} & set(command)
 
-    def test_failed_cli_does_not_reach_next_phase(self, tmp_path, monkeypatch):
-        calls = []
-        def fake(*args, **kwargs):
-            calls.append(args)
-            class Result:
-                returncode = 1
-                stderr = b'unsupported flag'
-                stdout = b'{}'
-            return Result()
-        monkeypatch.setattr(review.subprocess, 'run', fake)
-        with pytest.raises(ValueError, match='CLI failed'):
-            review.run(setup(tmp_path), tmp_path / 'out', review.cli_worker('claude'))
-        assert len(calls) == 1
-
-    @pytest.mark.parametrize('path', ['../outside', '/absolute', '.env', 'secret.txt'])
-    def test_rejects_unsafe_sources(self, tmp_path, path):
+    @pytest.mark.parametrize('path,reason', [
+        ('../outside', 'unsafe source path'), ('/absolute', 'unsafe source path'),
+        ('.env', 'hidden sources'), ('secret.txt', 'secret-bearing path'),
+    ])
+    def test_rejects_unsafe_sources(self, tmp_path, path, reason):
         bundle = tmp_path / 'bundle.json'
         bundle.write_text(json.dumps({'requirements': 'contract', 'sources': [path]}))
-        with pytest.raises(ValueError):
-            review.run(bundle, tmp_path / 'out', Worker())
+        worker = Worker()
+        with pytest.raises(ValueError, match=reason):
+            review.run(bundle, tmp_path / 'out', worker)
+        assert not worker.inputs
 
     def test_rejects_symlink_source(self, tmp_path):
         bundle = setup(tmp_path)
@@ -828,8 +816,12 @@ class TestCliCommands:
         ('{}', 0, 'CLI did not return structured_output'),
     ])
     def test_cli_failure_blocks_following_phases(self, tmp_path, claude_cli, stdout, exit_code, error):
-        executable, _ = claude_cli
-        executable.write_text(f'#!{sys.executable}\nimport sys\nprint({stdout!r})\nsys.exit({exit_code})\n')
+        executable, calls = claude_cli
+        executable.write_text(
+            f'#!{sys.executable}\nimport sys\nfrom pathlib import Path\n'
+            f'with Path({str(calls)!r}).open("a") as log: log.write("x")\n'
+            f'print({stdout!r})\nsys.exit({exit_code})\n'
+        )
 
         result = subprocess.run([str(ROOT / 'bin/tdd-review-check'), 'run', '--bundle', str(setup(tmp_path)),
                                  '--output', str(tmp_path / 'out'), '--runtime', 'claude'],
@@ -838,6 +830,7 @@ class TestCliCommands:
         assert result.returncode == 2
         assert result.stdout == ''
         assert error in result.stderr
+        assert calls.read_text() == 'x'
         assert json.loads((tmp_path / 'out/error.json').read_text())['procedural_status'] == 'blocked'
         assert not (tmp_path / 'out/expectations-contract.input.json').exists()
         assert not (tmp_path / 'out/ready.json').exists()
@@ -907,31 +900,6 @@ class TestWorkflowIntegration:
             assert 'mode を明示選択した TDD' in writer
             assert '通常の basic TDD' in writer
 
-
-class TestKnownOracleFixtures:
-    """Execute weak/strong fixtures; this does NOT evaluate model review accuracy."""
-    @staticmethod
-    def correct(items):
-        return tuple(items) + ('apple',)
-
-    @staticmethod
-    def faulty(items):
-        return tuple(items)
-
-    def test_weak_oracle_passes_faulty_implementation(self):
-        # Merely checking the container exists misses a dropped insertion.
-        assert self.faulty(()) is not None
-
-    def test_strong_oracle_distinguishes_known_fault(self):
-        assert self.correct(()) == ('apple',)
-        with pytest.raises(AssertionError):
-            assert self.faulty(()) == ('apple',)
-
-    def test_representation_assumption_rejects_correct_behavior(self):
-        # Contract promises an iterable, not a particular internal container type.
-        with pytest.raises(AssertionError):
-            assert isinstance(self.correct(()), list)
-        assert list(self.correct(())) == ['apple']
 
 class TestLatestCodexRelease:
     @pytest.mark.parametrize('fault', [None, 'digest', 'missing-digest', 'url', 'symlink', 'prerelease'])
