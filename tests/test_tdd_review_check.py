@@ -21,7 +21,7 @@ CODEX_CLI_TEMPLATE = ROOT / 'tests/fixtures/tdd_codex_cli.py'
 review = load_review()
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def hook():
     return runpy.run_path(str(ROOT / 'common/hooks/tdd-review.py'))
 
