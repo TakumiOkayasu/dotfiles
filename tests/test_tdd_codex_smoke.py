@@ -72,8 +72,7 @@ class TestSmokeResults:
     @pytest.fixture(autouse=True)
     def offline_preflight(self, monkeypatch):
         monkeypatch.setattr(smoke.review, 'latest_codex', lambda directory: ('unused', {'archive_sha256': 'synthetic-hash'}))
-        monkeypatch.setattr(smoke.review, 'codex_output', lambda command: 'codex-cli synthetic')
-        monkeypatch.setattr(smoke.review, 'codex_command', lambda executable: ['unused'])
+        monkeypatch.setattr(smoke.review, 'codex_preflight', lambda executable: (['unused'], 'codex-cli synthetic'))
         monkeypatch.setattr(smoke, 'boundary_preflight', lambda command: {'model_turns': 0})
 
     def test_without_explicit_auth_skips_live_checks_and_returns_77(self, tmp_path, monkeypatch, capsys):
@@ -102,6 +101,7 @@ class TestSmokeResults:
         assert report['checks']['pipeline']['status'] == 'passed'
         assert report['checks']['process_failure']['status'] == 'passed'
         assert report['checks']['boundary_preflight']['status'] == 'passed'
+        assert report['cli_version'] == 'codex-cli synthetic'
         assert report['runtime']['archive_sha256'] == 'synthetic-hash'
         for name in ('io_read_process_network', 'io_write'):
             assert report['checks'][name] == {'status': 'failed', 'detail': 'synthetic listener bind denied'}

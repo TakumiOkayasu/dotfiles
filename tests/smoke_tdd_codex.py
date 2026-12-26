@@ -304,10 +304,9 @@ def smoke(auth_file: Path | None, output: Path, model: str | None) -> dict:
         release_directory.mkdir()
         binary, provenance = review.latest_codex(release_directory)
         report['runtime'] = provenance
-        report['cli_version'] = review.codex_output([binary, '--version']).strip()
         # Reuse the single resolved release for all phases, through the existing resolver seam.
         stack.enter_context(patch.object(review, 'latest_codex', lambda unused: (binary, provenance)))
-        command = review.codex_command(binary)
+        command, report['cli_version'] = review.codex_preflight(binary)
         checks['release_integrity'] = {'status': 'passed', 'detail': 'latest official asset SHA-256 verified'}
         try:
             checks['boundary_preflight'] = {'status': 'passed', **boundary_preflight(command)}
