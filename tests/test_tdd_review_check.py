@@ -132,7 +132,7 @@ def claude_cli(tmp_path, monkeypatch):
     executable.parent.mkdir()
     calls = tmp_path / 'cli-calls.jsonl'
     executable.write_text(
-        f'#!{sys.executable}\n'
+        f'#!{sys.executable} -S\n'
         'import json, sys\n'
         'from pathlib import Path\n'
         f'sys.path.insert(0, {str(ROOT)!r})\n'
