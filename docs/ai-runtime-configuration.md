@@ -12,7 +12,8 @@
 | 管理者権限と秘密情報の検査 | 違反時は終了コード2。秘密情報の警告は標準出力 | 同じ検査で終了コード2。警告は標準エラー出力 |
 | セッション開始 | DockerとGitの状態は該当時に各1回表示。一次ソースの確認も1回表示 | 同左 |
 | 実装依頼 | `primary-source-check.sh` で確認事項を表示 | `rules-inject.sh` で必須ルールを表示 |
-| mainでのコード変更 | 警告 | 拒否 |
+| .envの検査 | Bash、Read、Edit | 左記に加えてWrite、MultiEdit、パッチの変更元と移動先 |
+| main/masterでのコード変更 | 警告 | 拒否 |
 | 言語イメージのタグ | バージョン番号の指定を拒否 | `latest` や `slim` などの未固定タグを拒否 |
 
 Codexでは配置済みの `${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh` を使う。
@@ -20,9 +21,15 @@ Codexでは配置済みの `${CODEX_HOME:-$HOME/.codex}/hooks/hook-dispatcher.sh
 Bash実行前に `admin-command-block.sh` か `secret-leak-check.sh` が欠けている場合、実行できない場合、異常終了した場合は、終了コード2で停止する。
 旧 `~/.codex/hooks/primary-source-check.sh` を独自に登録した場合は、再配置前に登録を見直す。
 
-同名でも許可条件や入力形式が異なるフックは各環境のディレクトリに残す。
-例えば、Codexの `env-file-protect.sh` は `Write` と `apply_patch` も検査する。
-セッションの保存と復元も、記録形式や読み込む範囲が異なるため分けている。
+`common/hooks/file-protection.py` でファイル名とブランチを判定する。
+Claude Codeは引数 `claude` を渡し、Codexは引数なしで呼ぶ。どちらも検査を起動できないときは終了コード2で停止する。
+`.env.example`、`.env.sample`、`.env.template`、`.env.dist` はそのファイルだけを検査から除く。
+Claude Codeの `Write` はこのフックの.env検査の対象外だが、独立審査など別の制約は引き続き適用される。
+Bashはコマンド文字列を調べるため、展開後のパスまでは判定できない。
+
+旧 `env-file-protect.sh` と `main-branch-code-warning.sh` を直接登録している場合は、再配置時に新しい登録へ切り替える。
+
+セッションの保存と復元は、記録形式や読み込む範囲が異なるため分けている。
 
 ## Claude Code
 

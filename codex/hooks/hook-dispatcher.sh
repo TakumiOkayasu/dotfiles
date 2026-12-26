@@ -58,8 +58,7 @@ run_hook() {
 case "$EVENT" in
     pre-tool-use)
         run_hook rules-guard.sh
-        run_hook env-file-protect.sh
-        run_hook main-branch-code-warning.sh
+        run_hook file-protection.py required
         case "$TOOL_NAME" in
             Bash|"")
                 run_hook destructive-command-block.sh
