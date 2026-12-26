@@ -27,7 +27,7 @@
 - 過去の判断,失敗,調査結果が現在taskの再計算を実質的に減らせる場合は `knowledge-reuse` を使い,関連knowledgeだけを読む.
   将来も再利用できる発見はraw logではなくproject-local `.ai/inbox/` のcandidateとして残す.
 
-- `ai-init-project`, `ai-knowledge-keygen`, `ai-qcd` はPATH上のコマンド名で個別に呼び,毎回runtimeのユーザー承認を得る. 承認不可・拒否時は実行せず,別の呼び方で再試行しない.
+<!-- command-policy -->
 
 ## Engineering defaults
 

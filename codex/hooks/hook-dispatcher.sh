@@ -69,6 +69,9 @@ case "$EVENT" in
                 run_hook secret-leak-check.sh required >&2
                 ;;
         esac
+        if [ "$TOOL_NAME" = Bash ]; then
+            run_hook command-approval.py required
+        fi
         run_hook tdd-review.py
         ;;
     post-tool-use)

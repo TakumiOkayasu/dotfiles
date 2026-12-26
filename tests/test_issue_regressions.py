@@ -346,8 +346,13 @@ def test_commit_policy_has_no_unreachable_checkpoint_hook() -> None:
         }
         assert "$HOME/.claude/hooks/commit-checkpoint.sh" not in commands
         assert not (root / "hooks/commit-checkpoint.sh").exists()
-        assert "Bash(git commit *)" in settings["permissions"]["deny"]
-        assert "Bash(git push *)" in settings["permissions"]["deny"]
+        if root == REPO_ROOT / "claude":
+            policy = json.loads((REPO_ROOT / "common/hooks/command-policy.json").read_text())
+            assert ["git", "commit"] in policy["forbidden"]
+            assert ["git", "push"] in policy["forbidden"]
+        else:
+            assert "Bash(git commit *)" in settings["permissions"]["deny"]
+            assert "Bash(git push *)" in settings["permissions"]["deny"]
         for event, name in (
             ("PreToolUse", "destructive-command-block.sh"),
             ("PreToolUse", "docker-build-check.sh"),

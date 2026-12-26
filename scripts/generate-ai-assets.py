@@ -20,6 +20,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from codex_asset_manifest import AssetManifest, load_asset_manifest
+from command_policy import load_command_policy
 
 ASSET_MANIFEST_PATH = SCRIPTS_DIR / "ai-assets-manifest.json"
 PIPELINE = (
@@ -120,6 +121,35 @@ def overlay_tree(source: Path, destination: Path) -> None:
             copy_file(path, destination / path.relative_to(source))
 
 
+def render_command_instructions(stage: Path, policy: dict[str, list[list[str]]]) -> None:
+    names = {
+        decision: "、".join(f"`{' '.join(prefix)}`" for prefix in prefixes)
+        for decision, prefixes in policy.items()
+    }
+    instructions = (
+        f"- {names['forbidden']} は実行禁止。承認があっても実行しない。\n"
+        f"- {names['prompt']} は PATH 上の名前で個別に呼び、引数にかかわらず毎回 CLI でユーザーの承認を得る。"
+        "禁止ルールに該当する場合や承認が得られない場合は実行しない。別の呼び方で再試行しない。"
+    )
+    marker = "<!-- command-policy -->"
+    for path in (stage / "claude/global_CLAUDE.md", stage / "codex/global_AGENTS.md"):
+        text = path.read_text(encoding="utf-8")
+        if text.count(marker) != 1:
+            raise RuntimeError(f"expected one command-policy marker in {path}")
+        path.write_text(text.replace(marker, instructions), encoding="utf-8")
+
+
+def apply_claude_permissions(permissions: dict, policy: dict[str, list[list[str]]]) -> None:
+    for key in ("allow", "ask", "deny"):
+        for entry in permissions.get(key, []):
+            if entry.startswith("Bash(") or (entry == "Bash" and key != "allow"):
+                raise ValueError(f"define Bash {key} in command-policy.json instead of claude/settings.json")
+    for decision, key in (("prompt", "ask"), ("forbidden", "deny")):
+        permissions.setdefault(key, []).extend(
+            f"Bash({' '.join(prefix)} *)" for prefix in policy[decision]
+        )
+
+
 def build_claude_view(stage: Path) -> None:
     common = stage / "common"
     claude = stage / "claude"
@@ -128,7 +158,6 @@ def build_claude_view(stage: Path) -> None:
     overlay_tree(common / "skills", claude / "skills")
     overlay_tree(common / "hooks", claude / "hooks")
     overlay_tree(common / "bin", claude / "bin")
-    render_claude_runtime_paths(stage)
     overlay_tree(
         common / "qa-nightmare" / "checklists",
         claude / "skills" / "qa-nightmare" / "checklists",
@@ -138,23 +167,25 @@ def build_claude_view(stage: Path) -> None:
         copy_file(manifest, claude / "skills" / "qa-nightmare" / "manifest.json")
 
 
-def render_claude_runtime_paths(stage: Path) -> None:
+def render_runtime_settings(stage: Path) -> None:
+    policy = load_command_policy(stage)
+    render_command_instructions(stage, policy)
     claude_root = stage / "claude"
     settings_path = claude_root / "settings.json"
-    if settings_path.is_file():
-        settings = json.loads(settings_path.read_text(encoding="utf-8"))
-        allowed_paths = settings.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])
-        roots = {
-            "~/.claude/plugins/data": ("CLAUDE_CONFIG_DIR", "plugins/data"),
-            "~/.codex": ("CODEX_HOME", ""),
-        }
-        for index, allowed_path in enumerate(allowed_paths):
-            if allowed_path in roots:
-                variable, relative = roots[allowed_path]
-                root = os.environ.get(variable)
-                if root:
-                    allowed_paths[index] = str(Path(root) / relative)
-        settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    apply_claude_permissions(settings["permissions"], policy)
+    allowed_paths = settings.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])
+    roots = {
+        "~/.claude/plugins/data": ("CLAUDE_CONFIG_DIR", "plugins/data"),
+        "~/.codex": ("CODEX_HOME", ""),
+    }
+    for index, allowed_path in enumerate(allowed_paths):
+        if allowed_path in roots:
+            variable, relative = roots[allowed_path]
+            root = os.environ.get(variable)
+            if root:
+                allowed_paths[index] = str(Path(root) / relative)
+    settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     instructions_path = claude_root / "global_CLAUDE.md"
     codex_home = os.environ.get("CODEX_HOME")
     if codex_home and instructions_path.is_file():
@@ -397,6 +428,7 @@ def generate(repo: Path, output: Path) -> None:
         stage.mkdir()
         candidate.mkdir()
         copy_tracked_inputs(repo, stage, manifest)
+        render_runtime_settings(stage)
         build_claude_view(stage)
         build_codex_shared_runtime(stage)
         run_pipeline(stage)

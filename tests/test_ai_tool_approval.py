@@ -21,6 +21,14 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / ".generated" / "ai-assets"
 COMMANDS = ("ai-init-project", "ai-knowledge-keygen", "ai-qcd")
+PROMPT = [[command] for command in COMMANDS] + [["git", "clean"]]
+FORBIDDEN = [
+    ["git", "commit"], ["git", "push"], ["git", "reset", "--hard"],
+    ["git", "clean", "-f"], ["git", "clean", "-fd"],
+    ["git", "clean", "-xfd"], ["git", "clean", "--force"],
+    ["rm", "-rf"], ["sudo"], ["su"], ["doas"],
+    ["docker", "system", "prune"], ["docker", "volume", "rm"], ["gh", "repo", "delete"],
+]
 INVOCATIONS = [
     [command, *args]
     for command in COMMANDS
@@ -33,29 +41,39 @@ def safety_rules() -> str:
 
 
 class TestApproval(unittest.TestCase):
+    def test_both_runtimes_install_the_same_non_executable_policy(self) -> None:
+        expected = {"prompt": PROMPT, "forbidden": FORBIDDEN}
+        for runtime in ("claude", "codex"):
+            policy = GENERATED / runtime / "hooks/command-policy.json"
+            self.assertEqual(expected, json.loads(policy.read_text()))
+            self.assertEqual(0, policy.stat().st_mode & 0o111)
+
     def test_claude_requires_approval(self) -> None:
-        # A bare command or any arguments must match ask without removing broad Bash access.
+        # Keep all native file protections and broad Bash access.
         expected = json.loads((ROOT / "claude/settings.json").read_text())["permissions"]
+        for key, prefixes in (("ask", PROMPT), ("deny", FORBIDDEN)):
+            expected.setdefault(key, []).extend(f"Bash({' '.join(args)} *)" for args in prefixes)
         permissions = json.loads((GENERATED / "claude/settings.json").read_text())["permissions"]
         self.assertEqual(expected, permissions)
-        self.assertTrue(
-            {f"Bash({command} *)" for command in COMMANDS} <= set(permissions.get("ask", []))
-        )
         self.assertIn("Bash", permissions["allow"])
+        self.assertIn("Read(.env)", permissions["deny"])
+        self.assertIn("Edit(.env)", permissions["deny"])
 
     def test_codex_template_and_rules(self) -> None:
-        # New installs must use user approval, and match the CLI name rather than individual subcommands.
         config = tomllib.loads((ROOT / "codex/config.toml.template").read_text())
         self.assertEqual("on-request", config.get("approval_policy"))
         self.assertEqual("user", config.get("approvals_reviewer"))
         rules = []
         for call in ast.parse(safety_rules()).body:
             if isinstance(call, ast.Expr) and isinstance(call.value, ast.Call):
-                rules.append({kw.arg: ast.literal_eval(kw.value) for kw in call.value.keywords})
-        self.assertTrue(any(
-            rule["decision"] == "prompt" and rule["pattern"] == [list(COMMANDS)]
-            for rule in rules
-        ))
+                self.assertEqual("prefix_rule", call.value.func.id)
+                rule = {kw.arg: ast.literal_eval(kw.value) for kw in call.value.keywords}
+                rules.append((rule["pattern"], rule["decision"]))
+        expected = [(prefix, "prompt") for prefix in PROMPT]
+        expected += [(prefix, "forbidden") for prefix in FORBIDDEN]
+        self.assertCountEqual(expected, rules)
+        plugin = GENERATED / "plugins/dotfile-work-codex/rules/command-safety.rules"
+        self.assertEqual(safety_rules(), plugin.read_text())
 
     @unittest.skipUnless(shutil.which("codex"), "Codex CLI unavailable")
     def test_codex_execpolicy(self) -> None:
@@ -64,12 +82,10 @@ class TestApproval(unittest.TestCase):
             rules = Path(tmp) / "command-safety.rules"
             rules.write_text(safety_rules())
             cases = [(args, "prompt") for args in INVOCATIONS]
-            cases += [(args, "forbidden") for args in (
-                ["git", "commit"], ["git", "push"], ["git", "reset", "--hard"],
-                ["rm", "-rf", "fixture"], ["sudo", "true"], ["su"], ["doas"],
-                ["docker", "system", "prune"], ["docker", "volume", "rm"], ["gh", "repo", "delete"],
-            )]
-            cases += [(["git", "clean", "-fd"], "prompt"), (["git", "status"], None),
+            cases += [(args, "forbidden") for args in FORBIDDEN]
+            cases += [(["rm", "-rf", "fixture"], "forbidden"), (["sudo", "true"], "forbidden")]
+            cases += [(["su", "someone"], "forbidden"), (["git", "clean"], "prompt"),
+                      (["git", "clean", "-n"], "prompt"), (["git", "status"], None),
                       (["ai-qcd-helper"], None)]
             for args, expected in cases:
                 with self.subTest(args=args):

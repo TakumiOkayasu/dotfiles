@@ -9,11 +9,6 @@
   "permissions": {
     "allow": ["Bash", "Read", "WebFetch", "Write"],
     "defaultMode": "auto",
-    "ask": [
-      "Bash(ai-init-project *)",
-      "Bash(ai-knowledge-keygen *)",
-      "Bash(ai-qcd *)"
-    ],
     "deny": [
       "Read(.env)",
       "Read(.env.local)",
@@ -48,9 +43,7 @@
       "Read(~/.pgpass)",
       "Read(~/.my.cnf)",
       "Read(~/.zsh_history)",
-      "Read(~/.bash_history)",
-      "Bash(git commit *)",
-      "Bash(git push *)"
+      "Read(~/.bash_history)"
     ]
   },
   "hooks": {
@@ -100,6 +93,15 @@
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude",
             "timeout": 4200
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/command-approval.py\" claude || exit 2"
           }
         ]
       }
