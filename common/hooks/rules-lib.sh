@@ -59,7 +59,7 @@ rules_add_rule_dir() {
         sort |
         while IFS= read -r _file; do
             [ -f "$_file" ] || continue
-            _base=$(basename "$_file")
+            _base=${_file##*/}
             _seen_file="${_seen}/${_base}"
             [ -e "$_seen_file" ] && continue
             : > "$_seen_file"
@@ -107,7 +107,7 @@ rules_checksum_file_list() {
     _files="$1"
     while IFS= read -r _file; do
         [ -f "$_file" ] || continue
-        printf 'FILE:%s\n' "$(basename "$_file")"
+        printf 'FILE:%s\n' "${_file##*/}"
         cat "$_file"
     done < "$_files" | rules_hash_cmd
 }
