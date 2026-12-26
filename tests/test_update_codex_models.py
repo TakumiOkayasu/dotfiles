@@ -39,22 +39,22 @@ class TestCodexModelUpdates(unittest.TestCase):
         self.template.write_text(self.original, encoding="utf-8")
         self.routes = self.repo / "common" / "qcd" / "routes.json"
         self.routes.parent.mkdir(parents=True)
-        self.routes.write_text('{"schema_version": 1, "runtimes": {"codex": {}, "claude": {}}}\n')
         self.catalog = {"models": [
             model("gpt-1-sol"), model("gpt-2.9-sol"), model("gpt-2.10-sol"),
             model("gpt-1-luna"), model("gpt-2-luna"), model("gpt-99-astra"),
         ]}
 
     def plan(self, catalog: dict | None = None) -> dict[Path, str]:
-        return MODULE["plan_updates"](self.repo, catalog or self.catalog, "test", "0.200.0")
+        return MODULE["plan_updates"](self.repo, self.catalog if catalog is None else catalog, "test", "0.200.0")
 
-    def test_updates_only_declared_same_family_ids_and_preserves_settings(self) -> None:
-        """Expected: numeric ordering picks 2.10, with effort and comments intact."""
-        expected = self.original.replace("gpt-1-sol", "gpt-2.10-sol").replace(
-            "gpt-1-luna", "gpt-2-luna"
-        )
-        self.assertEqual(self.plan(), {self.template: expected})
-        self.assertEqual(self.template.read_text(encoding="utf-8"), self.original)
+    def cli(self, *extra: str) -> str:
+        catalog = self.repo / "catalog.json"
+        catalog.write_text(json.dumps(self.catalog), encoding="utf-8")
+        args = ["--repo", str(self.repo), "--catalog", str(catalog),
+                "--cli-version", "0.200.0", "--plan", "test", *extra]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(MODULE["main"](args), 0)
+        return output.getvalue()
 
     def test_excludes_hidden_wrong_plan_and_newer_client_requirements(self) -> None:
         """Expected: each unavailable candidate is excluded rather than selected."""
@@ -80,27 +80,23 @@ class TestCodexModelUpdates(unittest.TestCase):
         self.assertEqual(changes[agent], content.replace("model = 'gpt-1-sol'", "model = 'gpt-2.10-sol'"))
         self.assertEqual(changes[profile], 'model = "gpt-2.10-sol"\nmodel_reasoning_effort = "high"\n')
 
-    def test_settings_update_never_writes_qcd_routes(self) -> None:
-        """Expected: compatibility alone updates settings, not QCD candidates."""
-        original = (
+    def test_cli_only_writes_planned_settings_and_leaves_qcd_routes_intact(self) -> None:
+        routes = (
             '{"schema_version": 1, "runtimes": {'
             '"codex": {"lookup": [{"model": "gpt-1-sol", "effort": "high"}]},'
             '"claude": {"lookup": [{"model": "sonnet", "effort": "high"}]}}}\n'
         )
-        self.routes.write_text(original, encoding="utf-8")
-        catalog = self.repo / "catalog.json"
-        catalog.write_text(json.dumps(self.catalog), encoding="utf-8")
-        with contextlib.redirect_stdout(io.StringIO()):
-            MODULE["main"](["--repo", str(self.repo), "--catalog", str(catalog),
-                            "--cli-version", "0.200.0", "--plan", "test", "--write"])
-        self.assertIn('model = "gpt-2.10-sol"', self.template.read_text(encoding="utf-8"))
-        self.assertEqual(self.routes.read_text(encoding="utf-8"), original)
-        self.assertEqual(self.plan(), {})
-
-    def test_is_idempotent_after_applying_the_plan(self) -> None:
-        """Expected: another run creates no changes or repeated update PR."""
-        for path, content in self.plan().items():
-            path.write_text(content, encoding="utf-8")
+        self.routes.write_text(routes)
+        expected = self.original.replace("gpt-1-sol", "gpt-2.10-sol").replace("gpt-1-luna", "gpt-2-luna")
+        self.assertEqual(self.plan(), {self.template: expected})
+        self.assertEqual(self.template.read_text(), self.original)
+        preview = self.cli()
+        self.assertIn("Required Codex CLI: >= 0.100.0", preview)
+        self.assertEqual(self.template.read_text(), self.original)
+        self.assertEqual(self.routes.read_text(), routes)
+        self.assertEqual(self.cli("--write"), preview)
+        self.assertEqual(self.template.read_text(), expected)
+        self.assertEqual(self.routes.read_text(), routes)
         self.assertEqual(self.plan(), {})
 
     def test_does_not_downgrade_a_newer_configured_model(self) -> None:
@@ -124,34 +120,22 @@ class TestCodexModelUpdates(unittest.TestCase):
             self.plan()
 
     def test_rejects_missing_candidates_and_unsupported_effort_before_writes(self) -> None:
-        """Expected: incompatible upgrades fail and every source file stays unchanged."""
-        for catalog in (
-            {"models": [model("gpt-2-luna")]},
-            {"models": [model("gpt-2-sol", efforts=("medium",)), model("gpt-2-luna")]},
+        for models, message in (
+            ([model("gpt-2-luna")], "No compatible sol model"),
+            ([model("gpt-2-sol", efforts=("medium",)), model("gpt-2-luna")], "does not support reasoning effort"),
+            ([model("gpt-2-sol")], "No compatible luna model"),
         ):
-            with self.subTest(catalog=catalog), self.assertRaises(ValueError):
-                self.plan(catalog)
-            self.assertEqual(self.template.read_text(encoding="utf-8"), self.original)
+            with self.subTest(message=message):
+                self.catalog["models"] = models
+                with self.assertRaisesRegex(ValueError, message):
+                    self.cli("--write")
+                self.assertEqual(self.template.read_text(), self.original)
 
     def test_rejects_malformed_catalogs(self) -> None:
         """Expected: changed upstream schema cannot silently produce a successful no-op."""
         for catalog in ({"models": []}, {"models": "invalid"}, {"models": [{"slug": "gpt-2-sol"}]}):
             with self.subTest(catalog=catalog), self.assertRaises(ValueError):
                 self.plan(catalog)
-
-    def test_cli_defaults_to_preview_and_writes_only_when_requested(self) -> None:
-        """Expected: preview preserves files; --write applies the same validated plan."""
-        catalog = self.repo / "catalog.json"
-        catalog.write_text(json.dumps(self.catalog), encoding="utf-8")
-        args = ["--repo", str(self.repo), "--catalog", str(catalog),
-                "--cli-version", "0.200.0", "--plan", "test"]
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(MODULE["main"](args), 0)
-        self.assertEqual(self.template.read_text(encoding="utf-8"), self.original)
-        self.assertIn("0.100.0", output.getvalue())
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(MODULE["main"]([*args, "--write"]), 0)
-        self.assertIn('model = "gpt-2.10-sol"', self.template.read_text(encoding="utf-8"))
 
     def test_fetches_catalog_from_the_latest_stable_release_not_main(self) -> None:
         """Expected: the catalog URL uses the verified non-prerelease release tag."""
@@ -164,14 +148,19 @@ class TestCodexModelUpdates(unittest.TestCase):
         self.assertEqual(catalog, self.catalog)
         self.assertEqual(version, "0.200.0")
         self.assertIn("/rust-v0.200.0/codex-rs/models-manager/models.json", source)
-        self.assertEqual(request.call_count, 2)
+        self.assertEqual([call.args[0] for call in request.call_args_list], [
+            "https://api.github.com/repos/openai/codex/releases/latest", source,
+        ])
 
-    def test_rejects_prerelease_metadata(self) -> None:
-        """Expected: an unexpected prerelease cannot become the update baseline."""
-        release = {"tag_name": "rust-v0.200.0-alpha.1", "draft": False, "prerelease": True}
-        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(release).encode())):
-            with self.assertRaises(ValueError):
-                MODULE["fetch_catalog"]()
+    def test_rejects_unstable_releases_before_loading_the_catalog(self) -> None:
+        release = {"tag_name": "rust-v0.200.0", "draft": False, "prerelease": False}
+        for override in ({"tag_name": "rust-v0.200.0-alpha.1"}, {"draft": True}, {"prerelease": True}):
+            response = io.BytesIO(json.dumps({**release, **override}).encode())
+            catalog = io.BytesIO(json.dumps(self.catalog).encode())
+            with self.subTest(override=override), patch("urllib.request.urlopen", side_effect=[response, catalog]) as read:
+                with self.assertRaisesRegex(ValueError, "stable Codex release"):
+                    MODULE["fetch_catalog"]()
+                read.assert_called_once()
 
 
 if __name__ == "__main__":

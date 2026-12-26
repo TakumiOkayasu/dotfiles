@@ -78,16 +78,6 @@ class TestQcdRouteUpdates(unittest.TestCase):
         self.assertIn("evaluation pending", report)
         self.assertEqual(self.path.read_text(), self.original)
 
-    def test_only_measured_task_and_effort_change(self):
-        """A qualifying cohort replaces one route, not other tasks or runtimes."""
-        rows = observations("codex", "lookup", "gpt-1-sol", "gpt-2-sol")
-        updated, report = self.plan(rows)
-        expected = json.loads(self.original)
-        expected["runtimes"]["codex"]["lookup"][0]["model"] = "gpt-2-sol"
-        self.assertEqual(json.loads(updated), expected)
-        self.assertIn("median_quota_delta", report)
-        self.assertEqual(self.path.read_text(), self.original)
-
     def test_alias_requires_concrete_verified_effective_baseline(self):
         """Alias observations are usable only with one concrete actual model."""
         target = "claude-sonnet-9-3"
@@ -103,19 +93,26 @@ class TestQcdRouteUpdates(unittest.TestCase):
         """Reject quality failures, fallbacks, effort mismatches, unpaired samples and ties."""
         self.catalog["models"].append(model("gpt-2-astra"))
         for target in ("gpt-2-sol", "gpt-2-astra"):
-            for mutation in (
-                lambda rows: rows[1].update(quality_pass=False),
-                lambda rows: rows[1].update(effective_model="gpt-1-sol"),
-                lambda rows: rows[1].update(effective_verified=False),
-                lambda rows: rows[1].update(effective_effort="high"),
-                lambda rows: rows[1].update(scenario_id="different"),
-                lambda rows: rows.pop(),
-                lambda rows: [row.update(quota_delta=0.5) for row in rows],
+            rows = observations("codex", "lookup", "gpt-1-sol", target)
+            for invalid in (
+                {"quality_pass": False},
+                {"effective_model": "gpt-1-sol"},
+                {"effective_verified": False},
+                {"effective_effort": "high"},
+                {"scenario_id": "different"},
+                {"quota_delta": -1},
+                {"input_tokens": 1, "cached_input_tokens": 2},
             ):
-                rows = observations("codex", "lookup", "gpt-1-sol", target)
-                mutation(rows)
-                with self.subTest(target=target, mutation=mutation):
-                    self.assertEqual(self.plan(rows)[0], self.original)
+                with self.subTest(target=target, invalid=invalid):
+                    changed = [rows[0], {**rows[1], **invalid}, *rows[2:]]
+                    self.assertEqual(self.plan(changed)[0], self.original)
+            for reason, invalid_rows in (
+                ("unpaired", rows[:-1]),
+                ("four pairs", rows[:-2]),
+                ("equal cost", [dict(row, quota_delta=0.5) for row in rows]),
+            ):
+                with self.subTest(target=target, reason=reason):
+                    self.assertEqual(self.plan(invalid_rows)[0], self.original)
 
     def test_cross_family_discovery_uses_latest_official_compatible_model_per_family(self):
         """Only an eligible latest model per unrepresented family is proposed for the primary."""
@@ -184,17 +181,6 @@ class TestQcdRouteUpdates(unittest.TestCase):
                 self.assertEqual(updated, self.original)
                 self.assertIn("multiple qualified candidates", report)
 
-    def test_newer_other_candidate_cohort_invalidates_old_success(self):
-        """Do not select stale success after a newer comparison with a shared baseline fails."""
-        self.catalog["models"] += [model("gpt-2-astra"), model("gpt-2-terra")]
-        earlier = observations("codex", "lookup", "gpt-1-sol", "gpt-2-astra")
-        self.assertNotEqual(self.plan(earlier)[0], self.original)
-        later = observations("codex", "lookup", "gpt-1-sol", "gpt-2-terra")
-        for row in later:
-            row.update(cohort_id="later", timestamp="2026-03-01T00:00:00Z")
-        later[1]["quality_pass"] = False
-        self.assertEqual(self.plan(earlier + later)[0], self.original)
-
     def test_cross_family_rejects_incompatible_current_cli(self):
         """Even qualifying observations cannot replace a primary unavailable on the selected CLI."""
         self.catalog["models"][0]["minimal_client_version"] = "0.300.0"
@@ -235,15 +221,25 @@ class TestQcdRouteUpdates(unittest.TestCase):
             row.update(input_tokens=count, cached_input_tokens=0, output_tokens=count)
         self.assertEqual(self.plan(rows)[0], self.original)
 
-    def test_newer_failed_or_malformed_cohort_blocks_stale_success(self):
-        self.catalog["models"].append(model("gpt-2-astra"))
+    def test_newer_failed_or_ambiguous_cohort_blocks_stale_success(self):
+        self.catalog["models"] += [model("gpt-2-astra"), model("gpt-2-terra")]
         for target in ("gpt-2-sol", "gpt-2-astra"):
-            rows = observations("codex", "lookup", "gpt-1-sol", target)
-            later = observations("codex", "lookup", "gpt-1-sol", target)
-            for row in later:
-                row.update(cohort_id="later", timestamp="2026-03-01T00:00:00Z")
-            later[1]["quality_pass"] = False
             with self.subTest(target=target):
+                rows = observations("codex", "lookup", "gpt-1-sol", target)
+                updated, report = self.plan(rows)
+                expected = json.loads(self.original)
+                expected["runtimes"]["codex"]["lookup"][0]["model"] = target
+                self.assertEqual(json.loads(updated), expected)
+                self.assertIn("median_quota_delta", report)
+                self.assertEqual(self.path.read_text(), self.original)
+                later = [dict(row, cohort_id="later") for row in rows]
+                self.assertEqual(self.plan(rows + later)[0], self.original)
+                for row in later:
+                    row["timestamp"] = "2026-03-01T00:00:00Z"
+                later[1]["quality_pass"] = False
+                self.assertEqual(self.plan(rows + later)[0], self.original)
+                for row in later[1::2]:
+                    row.update(requested_model="gpt-2-terra", effective_model="gpt-2-terra")
                 self.assertEqual(self.plan(rows + later)[0], self.original)
                 rows[0]["timestamp"] = "zzz"
                 self.assertEqual(self.plan(rows)[0], self.original)
@@ -255,10 +251,15 @@ class TestQcdRouteUpdates(unittest.TestCase):
     def test_export_only_selected_cohort_and_no_identifying_fields(self):
         rows = observations("codex", "lookup", "gpt-1-sol", "gpt-2-sol")
         for row in rows:
-            row.update(task_id="private-task", scenario_id="private-" + row["scenario_id"], prompt="private")
+            row.update(cohort_id="private-cohort", task_id="private-task",
+                       scenario_id="private-" + row["scenario_id"], prompt="private")
         excluded = dict(rows[0], cohort_id="other")
-        payload = MODULE["export_cohort"](rows + [excluded], "paired")
+        payload = MODULE["export_cohort"](rows + [excluded], "private-cohort")
         exported = [json.loads(line) for line in payload.splitlines()]
+        self.assertEqual({row["cohort_id"] for row in exported}, {"submitted"})
+        scenarios = [row["scenario_id"] for row in exported]
+        self.assertEqual(len(set(scenarios)), 5)
+        self.assertEqual(scenarios[::2], scenarios[1::2])
         self.assertEqual(len(exported), len(rows))
         self.assertNotIn("private", payload)
         self.assertEqual(self.plan(exported)[0], self.plan(rows)[0])
