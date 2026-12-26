@@ -18,15 +18,6 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-assert_file_contains() {
-    file="$1"
-    expected="$2"
-    grep -Fq -- "$expected" "$file" || {
-        printf 'expected %s to contain: %s\n' "$file" "$expected" >&2
-        exit 1
-    }
-}
-
 project="$work/project"
 mkdir -p "$project"
 git -C "$project" init -q
@@ -37,23 +28,34 @@ git -C "$project" remote add origin git@github.com:example/example-project.git
     "$script"
 )
 
-for path in .ai .ai/state .ai/inbox .ai/knowledge; do
+for path in .ai/state .ai/inbox .ai/knowledge; do
     [[ -d "$project/$path" ]] || {
         printf 'missing directory: %s\n' "$path" >&2
         exit 1
     }
 done
 
-assert_file_contains "$project/.ai/manifest.toml" 'schema_version = 1'
-assert_file_contains "$project/.ai/manifest.toml" 'owner = "dotfile-work"'
-assert_file_contains "$project/.ai/manifest.toml" 'project_id = "github.com/example/example-project"'
-assert_file_contains "$project/.ai/manifest.toml" 'enabled = true'
+manifest="$project/.ai/manifest.toml"
+python3 -I - "$manifest" <<'PYTHON'
+import sys
+import tomllib
+from pathlib import Path
 
-# Idempotent when the directory belongs to this workflow.
-(
-    cd "$project"
-    "$script"
-)
+manifest = tomllib.loads(Path(sys.argv[1]).read_text())
+assert type(manifest["schema_version"]) is int and manifest["schema_version"] == 1
+assert manifest["owner"] == "dotfile-work"
+assert manifest["project_id"] == "github.com/example/example-project"
+assert manifest["export"]["enabled"] is True
+PYTHON
+
+# 設定変更を維持し、不足したディレクトリだけを復元する。
+sed 's/^enabled = true$/enabled = false/' "$manifest" > "$work/expected"
+grep -qx 'enabled = false' "$work/expected"
+cp "$work/expected" "$manifest"
+rmdir "$project/.ai/inbox"
+(cd "$project" && "$script")
+cmp "$work/expected" "$manifest"
+[[ -d "$project/.ai/inbox" ]]
 
 # Dry-run must not create state.
 dry="$work/dry"
@@ -66,29 +68,20 @@ git -C "$dry" init -q
     [[ "$output" == *'.ai/manifest.toml'* ]]
 )
 
-# Refuse to claim an existing foreign .ai directory.
-foreign="$work/foreign"
-mkdir -p "$foreign/.ai"
-git -C "$foreign" init -q
-if (
-    cd "$foreign"
-    "$script" >/dev/null 2>&1
-); then
-    echo 'expected foreign .ai directory to be rejected' >&2
-    exit 1
-fi
-
-# A generic manifest.toml is not enough to claim ownership.
-foreign_manifest="$work/foreign-manifest"
-mkdir -p "$foreign_manifest/.ai"
-git -C "$foreign_manifest" init -q
-printf 'schema_version = 1\nowner = "another-tool"\n' > "$foreign_manifest/.ai/manifest.toml"
-if (
-    cd "$foreign_manifest"
-    "$script" >/dev/null 2>&1
-); then
-    echo 'expected foreign .ai manifest to be rejected' >&2
-    exit 1
-fi
+# 所有者が異なる場合と manifest がない場合は既存の状態に触れない。
+for kind in missing foreign; do
+    foreign="$work/$kind"
+    mkdir -p "$foreign/.ai"
+    git -C "$foreign" init -q
+    if [[ $kind == foreign ]]; then
+        printf 'schema_version = 1\nowner = "another-tool"\n' > "$foreign/.ai/manifest.toml"
+    fi
+    cp -R "$foreign/.ai" "$foreign/expected"
+    status=0
+    (cd "$foreign" && "$script") >"$work/refusal" 2>&1 || status=$?
+    [[ $status -eq 1 ]]
+    grep -Fq 'refusing to claim' "$work/refusal"
+    diff -r "$foreign/expected" "$foreign/.ai"
+done
 
 printf 'test_ai_init_project: PASS\n'
