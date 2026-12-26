@@ -714,6 +714,9 @@ def test_default_install_isolates_homes_and_migrates_registered_links(tmp_path: 
         assert result.returncode == 0, result.stderr
 
     _run_install_sh(repo, second)
+    # 別の HOME に移っても、移行前の配布先を単独生成で上書きしない。
+    blocked = run_generator(repo)
+    assert blocked.returncode != 0 and "install.sh" in blocked.stderr
     for runtime, entry in entries.items():
         assert (first / f".{runtime}" / entry).read_text() == "previous runtime"
         assert not (first / f".{runtime}/hooks/run-python.sh").exists()

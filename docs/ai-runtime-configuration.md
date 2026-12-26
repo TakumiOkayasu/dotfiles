@@ -149,7 +149,7 @@ Codex の `PreToolUse` は `ask` をサポートしないため、承認要求�
 python3 scripts/generate-ai-assets.py --repo .
 ```
 
-このコマンドは検査用の `.generated/ai-assets/` に出力する。
+このコマンドは検査用の `.generated/ai-assets/` に出力する。旧版の配置記録がこの場所を参照している間は、上書きせずに停止する。該当するHOMEで先に再インストールする。
 変更を CLI に反映するには `install.sh` を実行する。
 どちらの生成処理も検証に成功したときだけ出力先を差し替える。
 
