@@ -1210,7 +1210,7 @@ class TestRuleDistribution:
 
     def test_rules_inject_stdout_is_deterministic(self, tmp_path: Path) -> None:
         """同じhook入力ではmodel-visible contractをbyte単位で安定させる"""
-        hook = REPO_ROOT / "codex" / "hooks" / "rules-inject.sh"
+        hook = REPO_ROOT / "common" / "hooks" / "rules-inject.sh"
         payload = json.dumps(
             {
                 "cwd": str(tmp_path),
@@ -1248,7 +1248,7 @@ class TestRuleDistribution:
         self, tmp_path: Path
     ) -> None:
         """guardの復旧手順は実在するplugin skill名を案内する"""
-        guard = REPO_ROOT / "codex" / "hooks" / "rules-guard.sh"
+        guard = REPO_ROOT / "common" / "hooks" / "rules-guard.sh"
         fake_bin = tmp_path / "bin"
         _write_executable(
             fake_bin / "jaq",
@@ -1905,6 +1905,15 @@ def _installed_hook_commands(home: Path, runtime: str, event: str, match: str = 
     ]
 
 
+def _installed_rule_hook(home: Path, runtime: str, event: str, match: str = "") -> str:
+    entry = "rules-guard.sh" if event == "PreToolUse" else "rules-inject.sh"
+    if runtime == "codex":
+        entry = "hook-dispatcher.sh"
+    commands = _installed_hook_commands(home, runtime, event, match)
+    registered, = (line for line in commands if entry in line)
+    return registered
+
+
 def _run_installed_hook(home: Path, cwd: Path, command: str, **event: object) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["sh", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=10,
@@ -1917,6 +1926,7 @@ class TestFreshInstallationReadback:
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
         for name in (
+            "rules-inject.sh", "rules-guard.sh", "rules-lib.sh",
             "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
             "project-environment-check.sh", "primary-source-reminder.sh", "command-guard.sh",
         ):
@@ -1994,8 +2004,7 @@ class TestFreshInstallationReadback:
         # ブランチ保護や独立審査がなくても .env 専用の検査だけで拒否する。
         branch = "feature" if expected == "env" else "main"
         subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
-        if runtime == "codex":
-            prompt, = _installed_hook_commands(installed_home, runtime, "UserPromptSubmit")
+        for prompt in _installed_hook_commands(installed_home, runtime, "UserPromptSubmit"):
             result = _run_installed_hook(
                 installed_home, tmp_path, prompt, hook_event_name="UserPromptSubmit", prompt="バグを修正して",
             )
@@ -2300,9 +2309,11 @@ class TestFreshInstallationReadback:
             assert result.stdout.count("[一次ソース確認]") == expected
         assert not os.path.lexists(installed_home / ".codex/hooks/primary-source-check.sh")
 
-    def test_installed_prompt_injects_only_mandatory_rules(self, installed_home: Path, tmp_path: Path) -> None:
-        commands = _installed_hook_commands(installed_home, "codex", "UserPromptSubmit")
-        command, = (line for line in commands if "hook-dispatcher.sh" in line)
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_installed_prompt_injects_only_mandatory_rules(
+        self, installed_home: Path, tmp_path: Path, runtime: str
+    ) -> None:
+        command = _installed_rule_hook(installed_home, runtime, "UserPromptSubmit")
         source = (REPO_ROOT / "common/rules/simple-engineering.md").read_text()
         rules = source.split("<!-- simple-engineering-invariants:start -->")[1].split(
             "<!-- simple-engineering-invariants:end -->")[0].strip()
@@ -2313,6 +2324,81 @@ class TestFreshInstallationReadback:
             )
             assert result.returncode == 0, result.stderr
             assert result.stdout == expected
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_installed_rules_gate_mutations_by_the_current_runtime_and_checksum(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        subprocess.run(["git", "init", "-q", "-b", "feature", str(tmp_path)], check=True)
+        marker = tmp_path / f"{runtime}_tmp/.{runtime}_rules_loaded"
+        other = "claude" if runtime == "codex" else "codex"
+        other_marker = tmp_path / f"{other}_tmp/.{other}_rules_loaded"
+        rules = tmp_path / "common/rules"
+        rules.mkdir(parents=True)
+        rule = rules / "fixture.md"
+        rule.write_text("before")
+
+        def invoke(event: str, **payload: object) -> subprocess.CompletedProcess[str]:
+            match = str(payload.get("tool_name", payload.get("source", "")))
+            command = _installed_rule_hook(installed_home, runtime, event, match)
+            return _run_installed_hook(installed_home, tmp_path, command, hook_event_name=event, **payload)
+
+        def guard(expected: int) -> None:
+            for tool, fields in (("Edit", {"file_path": "src/a.py"}), ("Bash", {"command": "touch a"})):
+                result = invoke("PreToolUse", tool_name=tool, tool_input=fields)
+                assert result.returncode == expected, result.stderr
+                if expected:
+                    assert "[rules-guard]" in result.stderr
+            read = invoke("PreToolUse", tool_name="Bash", tool_input={"command": "git status"})
+            assert read.returncode == 0, read.stderr
+
+        guard(2)
+        assert invoke("SessionStart", source="startup").returncode == 0
+        assert "mode=core" in marker.read_text()
+        guard(2)
+        assert invoke("UserPromptSubmit", prompt="実装して").returncode == 0
+        assert "mode=enforced" in marker.read_text()
+        assert not other_marker.exists()
+        guard(0)
+        # 自動圧縮は新しい依頼ではない。同じルールのまま編集を継続できる。
+        assert invoke("SessionStart", source="compact").returncode == 0
+        guard(0)
+        other_marker.parent.mkdir(exist_ok=True)
+        marker.rename(other_marker)
+        guard(2)
+        other_marker.rename(marker)
+        rule.write_text("after")
+        guard(2)
+        # 自動圧縮を挟んでも、未確認の変更を有効化しない。
+        assert invoke("SessionStart", source="compact").returncode == 0
+        guard(2)
+        assert invoke("UserPromptSubmit", prompt="修正して").returncode == 0
+        guard(0)
+        assert invoke("UserPromptSubmit", prompt="READMEを要約して").returncode == 0
+        assert invoke("SessionStart", source="compact").returncode == 0
+        guard(2)
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("event", "missing"), [
+        ("SessionStart", "rules-inject.sh"),
+        ("UserPromptSubmit", "rules-inject.sh"),
+        ("PreToolUse", "rules-guard.sh"),
+        ("PreToolUse", "rules-lib.sh"),
+    ])
+    def test_unavailable_rules_hook_stops_the_event(
+        self, installed_home: Path, tmp_path: Path, runtime: str, event: str, missing: str,
+    ) -> None:
+        home = tmp_path / "home"
+        hooks = home / f".{runtime}/hooks"
+        shutil.copytree(installed_home / f".{runtime}/hooks", hooks)
+        (hooks / missing).unlink()
+        registered = _installed_rule_hook(installed_home, runtime, event, "Edit")
+        result = _run_installed_hook(
+            home, tmp_path, registered, hook_event_name=event, tool_name="Edit",
+            tool_input={"file_path": "src/a.py"}, prompt="修正して",
+        )
+        assert result.returncode == 2, result.stderr
+        assert missing in result.stderr
 
     def test_install_creates_direct_shell_symlinks(
         self, installed_home: Path

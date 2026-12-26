@@ -1055,7 +1055,8 @@ def install_hooks(runtime, config):
 
     hooks = config / 'hooks'
     hooks.mkdir(parents=True)
-    shutil.copy2(ROOT / 'common/hooks/tdd-review.py', hooks)
+    for name in ('tdd-review.py', 'rules-lib.sh', 'rules-inject.sh', 'rules-guard.sh'):
+        shutil.copy2(ROOT / 'common/hooks' / name, hooks)
     if runtime == 'codex':
         for name in ('command-approval.py', 'command-policy.json'):
             shutil.copy2(ROOT / 'common/hooks' / name, hooks)

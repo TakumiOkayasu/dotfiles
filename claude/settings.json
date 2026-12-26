@@ -58,6 +58,15 @@
         ]
       },
       {
+        "matcher": "Bash|Edit|Write|MultiEdit|apply_patch|ApplyPatch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/rules-guard.sh\" claude || exit 2"
+          }
+        ]
+      },
+      {
         "matcher": "Bash|Read|Edit|Write|MultiEdit",
         "hooks": [
           {
@@ -113,6 +122,10 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tdd-review.py\" claude"
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/rules-inject.sh\" claude || exit 2"
           }
         ]
       }
@@ -180,6 +193,10 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/primary-source-reminder.sh\""
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/rules-inject.sh\" claude || exit 2"
           }
         ]
       },

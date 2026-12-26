@@ -50,7 +50,7 @@ run_hook() {
 
 case "$EVENT" in
     pre-tool-use)
-        run_hook rules-guard.sh
+        run_hook rules-guard.sh required
         run_hook file-protection.py required
         # jq がなくてもファイル操作は Bash と区別し、Python のファイル保護を適用する。
         TOOL_NAME=$(printf '%s\n' "$INPUT" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tool_name"])' 2>/dev/null) || TOOL_NAME=""
@@ -72,7 +72,7 @@ case "$EVENT" in
         run_hook tdd-review.py
         CODEX_RULES_CONTEXT_MODE=simple-engineering
         export CODEX_RULES_CONTEXT_MODE
-        run_hook rules-inject.sh
+        run_hook rules-inject.sh required
         unset CODEX_RULES_CONTEXT_MODE
         ;;
     pre-compact)
@@ -82,7 +82,7 @@ case "$EVENT" in
         run_hook rules-enforce.sh
         ;;
     session-start)
-        run_hook rules-inject.sh
+        run_hook rules-inject.sh required
         run_hook session-start-reminder.sh
         run_hook session-resume.sh
         run_hook project-environment-check.sh
