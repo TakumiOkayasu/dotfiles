@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Deterministic compliance gate for markdown rules.
 
-This scanner enforces the mechanically-checkable subset of codex/rules/*.md.
+This scanner enforces the mechanically-checkable subset of common/rules/*.md.
 It intentionally scans changed lines instead of whole legacy files to avoid
 blocking unrelated historical violations.
 
 Exit codes:
   0: no blocking violation
-  2: blocking violation for Codex hook continuation/blocking
+  2: blocking violation
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -21,7 +22,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MAX_REPORT_ITEMS = int(os.environ.get("CODEX_RULES_MAX_REPORT_ITEMS", "25"))
-STRICT = os.environ.get("CODEX_RULES_STRICT", "1") != "0"
 MODE = os.environ.get("CODEX_RULES_ENFORCE_MODE", "block")  # block|warn
 ALLOW_DEPENDENCY_CHANGE = os.environ.get("CODEX_RULES_ALLOW_DEPENDENCY_CHANGE", "0") == "1"
 ALLOW_RULE_IGNORE = os.environ.get("CODEX_RULES_ALLOW_INLINE_IGNORE", "1") == "1"
@@ -50,7 +50,6 @@ COMMENTED_OUT_CODE_RE = re.compile(r"^\s*(//|#)\s*(if|for|while|return|const|let
 DEPENDENCY_SECTION_RE = re.compile(r'"(dependencies|devDependencies|peerDependencies|optionalDependencies)"\s*:')
 DEPENDENCY_LINE_RE = re.compile(r'^\s*"[^"]+"\s*:\s*"[^"]+"\s*,?\s*$')
 LATEST_OR_WILDCARD_RE = re.compile(r'"(latest|\*)"')
-REDIRECT_MUTATION_RE = re.compile(r"(^|\s)(>|>>|tee\b)")
 
 @dataclass(frozen=True)
 class AddedLine:
@@ -65,12 +64,10 @@ class Violation:
     path: str
     line_no: int
     message: str
-    evidence: str
-    severity: str = "BLOCK"
 
 
 def run(cmd: Sequence[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    return subprocess.run(cmd, cwd=cwd, text=True, errors="surrogateescape", capture_output=True, check=False)
 
 
 def git_root(cwd: str) -> Path | None:
@@ -82,7 +79,11 @@ def git_root(cwd: str) -> Path | None:
 
 
 def should_skip(path: str) -> bool:
-    return bool(GENERATED_PATTERNS.search(path))
+    return (
+        not (is_code(path) or Path(path).name == "package.json")
+        or bool(GENERATED_PATTERNS.search(path))
+        or bool(re.search(r"\.env(?:[./]|$)", path))
+    )
 
 
 def is_test(path: str) -> bool:
@@ -94,7 +95,7 @@ def ext(path: str) -> str:
 
 
 def is_code(path: str) -> bool:
-    return ext(path) in CODE_EXTS or path.endswith((".vue", ".svelte"))
+    return ext(path) in CODE_EXTS
 
 
 def is_comment_only(line: str, path: str) -> bool:
@@ -106,17 +107,6 @@ def is_comment_only(line: str, path: str) -> bool:
     return False
 
 
-def has_ignore(line: str, rule: str | None = None) -> bool:
-    if not ALLOW_RULE_IGNORE:
-        return False
-    marker = "codex-rule-ignore"
-    if marker not in line:
-        return False
-    if rule is None:
-        return True
-    return rule in line or marker in line
-
-
 def read_json_stdin() -> dict:
     if sys.stdin.isatty():
         return {}
@@ -125,7 +115,7 @@ def read_json_stdin() -> dict:
         return {}
     try:
         return json.loads(raw)
-    except Exception:
+    except json.JSONDecodeError:
         return {}
 
 
@@ -133,14 +123,14 @@ def parse_diff_added_lines(diff_text: str) -> list[AddedLine]:
     lines: list[AddedLine] = []
     current_path: str | None = None
     new_line: int | None = None
-    for raw in diff_text.splitlines():
-        if raw.startswith("+++ b/"):
-            current_path = raw[6:]
-            new_line = None
-            continue
-        if raw.startswith("+++ /"):
-            current_path = None
-            new_line = None
+    for raw in diff_text.split("\n"):
+        if raw.startswith("diff --git "):
+            current_path = new_line = None
+        if raw.startswith("+++ ") and new_line is None:
+            name = raw[4:].rstrip("\t")
+            if name.startswith('"'):
+                name = ast.literal_eval(name)  # Git quotes paths containing control characters or quotes.
+            current_path = name.removeprefix("b/") if name.startswith("b/") else None
             continue
         if raw.startswith("@@ "):
             m = re.search(r"\+(\d+)(?:,(\d+))?", raw)
@@ -148,11 +138,11 @@ def parse_diff_added_lines(diff_text: str) -> list[AddedLine]:
             continue
         if current_path is None or new_line is None:
             continue
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if raw.startswith("+"):
             text = raw[1:]
             lines.append(AddedLine(current_path, new_line, text, False))
             new_line += 1
-        elif raw.startswith("-") and not raw.startswith("---"):
+        elif raw.startswith("-") or raw.startswith("\\"):
             # deletion: does not advance new file line number
             continue
         else:
@@ -160,68 +150,78 @@ def parse_diff_added_lines(diff_text: str) -> list[AddedLine]:
     return lines
 
 
-def collect_added_lines(root: Path) -> list[AddedLine]:
-    # HEAD includes staged + unstaged. If HEAD is absent, fallback to cached/worktree.
-    proc = run(["git", "diff", "--no-ext-diff", "--unified=0", "HEAD", "--"], cwd=str(root))
-    if proc.returncode != 0:
-        proc = run(["git", "diff", "--no-ext-diff", "--unified=0", "--"], cwd=str(root))
-    added = parse_diff_added_lines(proc.stdout)
+def changed_paths(root: Path) -> dict[str, str]:
+    # 内容の取得前に、変更された検査対象の通常ファイルに絞る。
+    status = run(["git", "--no-optional-locks", "status", "--porcelain=v1", "-z",
+                  "--no-renames", "--untracked-files=all"], cwd=str(root))
+    status.check_returncode()
+    paths = {}
+    for entry in status.stdout.split("\0"):
+        rel = entry[3:]
+        if not rel or should_skip(rel):
+            continue
+        path = root / rel
+        # 削除された旧名も Git にだけ渡し、改名を全行追加と誤認しない。
+        deleted = "D" in entry[:2] and not path.exists(follow_symlinks=False)
+        if (deleted or path.is_file(follow_symlinks=False)) and path.resolve() == path:
+            paths[rel] = entry[:2]
+    return paths
 
-    untracked = run(["git", "ls-files", "--others", "--exclude-standard"], cwd=str(root))
-    for rel in untracked.stdout.splitlines():
-        if should_skip(rel):
-            continue
-        p = root / rel
-        if not p.is_file():
-            continue
-        try:
-            data = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        except Exception:
-            continue
-        for idx, text in enumerate(data, 1):
-            added.append(AddedLine(rel, idx, text, True))
+
+def read_source(path: Path) -> list[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace",
+                  opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW)) as source:
+            return source.read().splitlines()
+    except OSError:  # 変更の列挙後に削除されたファイルやリンクは読まない。
+        return []
+
+
+def collect_added_lines(root: Path, paths: dict[str, str]) -> list[AddedLine]:
+    tracked = [rel for rel, status in paths.items() if status != "??"]
+    new_files = [rel for rel, status in paths.items() if status == "??"]
+    added = []
+    if tracked:
+        diff = run(["git", "--literal-pathspecs", "-c", "core.quotePath=false", "diff",
+                    "--no-ext-diff", "--no-textconv", "--find-renames", "--diff-filter=d",
+                    "--no-color", "--unified=0", "--dst-prefix=b/", "HEAD", "--", *tracked], cwd=str(root))
+        if diff.returncode == 0:
+            added = [line for line in parse_diff_added_lines(diff.stdout) if line.path in paths]
+        elif (all(paths[rel].startswith("A") for rel in tracked)
+              and run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=str(root)).returncode == 1):
+            # 初回コミット前はステージしたファイルも全行が検査対象。
+            new_files.extend(tracked)
+        else:
+            diff.check_returncode()
+    for rel in new_files:
+        data = read_source(root / rel)
+        added.extend(AddedLine(rel, idx, text, paths[rel] == "??") for idx, text in enumerate(data, 1))
     return added
 
 
-def changed_paths(root: Path) -> set[str]:
-    out: set[str] = set()
-    for cmd in (["git", "diff", "--name-only", "HEAD", "--"], ["git", "ls-files", "--others", "--exclude-standard"]):
-        proc = run(cmd, cwd=str(root))
-        if proc.returncode == 0:
-            out.update(x for x in proc.stdout.splitlines() if x)
-    return out
+def violation(rule: str, item: AddedLine, message: str) -> Violation:
+    return Violation(rule, item.path, item.line_no, message)
 
 
-def violation(rule: str, item: AddedLine, message: str, severity: str = "BLOCK") -> Violation:
-    evidence = item.text.strip()
-    if len(evidence) > 180:
-        evidence = evidence[:177] + "..."
-    return Violation(rule, item.path, item.line_no, message, evidence, severity)
-
-
-def scan_dependency_line(
-    item: AddedLine,
-    in_dependency_section: dict[str, bool],
-    dependency_depth: dict[str, int],
-) -> list[Violation]:
-    path = item.path
-    text = item.text
-    if DEPENDENCY_SECTION_RE.search(text):
-        in_dependency_section[path] = True
-        dependency_depth[path] = text.count("{") - text.count("}")
-        return []
-    if not in_dependency_section.get(path):
-        return []
-
-    dependency_depth[path] = dependency_depth.get(path, 0) + text.count("{") - text.count("}")
-    violations: list[Violation] = []
-    if DEPENDENCY_LINE_RE.match(text):
+def scan_dependencies(root: Path | None, path: str, changed: dict[int, AddedLine]) -> list[Violation]:
+    # 既存の依存を変更した場合、セクション見出しは差分にない。診断は追加行に限る。
+    if root is None or all(item.is_untracked for item in changed.values()):
+        lines = ((number, item.text) for number, item in changed.items())
+    else:
+        lines = enumerate(read_source(root / path), 1)
+    depth = 0
+    violations = []
+    for number, text in lines:
+        if depth <= 0 and not DEPENDENCY_SECTION_RE.search(text):
+            continue
+        depth += text.count("{") - text.count("}")
+        if number not in changed or not DEPENDENCY_LINE_RE.match(text):
+            continue
+        item = changed[number]
         if LATEST_OR_WILDCARD_RE.search(text):
             violations.append(violation("implementation-policy.md", item, "Dependency version must not use latest or wildcard."))
         elif not ALLOW_DEPENDENCY_CHANGE:
             violations.append(violation("implementation-policy.md", item, "Dependency changes require explicit approval and audit. Set CODEX_RULES_ALLOW_DEPENDENCY_CHANGE=1 only after approval."))
-    if dependency_depth.get(path, 0) <= 0:
-        in_dependency_section[path] = False
     return violations
 
 
@@ -267,24 +267,20 @@ def scan_common_code_line(item: AddedLine, suffix: str) -> list[Violation]:
     return violations
 
 
-def scan_added_lines(lines: Iterable[AddedLine]) -> list[Violation]:
+def scan_added_lines(lines: Iterable[AddedLine], root: Path | None = None) -> list[Violation]:
     violations: list[Violation] = []
-    in_dependency_section: dict[str, bool] = {}
-    dependency_depth: dict[str, int] = {}
+    manifests: dict[str, dict[int, AddedLine]] = {}
 
     for item in lines:
         if should_skip(item.path):
             continue
-        if has_ignore(item.text):
+        if ALLOW_RULE_IGNORE and "codex-rule-ignore" in item.text:  # codex-rule-ignore: recognize the supported marker
             if not re.search(r"codex-rule-ignore(?::|\s+-\s+).{8,}", item.text):  # codex-rule-ignore: scanner definition validates this marker
                 violations.append(violation("RULES_CORE", item, "codex-rule-ignore requires a concrete reason."))  # codex-rule-ignore: scanner diagnostic names its supported suppression marker
             continue
         if item.path.endswith("package.json"):
-            violations.extend(scan_dependency_line(item, in_dependency_section, dependency_depth))
+            manifests.setdefault(item.path, {})[item.line_no] = item
             continue
-        if not is_code(item.path):
-            continue
-
         suffix = ext(item.path)
         comment_only = is_comment_only(item.text, item.path)
         if suffix in JS_EXTS and not comment_only:
@@ -295,16 +291,17 @@ def scan_added_lines(lines: Iterable[AddedLine]) -> list[Violation]:
             violations.extend(scan_common_code_line(item, suffix))
         if COMMENTED_OUT_CODE_RE.search(item.text):
             violations.append(violation("coding-conventions.md", item, "Do not add commented-out code; delete it and rely on git history."))
+    for path, changed in manifests.items():
+        violations.extend(scan_dependencies(root, path, changed))
     return violations
 
 
-def function_length_violation(rel: str, start: int, line: str, length: int) -> Violation:
+def function_length_violation(rel: str, start: int, length: int) -> Violation:
     return Violation(
         "coding-conventions.md",
         rel,
         start,
         f"Function appears too long ({length} lines). Split around single responsibilities.",
-        line.strip(),
     )
 
 
@@ -326,7 +323,7 @@ def scan_python_function_lengths(rel: str, file_lines: list[str]) -> list[Violat
                 break
         length = end - start
         if length > 45:
-            violations.append(function_length_violation(rel, start, line, length))
+            violations.append(function_length_violation(rel, start, length))
     return violations
 
 
@@ -346,21 +343,15 @@ def scan_javascript_function_lengths(rel: str, file_lines: list[str]) -> list[Vi
                 break
         length = end - start + 1 if end >= start else 0
         if length > 45:
-            violations.append(function_length_violation(rel, start, line, length))
+            violations.append(function_length_violation(rel, start, length))
     return violations
 
 
 def scan_file_function_lengths(root: Path, rel: str) -> list[Violation]:
-    path = root / rel
-    if not path.is_file():
-        return []
     suffix = ext(rel)
     if suffix not in JS_EXTS and suffix not in PY_EXTS:
         return []
-    try:
-        file_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:  # codex-rule-ignore: handler returns safely on the following line
-        return []
+    file_lines = read_source(root / rel)
     if suffix in PY_EXTS:
         return scan_python_function_lengths(rel, file_lines)
     return scan_javascript_function_lengths(rel, file_lines)
@@ -379,12 +370,11 @@ def scan_function_length(root: Path, paths: Iterable[str]) -> list[Violation]:
 
 
 def format_report(violations: Sequence[Violation]) -> str:
-    header = f"[rules-enforce] BLOCK: {len(violations)} markdown-rule violation(s) detected in changed code."
+    level = "WARN" if MODE == "warn" else "BLOCK"
+    header = f"[rules-enforce] {level}: {len(violations)} markdown-rule violation(s) detected in changed code."
     body = [header]
     for v in violations[:MAX_REPORT_ITEMS]:
         body.append(f"- {v.rule}: {v.path}:{v.line_no}: {v.message}")
-        if v.evidence:
-            body.append(f"  evidence: {v.evidence}")
     if len(violations) > MAX_REPORT_ITEMS:
         body.append(f"- ... {len(violations) - MAX_REPORT_ITEMS} more omitted. Fix the reported violations and repeat the scan.")
     body.append("Use a narrower fix, or add `codex-rule-ignore: <specific reason>` only when a project rule explicitly permits an exception.")
@@ -395,7 +385,6 @@ def main() -> int:
     data = read_json_stdin()
     cwd = data.get("cwd") or os.getcwd()
     hook_event = data.get("hook_event_name") or "manual"
-    tool_name = data.get("tool_name") or ""
 
     # For PreToolUse, do not scan; rules-guard handles read-before-mutate.
     if hook_event == "PreToolUse":
@@ -405,12 +394,17 @@ def main() -> int:
     if root is None:
         return 0
 
-    added = collect_added_lines(root)
+    try:
+        paths = changed_paths(root)
+        added = collect_added_lines(root, paths)
+    except subprocess.CalledProcessError:
+        print("[rules-enforce] Git の変更行を取得できません。", file=sys.stderr)
+        return 0 if MODE == "warn" else 2
     if not added:
         return 0
 
-    violations = scan_added_lines(added)
-    violations.extend(scan_function_length(root, changed_paths(root)))
+    violations = scan_added_lines(added, root)
+    violations.extend(scan_function_length(root, {item.path for item in added}))
 
     # Deduplicate while preserving order.
     seen: set[tuple[str, str, int, str]] = set()

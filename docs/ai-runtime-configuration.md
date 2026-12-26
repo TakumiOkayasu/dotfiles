@@ -58,6 +58,12 @@ Bashはコマンド文字列を調べるため、展開後のパスまでは判�
 記録は CLI 別に管理する。各ルールに目を通したかどうかは判定しない。
 変更が止まった場合は実装・修正内容を明示して依頼し直す。Codex では `$rules-required` も使える。
 
+## コード変更の検査
+
+Claude CodeとCodexの `PostToolUse` と `Stop` で同じ `common/hooks/rules-enforce.py` を実行する。既定では違反時に終了コード2を返し、完了を止める。実行済みの編集は取り消さない。どちらも既存の環境変数 `CODEX_RULES_ENFORCE_MODE=warn` を指定すると警告に留める。
+
+検査対象は変更されたソースと `package.json`。追加行を検査し、関数長については対象ファイル全体を確認する。`.env` 系やシンボリックリンクは対象から外す。診断にはファイル名と行番号、違反した規則を示し、ソース本文は載せない。
+
 ## Claude Code
 
 `install.sh` は tracked な `claude/` と `common/` から Claude 用 view を `.generated/ai-assets/claude/` に生成・検証してから `~/.claude/` へリンクする。`global_CLAUDE.md` は `CLAUDE.md` にリネームされる。外部スキルは共通の一覧から配置する。
