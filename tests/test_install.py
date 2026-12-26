@@ -180,7 +180,7 @@ class TestClaudeHookWiring:
             for hook in entry["hooks"]
         ]
 
-        assert '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-start-reminder.sh"' in session_start_commands
+        assert '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-start-reminder.sh" claude' in session_start_commands
         assert (
             "$HOME/.claude/hooks/vendor-skills-update.sh" not in session_start_commands
         )
@@ -1274,8 +1274,8 @@ class TestRuleDistribution:
         assert first.stdout == second.stdout
         assert "Generated at:" not in first.stdout
         assert str(tmp_path) not in first.stdout
-        assert "$rules-required" in first.stdout
-        assert "@rules-required" not in first.stdout
+        assert "[Simple Engineering: mandatory for this coding task]" in first.stdout
+        assert "$rules-required" not in first.stdout
 
     def test_rules_guard_error_uses_plugin_skill_invocation(
         self, tmp_path: Path
@@ -1958,6 +1958,20 @@ def _run_installed_hook(home: Path, cwd: Path, command: str, **event: object) ->
 
 class TestFreshInstallationReadback:
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_shell_refresh_settings_do_not_turn_a_question_into_an_edit_request(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        command = _installed_rule_hook(installed_home, runtime, "UserPromptSubmit")
+        result = _run_installed_hook(
+            installed_home, tmp_path, "export CODEX_RULES_FORCE_ENFORCED=1; " + command,
+            hook_event_name="UserPromptSubmit", prompt="READMEを要約して",
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == ""
+        marker = tmp_path / f"{runtime}_tmp/.{runtime}_rules_loaded"
+        assert "mode=core" in marker.read_text()
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_installed_hooks_ignore_project_python(
         self, installed_home: Path, tmp_path: Path, runtime: str,
     ) -> None:
@@ -2009,6 +2023,7 @@ class TestFreshInstallationReadback:
     def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
         for name in (
             "rules-inject.sh", "rules-guard.sh", "rules-lib.sh",
+            "session-resume.sh", "session-start-reminder.sh", "pre-compact-backup.sh", "response-check.py",
             "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
             "project-environment-check.sh", "primary-source-reminder.sh", "command-guard.sh",
         ):
@@ -2034,7 +2049,7 @@ class TestFreshInstallationReadback:
         assert output.count("DOCKER ENVIRONMENT") == 1
         assert output.count("GIT STATUS") == 1
         assert output.count("必ず一次ソースを確認すること") == 1
-        assert output.count("BLOCKED ACTIONS" if runtime == "claude" else "補助ガード") == 1
+        assert output.count("git commit と git push はユーザーが行います。") == 1
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     @pytest.mark.parametrize(("script", "command", "reason"), [
@@ -2380,16 +2395,82 @@ class TestFreshInstallationReadback:
         assert result.returncode == 2
         assert "synthetic-value" not in result.stderr + result.stdout
 
-    def test_prompt_checklist_is_claude_only(self, installed_home: Path, tmp_path: Path) -> None:
-        commands = _installed_hook_commands(installed_home, "claude", "UserPromptSubmit")
-        command, = (line for line in commands if "primary-source-check.sh" in line)
-        for prompt, expected in (("バグを修正して", 1), ("READMEを要約して", 0)):
-            result = _run_installed_hook(
-                installed_home, tmp_path, command, hook_event_name="UserPromptSubmit", prompt=prompt,
-            )
-            assert result.returncode == 0, result.stderr
-            assert result.stdout.count("[一次ソース確認]") == expected
-        assert not os.path.lexists(installed_home / ".codex/hooks/primary-source-check.sh")
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_session_restores_only_its_own_checkpoint_and_branch_notes(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        subprocess.run(["git", "init", "-q", "-b", "work/topic", str(tmp_path)], check=True)
+        _write_executable(tmp_path / "bin/docker", "#!/bin/sh\nexit 1\n")
+        for cli in ("claude", "codex"):
+            directory = tmp_path / f".{cli}"
+            (directory / "notes").mkdir(parents=True)
+            (directory / "notes/work-topic.md").write_text(f"note-for-{cli}\n")
+        transcript = tmp_path / "history.jsonl"
+        transcript.write_text(json.dumps({"message": {"role": "user", "content": "checkpoint marker"}}) + "\n")
+
+        def run(event: str, source: str) -> str:
+            output = ""
+            commands = _installed_hook_commands(installed_home, runtime, event, source)
+            assert commands
+            for command in commands:
+                result = _run_installed_hook(
+                    installed_home, tmp_path, command, hook_event_name=event, source=source,
+                    trigger="manual", transcript_path=str(transcript),
+                )
+                assert result.returncode == 0, (command, result.stderr)
+                output += result.stdout
+            return output
+
+        run("PreCompact", "manual")
+        other = "claude" if runtime == "codex" else "codex"
+        assert not (tmp_path / f".{other}/checkpoints/latest.md").exists()
+        compact = run("SessionStart", "compact")
+        assert compact.count("checkpoint marker") == 1
+        assert "note-for-" not in compact
+        startup = run("SessionStart", "startup")
+        assert startup.count(f"note-for-{runtime}") == 1
+        assert f"note-for-{other}" not in startup
+        assert "checkpoint marker" not in startup
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_same_response_warnings_and_test_evidence(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        def send(event: str, *, reverse: bool = False, **data: object) -> str:
+            commands = _installed_hook_commands(installed_home, runtime, event, str(data.get("tool_name", "")))
+            assert commands
+            messages = []
+            if reverse:
+                commands.reverse()
+            for command in commands:
+                result = _run_installed_hook(
+                    installed_home, tmp_path, command, hook_event_name=event,
+                    session_id="test-response", **data,
+                )
+                assert result.returncode == 0, (command, result.stderr)
+                if event == "Stop" and result.stdout:
+                    messages.append(json.loads(result.stdout)["systemMessage"])
+            return "\n".join(messages)
+
+        send("UserPromptSubmit", prompt="テストを実行して")
+        reply = "おっしゃる通りです。実装しました。"
+        warnings = send("Stop", last_assistant_message=reply)
+        assert warnings.count("おべっか検出") == 1
+        assert warnings.count("完了報告チェック") == 1
+        assert send("Stop", last_assistant_message=reply, stop_hook_active=True) == ""
+        tool = dict(tool_name="Bash", tool_input={"command": "pytest"}, tool_use_id="test-1")
+        for reverse in (False, True):
+            send("UserPromptSubmit", prompt="テストを再実行して")
+            send("PreToolUse", **tool)
+            send("PostToolUse", **tool, tool_response={"exit_code": 0})
+            assert "完了報告チェック" not in send("Stop", reverse=reverse, last_assistant_message="実装しました。")
+        send("UserPromptSubmit", prompt="追加のテストを実行して")
+        assert "完了報告チェック" in send("Stop", last_assistant_message="実装しました。")
+        # 標準出力だけでは成功を確認できない。
+        send("UserPromptSubmit", prompt="テストを再実行して")
+        send("PreToolUse", **tool)
+        send("PostToolUse", **tool, tool_response="passed, Process exited with code 0")
+        assert "完了報告チェック" in send("Stop", last_assistant_message="実装しました。")
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_installed_prompt_injects_only_mandatory_rules(
@@ -2406,6 +2487,9 @@ class TestFreshInstallationReadback:
             )
             assert result.returncode == 0, result.stderr
             assert result.stdout == expected
+            commands = _installed_hook_commands(installed_home, runtime, "UserPromptSubmit")
+            assert all("primary-source-check.sh" not in line for line in commands)
+            assert "一次ソース" in rules
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_installed_rules_gate_mutations_by_the_current_runtime_and_checksum(

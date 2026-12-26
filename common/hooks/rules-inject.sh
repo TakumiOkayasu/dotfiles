@@ -111,13 +111,14 @@ mkdir -p "$MARKER_DIR" 2>/dev/null || true
 TOTAL_BYTES=$(rules_total_bytes "$FILES_TMP")
 MODE="core"
 needs_enforcement && MODE="enforced"
-if [ "$RULES_RUNTIME" = claude ]; then
-    CONTEXT_MODE=compact
-    [ "$HOOK_EVENT" = UserPromptSubmit ] && CONTEXT_MODE=simple-engineering
-else
-    CONTEXT_MODE="${CODEX_RULES_CONTEXT_MODE:-compact}"
-    [ "${CODEX_RULES_FORCE_ENFORCED:-0}" = "1" ] && MODE="enforced"
-fi
+CONTEXT_MODE=compact
+case "$HOOK_EVENT" in
+    UserPromptSubmit|user-prompt-submit)
+        CONTEXT_MODE=simple-engineering ;;
+    Manual)
+        CONTEXT_MODE="${CODEX_RULES_CONTEXT_MODE:-compact}"
+        [ "${CODEX_RULES_FORCE_ENFORCED:-0}" = 1 ] && MODE=enforced ;;
+esac
 
 cat > "$MARKER" <<EOF_MARKER
 checksum=$CHECKSUM

@@ -77,7 +77,7 @@ def test_session_memory_policy_name_and_runtime_paths_match_generated_views() ->
         "bin/claude-init-project",
         "bin/git-new-feature",
         "bin/git-cleanup-branch",
-        "claude/hooks/session-start-notes-loader.sh",
+        "common/hooks/session-resume.sh",
         "claude/notes/README.md",
         "claude/notes/_template.md",
         "claude/scratch/README.md",
@@ -223,7 +223,7 @@ def test_methodology_skills_are_not_keyword_injected() -> None:
     ("pre-tool-use", "Bash", ["file-protection.py", "command-approval.py", "tdd-review.py"]),
     ("post-tool-use", "Bash", ["tdd-review.py", "rules-enforce.py"]),
     ("user-prompt-submit", "", ["tdd-review.py"]),
-    ("stop", "", ["rules-enforce.py"]),
+    ("stop", "", ["rules-enforce.py", "response-check.py"]),
 ])
 def test_codex_dispatcher_requires_the_python_launcher(
     tmp_path: Path, event: str, tool: str, scripts: list[str],
@@ -403,7 +403,83 @@ def test_commit_policy_has_no_unreachable_checkpoint_hook() -> None:
             ("SessionStart", "session-resume.sh"),
         ):
             assert any(
-                hook["command"] == '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/' + name + '"'
+                hook["command"] == '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/' + name + '" claude'
                 for entry in settings["hooks"][event]
                 for hook in entry["hooks"]
             ), (root, event, name)
+
+
+def run_session_hook(name: str, runtime: str, cwd: Path | str, **fields: str) -> str:
+    return subprocess.run(
+        [REPO_ROOT / "common/hooks" / name, runtime],
+        input=json.dumps({"cwd": str(cwd), **fields}),
+        text=True, capture_output=True, timeout=10, check=True,
+    ).stdout
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_session_resume_scopes_context_by_event_and_runtime(tmp_path: Path, runtime: str) -> None:
+    project = tmp_path / "project with spaces"
+    subprocess.run(["git", "init", "-qb", "feat/task", project], check=True)
+    for owner in ("claude", "codex"):
+        state = project / f".{owner}"
+        (state / "notes").mkdir(parents=True)
+        (state / "notes/feat-task.md").write_text(f"{owner}-notes")
+        (state / "checkpoints").mkdir()
+        (state / "checkpoints/latest.md").write_text(f"{owner}-manual\n" * 40 + "line-41\n")
+        (state / "progress.md").write_text(f"## 現在のタスク\n- [ ] {owner}-task\n## 完了\nhistory\n")
+
+    for source in ("startup", "resume", "compact", "clear"):
+        output = run_session_hook("session-resume.sh", runtime, project, source=source)
+        assert output.count(f"{runtime}-notes") == int(source in ("startup", "resume"))
+        assert output.count(f"{runtime}-manual") == (40 if source in ("resume", "compact") else 0)
+        assert output.count(f"{runtime}-task") == int(source != "clear")
+        assert ("codex-" if runtime == "claude" else "claude-") not in output
+        assert "line-41" not in output and "history" not in output
+
+
+@pytest.mark.parametrize("branch", ["main", "master"])
+def test_session_resume_skips_default_branch_notes(tmp_path: Path, branch: str) -> None:
+    subprocess.run(["git", "init", "-qb", branch, tmp_path], check=True)
+    notes = tmp_path / ".codex/notes"
+    notes.mkdir(parents=True)
+    (notes / f"{branch}.md").write_text("not a task")
+    assert run_session_hook("session-resume.sh", "codex", tmp_path, source="startup") == ""
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_session_backup_keeps_only_user_text_in_own_checkpoint(tmp_path: Path, runtime: str) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        '{"message":{"role":"user","content":[{"type":"text","text":"依頼"},'
+        '{"type":"tool_result","content":"tool output"}]}}\n'
+        '{"message":{"role":"assistant","content":"reply"}}\n'
+        '{"message":"unknown event"}\n'
+    )
+    run_session_hook("pre-compact-backup.sh", runtime, tmp_path, trigger="manual",
+                     transcript_path=str(transcript))
+    other = "codex" if runtime == "claude" else "claude"
+    assert not (tmp_path / f".{other}").exists()
+    output = run_session_hook("session-resume.sh", runtime, tmp_path, source="compact")
+    assert output.count("依頼") == 1
+    assert "tool output" not in output and "reply" not in output
+
+
+def test_session_hooks_keep_linked_state_separate(tmp_path: Path) -> None:
+    target = tmp_path / ".codex/checkpoints"
+    target.mkdir(parents=True)
+    (target / "latest.md").write_text("manual checkpoint")
+    (tmp_path / ".claude").symlink_to(tmp_path / ".codex", target_is_directory=True)
+    run_session_hook("pre-compact-backup.sh", "claude", tmp_path)
+    assert (target / "latest.md").read_text() == "manual checkpoint"
+    assert run_session_hook("session-resume.sh", "claude", tmp_path, source="resume") == ""
+
+
+@pytest.mark.parametrize("cwd", ["", ".", "missing"])
+def test_session_hooks_ignore_invalid_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert run_session_hook("pre-compact-backup.sh", "claude", cwd) == ""
+    assert run_session_hook("session-resume.sh", "claude", cwd, source="compact") == ""
+    assert not list(tmp_path.iterdir())
