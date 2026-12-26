@@ -1046,6 +1046,8 @@ def install_hooks(runtime, config):
     hooks.mkdir(parents=True)
     shutil.copy2(ROOT / 'common/hooks/tdd-review.py', hooks)
     if runtime == 'codex':
+        for name in ('command-approval.py', 'command-policy.json'):
+            shutil.copy2(ROOT / 'common/hooks' / name, hooks)
         shutil.copy2(ROOT / 'codex/hooks/hook-dispatcher.sh', hooks)
         for name in ('admin-command-block.sh', 'secret-leak-check.sh', 'file-protection.py'):
             shutil.copy2(ROOT / 'common/hooks' / name, hooks)

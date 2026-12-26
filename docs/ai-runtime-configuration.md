@@ -87,14 +87,16 @@ Codex設定の使い方は [Codexの使い方](../codex/README.md)を参照。�
 禁止を優先する。`git clean` は強制削除を拒否し、それ以外は毎回承認を求める。
 先頭の引数だけでは判定できない強制オプションの組み合わせも、共通フック `destructive-command-block.sh` で検査する。
 表にない操作にも既存のフック、サンドボックス、CLI の権限設定が適用される。
-承認対象は 1 件ずつ直接呼び出す。複合コマンドを分割できる範囲は CLI ごとに異なる。
+承認対象は1件ずつ直接呼び出す。`command-approval.py` は連結、パイプ、リダイレクト、承認できないモードや不明なモードを終了コード2で止める。
+単独で実行するときも、配置済みの承認ルールを確認してから各CLIに渡す。フックが許可を返すことはない。
+この検査はシェルの字句と配置済みの設定が対象で、任意のプログラム内部の実行やフック入力に含まれない起動時の上書きまでは判定できない。
 Codex の `PreToolUse` は `ask` をサポートしないため、承認要求にはネイティブのルールを使う。
 ユーザーが承認できないモードや自動審査では、承認対象を実行しない。
 
 `ai-init-project`、`ai-knowledge-keygen`、`ai-qcd` は、引数なし・help・dry-run・routeを含め、AIによる直接実行のたびにユーザー承認を求める。
 
 - Claude Code: `permissions.ask` を使用する。既存のdenyとsandboxは維持する。
-- Codex: `command-safety.rules` の `prompt` を使用する。実効設定で `approval_policy = "on-request"` と `approvals_reviewer = "user"` を確認する。既存のconfig.tomlはinstall時に上書きされない。既存のより厳しい管理設定を緩めない。granular設定の場合は `approval_policy.granular.rules = true` が必要。承認したコマンドはsandbox外で実行される場合がある。
+- Codex: `command-safety.rules` の `prompt` を使用する。実効設定で `approval_policy = "on-request"` と `approvals_reviewer = "user"` を確認する。既存のconfig.tomlはinstall時に上書きされない。既存のより厳しい管理設定を緩めない。このフックはPython 3.11以上で設定を読み取る。自動審査やgranularを含む他の構成では承認対象を停止する。承認したコマンドはsandbox外で実行される場合がある。
 - 常時許可は選択しない。承認不可・拒否時は実行しない。各CLIをPATH上の名前で個別に呼ぶ。任意のシェルやPythonからの実行を封じるOS-level制御ではない。
 - WindowsではWSL2側にClaude Code/Codexとdotfilesを配置する。Windowsネイティブのinstaller.ps1にはAIツールを追加しない。
 - 鍵はWSL2のLinux ext4上に置く。Windowsドライブのマウント先は不可。WSLでの保存先確認には `findmnt` が必要。確認できない場合は鍵を生成・読み込みしない。macOS/WSL2とも鍵の生成先に第三者のアクセスを許すACLがないことを確認する。

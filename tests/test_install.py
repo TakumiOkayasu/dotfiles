@@ -2098,6 +2098,109 @@ class TestFreshInstallationReadback:
         invoke(probe, 0)
         assert "Docker推奨" in invoke(hooks / "docker-build-check.sh", 2)
 
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("command", "mode", "expected"), [
+        ("ai-qcd route", "default", 0),
+        ("ai-init-project --help", "auto", 0),
+        ("ai-knowledge-keygen --help", "acceptEdits", 0),
+        ("git clean -n", "default", 0),
+        ("git clean -d --force", "default", 2),
+        ("ai-qcd route && git status", "default", 2),
+        ("git status; ai-init-project", "default", 2),
+        ("git status\ngit clean -n", "default", 2),
+        ("ai-knowledge-keygen | cat", "default", 2),
+        ("ai-qcd route > output", "default", 2),
+        ("env ai-qcd route", "default", 2),
+        ("./ai-init-project", "default", 2),
+        ("git -C src clean -n", "default", 2),
+        ("git clean -n", "dontAsk", 2),
+        ("ai-qcd --help", "bypassPermissions", 2),
+        ("ai-init-project --help", "unrecognized", 2),
+        ("ai-knowledge-keygen", None, 2),
+        ("git status && git diff", "dontAsk", 0),
+        ("printf '%s' 'ai-qcd route'", "default", 0),
+        ("ai-qcd-helper", "bypassPermissions", 0),
+        ("git grep ai-qcd", "default", 0),
+        ("echo ok # it's a test", "default", 0),
+        ("ls bin/ai-init-project", "default", 0),
+        ("printf '%s' ai-qcd", "default", 0),
+        ("git status && git grep ai-qcd", "default", 0),
+        ("ai-qcd route; git status", "default", 2),
+        ("ai-qcd route | cat", "default", 2),
+        ("git status && ai-qcd route", "default", 2),
+        ("git status; env DEBUG=1 ai-qcd route", "default", 2),
+        ("MODE=1 ai-qcd route", "default", 2),
+    ])
+    def test_approval_requires_direct_interactive_command(
+        self, installed_home: Path, tmp_path: Path, runtime: str, command: str, mode: str | None, expected: int,
+    ) -> None:
+        # 0 はネイティブの承認判定へ渡す。フック単体で許可を返してはならない。
+        for handler in _installed_hook_commands(installed_home, runtime, "UserPromptSubmit"):
+            result = _run_installed_hook(
+                installed_home, tmp_path, handler, hook_event_name="UserPromptSubmit", prompt="テストを修正して",
+            )
+            assert result.returncode == 0, result.stderr
+        event = {"permission_mode": mode} if mode else {}
+        results = [
+            _run_installed_hook(installed_home, tmp_path, handler, hook_event_name="PreToolUse",
+                                tool_name="Bash", tool_input={"command": command}, **event)
+            for handler in _installed_hook_commands(installed_home, runtime, "PreToolUse", "Bash")
+        ]
+        assert results
+        assert {r.returncode for r in results if r.returncode} == ({2} if expected else set())
+        if not expected:
+            assert not any("permissionDecision" in r.stdout for r in results)
+        elif "force" not in command:
+            assert any("単独" in r.stderr for r in results)
+
+    @pytest.mark.parametrize(("runtime", "path", "replacement"), [
+        ("codex", "config.toml", 'approval_policy = "on-request"\napprovals_reviewer = "auto_review"'),
+        ("codex", "config.toml", 'approval_policy = "never"\napprovals_reviewer = "user"'),
+        ("claude", "settings.json", '{"permissions":{"ask":[]}}'),
+        ("codex", "rules/command-safety.rules", '# no prompt rules'),
+    ])
+    def test_approval_rejects_inactive_rules(
+        self, installed_home: Path, tmp_path: Path, runtime: str, path: str, replacement: str,
+    ) -> None:
+        self._assert_approval_stopped(installed_home, tmp_path, runtime, path, replacement)
+
+    @pytest.mark.parametrize(("runtime", "missing"), [
+        ("codex", "rules/command-safety.rules"), ("codex", "config.toml"),
+        ("claude", "settings.json"), ("claude", "hooks/command-policy.json"),
+        ("codex", "hooks/command-approval.py"), ("claude", "hooks/command-approval.py"),
+    ])
+    def test_approval_requires_installed_policy(
+        self, installed_home: Path, tmp_path: Path, runtime: str, missing: str,
+    ) -> None:
+        self._assert_approval_stopped(installed_home, tmp_path, runtime, missing, None)
+
+    @staticmethod
+    def _assert_approval_stopped(
+        installed_home: Path, tmp_path: Path, runtime: str, path: str, replacement: str | None,
+    ) -> None:
+        home = tmp_path / "home"
+        config = home / ("." + runtime)
+        source = installed_home / ("." + runtime)
+        shutil.copytree(source / "hooks", config / "hooks")
+        if runtime == "codex":
+            (config / "rules").mkdir()
+            shutil.copy2(source / "rules/command-safety.rules", config / "rules")
+            shutil.copy2(source / "config.toml", config)
+        else:
+            shutil.copy2(source / "settings.json", config)
+        if replacement is None:
+            (config / path).unlink()
+        else:
+            (config / path).write_text(replacement)
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", "Bash")
+        registered, = (c for c in commands if "command-approval.py" in c or "hook-dispatcher.sh" in c)
+        result = _run_installed_hook(
+            home, tmp_path, registered, hook_event_name="PreToolUse", tool_name="Bash",
+            tool_input={"command": "ai-qcd route synthetic-value"}, permission_mode="default",
+        )
+        assert result.returncode == 2
+        assert "synthetic-value" not in result.stderr + result.stdout
+
     def test_prompt_checklist_is_claude_only(self, installed_home: Path, tmp_path: Path) -> None:
         commands = _installed_hook_commands(installed_home, "claude", "UserPromptSubmit")
         command, = (line for line in commands if "primary-source-check.sh" in line)

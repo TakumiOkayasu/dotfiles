@@ -95,6 +95,15 @@
             "timeout": 4200
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/command-approval.py\" claude || exit 2"
+          }
+        ]
       }
     ],
     "PostToolUse": [
