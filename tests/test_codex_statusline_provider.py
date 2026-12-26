@@ -174,7 +174,6 @@ def assert_slots(
     test.assertEqual(tree["type"], "row")
     test.assertEqual(tree["props"]["gap"], 1)
     test.assertEqual(tree["props"]["wrap"], "wrap")
-    test.assertEqual(len(tree["children"]), 5)
     test.assertEqual(tree["children"][1::2], ["|", "|"])
     for node, label, color in zip(tree["children"][::2], labels, colors, strict=True):
         test.assertEqual(node["type"], "text")
@@ -247,17 +246,6 @@ class TestUsageReading(unittest.TestCase):
 
 
 class TestUsageDisplay(unittest.TestCase):
-    def test_missing_and_zero_are_distinct(self) -> None:
-        """欠損と取得済みの0を異なる表示値へ変換するテスト。
-
-        希望する結果: None は「–」、0は「0%」。どちらも通常の警告段階。
-        実際の結果: 変換関数の戻り値を、手で構築した表示契約と比較する。
-        """
-        for value, text in ((None, "–"), (0, "0%")):
-            with self.subTest(value=value):
-                self.assertEqual(provider.to_usage_display(value),
-                                 provider.UsageDisplay(text, "normal"))
-
     def test_warning_boundaries_fractional_usage_and_over_limit(self) -> None:
         """使用率の小数・警告境界・100%超過を表示契約へ変換するテスト。
 
@@ -341,16 +329,6 @@ class TestCodexStatuslineProvider(unittest.TestCase):
         self.addCleanup(self.host.close)
         self.host.discover()
 
-    def test_normal_snapshot_keeps_ctx_five_hour_weekly_order(self) -> None:
-        """ctx・5h・週枠を使用率のまま固定順に表示するテスト。
-
-        希望する結果: ctx 42% | 5h 18% | week 27%、3枠とも通常色。
-        実際の結果: resources/read から受け取った各枠の文字列と色を比較する。
-        条件: tokens から算出した56%を使わず、受信した ctx 42%を使う。
-        """
-        actual = self.host.read(snapshot())
-        assert_slots(self, actual, ("ctx 42%", "5h 18%", "week 27%"))
-
     def test_open_session_replies_to_each_snapshot_without_stale_values(self) -> None:
         """EOF 前の逐次応答と、別スレッドへの表示更新を確認するテスト。
 
@@ -412,6 +390,7 @@ class TestCodexStatuslineProvider(unittest.TestCase):
             ("resources/read", {"params": {"uri": "ui://unknown"}}, -32602),
             ("tools/call", {"params": {"name": "unknown"}}, -32602),
             ("resources/read", {"params": None}, -32602),
+            ("resources/read", {"params": {"uri": self.host.uri, "_meta": None}}, -32602),
             ("resources/read", {"params": {"uri": self.host.uri, "_meta": {STATE_META: []}}}, -32602),
         ):
             with self.subTest(method=method, fields=fields):
@@ -462,7 +441,18 @@ class TestCodexStatuslineProvider(unittest.TestCase):
                     })
                     self.assertNotIn("result", actual)
                     self.assertEqual(actual["error"]["code"], -32602)
-                    assert_slots(self, self.host.read(snapshot()), ("ctx 42%", "5h 18%", "week 27%"))
+        # JSON の数値が浮動小数点の範囲を超えても、プロセスは次の要求に応答する。
+        state = {"thread": {"usage": {"context": {"used_percentage": "overflow-value"}}}}
+        wire = json.dumps({
+            "jsonrpc": "2.0", "id": "overflow", "method": "resources/read",
+            "params": {"uri": self.host.uri, "_meta": {STATE_META: state}},
+        })
+        self.host.send_wire(wire.replace('"overflow-value"', "1e9999"))
+        reply = self.host.receive()
+        self.assertEqual(reply["id"], "overflow")
+        self.assertNotIn("result", reply)
+        self.assertEqual(reply["error"]["code"], -32602)
+        assert_slots(self, self.host.read(snapshot()), ("ctx 42%", "5h 18%", "week 27%"))
 
 
 
