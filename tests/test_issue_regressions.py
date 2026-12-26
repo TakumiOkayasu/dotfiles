@@ -460,9 +460,30 @@ def test_session_backup_keeps_only_user_text_in_own_checkpoint(tmp_path: Path, r
                      transcript_path=str(transcript))
     other = "codex" if runtime == "claude" else "claude"
     assert not (tmp_path / f".{other}").exists()
+    # 復元時に表示される先頭40行より後ろも保存内容の検査対象。
+    saved = (tmp_path / f".{runtime}/checkpoints/latest.md").read_text()
+    restored = run_session_hook("session-resume.sh", runtime, tmp_path, source="compact")
+    for content in (saved, restored):
+        assert content.count("依頼") == 1
+        assert "tool output" not in content and "reply" not in content
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_session_backup_replaces_manual_checkpoint_without_transcript(tmp_path: Path, runtime: str) -> None:
+    state = tmp_path / f".{runtime}"
+    checkpoint = state / "checkpoints/latest.md"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text("manual checkpoint")
+    for source in ("startup", "clear"):
+        assert run_session_hook("session-resume.sh", runtime, tmp_path, source=source) == ""
+
+    progress = state / "progress.md"
+    progress.write_text("## 現在のタスク\n- [ ] compact progress marker\n")
+    run_session_hook("pre-compact-backup.sh", runtime, tmp_path, trigger="manual")
+    progress.unlink()
     output = run_session_hook("session-resume.sh", runtime, tmp_path, source="compact")
-    assert output.count("依頼") == 1
-    assert "tool output" not in output and "reply" not in output
+    assert "Pre-Compact Backup" in output and "compact progress marker" in output
+    assert "manual checkpoint" not in output
 
 
 def test_session_hooks_keep_linked_state_separate(tmp_path: Path) -> None:
@@ -475,11 +496,13 @@ def test_session_hooks_keep_linked_state_separate(tmp_path: Path) -> None:
     assert run_session_hook("session-resume.sh", "claude", tmp_path, source="resume") == ""
 
 
-@pytest.mark.parametrize("cwd", ["", ".", "missing"])
+@pytest.mark.parametrize("cwd", ["", ".", None])
 def test_session_hooks_ignore_invalid_cwd(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd: str | None,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    if cwd is None:
+        cwd = str(tmp_path / "missing")
     assert run_session_hook("pre-compact-backup.sh", "claude", cwd) == ""
     assert run_session_hook("session-resume.sh", "claude", cwd, source="compact") == ""
     assert not list(tmp_path.iterdir())

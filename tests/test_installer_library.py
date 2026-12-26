@@ -77,17 +77,7 @@ def test_shell_install_uses_repository_root_from_other_cwd(
     assert list(other.iterdir()) == []
 
 
-@pytest.mark.parametrize("source", ["mise", "explicit"])
-def test_installer_uses_selected_python_from_another_project(tmp_path: Path, source: str) -> None:
-    home = tmp_path / "home"
-    config = home / ".codex/config.toml"
-    config.parent.mkdir(parents=True)
-    config.write_text('model = "custom"\n')
-    (tmp_path / ".python-version").write_text("3.13.5\n")
-    foreign = tmp_path / "foreign"
-    foreign.mkdir()
-    (foreign / "hashlib.py").write_text('raise RuntimeError("wrong module")\n')
-    (tmp_path / "json.py").write_text('raise RuntimeError("wrong working directory")\n')
+def _prepare_python_lookup(tmp_path: Path) -> None:
     wrong = tmp_path / "python3"
     wrong.write_text("#!/bin/sh\nexit 82\n")
     wrong.chmod(0o755)
@@ -99,6 +89,20 @@ def test_installer_uses_selected_python_from_another_project(tmp_path: Path, sou
         'echo "$TEST_PYTHON"\n'
     )
     mise.chmod(0o755)
+
+
+@pytest.mark.parametrize("source", ["mise", "explicit"])
+def test_installer_uses_selected_python_from_another_project(tmp_path: Path, source: str) -> None:
+    home = tmp_path / "home"
+    config = home / ".codex/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('model = "custom"\n')
+    (tmp_path / ".python-version").write_text("3.13.5\n")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "hashlib.py").write_text('raise RuntimeError("wrong module")\n')
+    (tmp_path / "json.py").write_text('raise RuntimeError("wrong working directory")\n')
+    _prepare_python_lookup(tmp_path)
     python = tmp_path / "python with spaces"
     python.symlink_to(sys.executable)
     env = {
@@ -152,8 +156,48 @@ def test_failed_mise_lookup_does_not_switch_to_path_python(tmp_path: Path) -> No
     assert "mise install" in result.stderr
 
 
+@pytest.mark.parametrize("patch,release,accepted", [
+    (10, "final", False),
+    (11, "candidate", False),
+    (11, "final", True),
+])
+def test_installer_requires_supported_final_python_even_for_matching_pin(
+    tmp_path: Path, patch: int, release: str, accepted: bool,
+) -> None:
+    repo = tmp_path / "repo"
+    copy_installer(repo)
+    (repo / ".python-version").write_text(f"3.14.{patch}\n")
+    # 指定版と実行版の不一致で先に止まらないよう、実行版の情報だけを差し替える。
+    home = tmp_path / "home"
+    home.mkdir()
+    (tmp_path / "python3").symlink_to(sys.executable)
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env python3\n"
+        "from collections import namedtuple\n"
+        "import sys\n"
+        "Version = namedtuple('Version', 'major minor micro releaselevel serial')\n"
+        f"sys.version_info = Version(3, 14, {patch}, {release!r}, 0)\n"
+        "sys.argv = sys.argv[sys.argv.index('-c') + 1:]\n"
+        "exec(sys.argv[0])\n"
+    )
+    python.chmod(0o755)
+    result = subprocess.run(
+        ["sh", str(repo / "install.sh")], cwd=tmp_path, input="q\n",
+        env={**os.environ, "HOME": str(home), "DOTFILES_PYTHON": str(python),
+             "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True, text=True, timeout=10,
+    )
+    if accepted:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert "DOTFILES_PYTHON" in result.stderr
+        assert "Traceback" not in result.stderr
+    assert not list(home.iterdir())
+
+
 @pytest.mark.parametrize("pin,python", [
-    ("3.14.10", sys.executable),
     ("3.15.999", sys.executable),
     ("3.15", sys.executable),
     (None, "python3"),

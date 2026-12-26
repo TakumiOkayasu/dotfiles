@@ -462,32 +462,15 @@ class TestPortableShellConfiguration:
             file_path.parent.mkdir(parents=True, exist_ok=True)
             file_path.write_text("fixture\n", encoding="utf-8")
 
-        submodule_check = subprocess.run(
-            ["git", "check-ignore", "-q", "--", ".gitmodules"],
-            check=False,
-            cwd=repository,
-            capture_output=True,
-            text=True,
-        )
-        add_result = subprocess.run(
-            ["git", "add", "--", ".gitmodules"],
-            check=False,
-            cwd=repository,
-            capture_output=True,
-            text=True,
-        )
+        def is_ignored(path: str) -> bool:
+            result = subprocess.run(["git", "check-ignore", "-q", "--", path], cwd=repository)
+            assert result.returncode in (0, 1), path
+            return result.returncode == 0
 
-        assert submodule_check.returncode == 1
-        assert add_result.returncode == 0, add_result.stderr
-        for ignored_path in (".DS_Store", "secrets/service.pem"):
-            ignored_check = subprocess.run(
-                ["git", "check-ignore", "-q", "--", ignored_path],
-                check=False,
-                cwd=repository,
-                capture_output=True,
-                text=True,
-            )
-            assert ignored_check.returncode == 0, ignored_path
+        assert not is_ignored(".gitmodules")
+        subprocess.run(["git", "add", "--", ".gitmodules"], cwd=repository, check=True)
+        assert is_ignored(".DS_Store")
+        assert is_ignored("secrets/service.pem")
 
 
 class TestScopedConfiguration:
@@ -1504,13 +1487,21 @@ class TestScriptCli:
 
 
 class TestRulesEnforceScanner:
-    """rules scanner の検出順と関数境界を直接検証する"""
+    """変更行の検査を、利用者に返す終了コードと診断で検証する。"""
 
     @staticmethod
     def _git(repo: Path, *args: str) -> None:
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
             cwd=repo, capture_output=True, check=True,
+        )
+
+    @staticmethod
+    def _scan(repo: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=repo, input="{}",
+            env={"HOME": str(repo), "PATH": os.environ["PATH"]},
+            text=True, capture_output=True, timeout=10,
         )
 
     @pytest.mark.parametrize("state", ["tracked", "staged", "untracked", "initial"])
@@ -1527,10 +1518,7 @@ class TestRulesEnforceScanner:
             stream.write("    pass\n" * 45)
         if state in ("staged", "initial"):
             self._git(tmp_path, "add", ".")
-        result = subprocess.run(
-            [sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
-            input="{}", text=True, capture_output=True, timeout=10,
-        )
+        result = self._scan(tmp_path)
         assert result.returncode == 2, result.stderr
         first = 2 if state == "tracked" else 1
         assert f"{code.name}:{first + 1}: Do not use print" in result.stderr
@@ -1618,8 +1606,11 @@ class TestRulesEnforceScanner:
         app = tmp_path / "app.py"
         app.write_text("print('synthetic-private-value')\n")
         (tmp_path / ".env.secret.py").write_text("print('not inspected')\n")
-        commands = _installed_hook_commands(installed_home, runtime, event, tool)
-        command, = (c for c in commands if "rules-enforce.py" in c or "hook-dispatcher.sh" in c)
+        entry = "rules-enforce.py" if runtime == "claude" else "hook-dispatcher.sh"
+        hooks = _installed_hooks(installed_home, runtime, event, tool)
+        handler, = (hook for hook in hooks if entry in hook["command"])
+        assert handler.get("async", False) is False
+        command = handler["command"]
 
         def run(prefix=""):
             return _run_installed_hook(installed_home, tmp_path, prefix + command,
@@ -1687,8 +1678,7 @@ class TestRulesEnforceScanner:
         self._git(tmp_path, "add", ".")
         self._git(tmp_path, "commit", "-qm", "baseline")
         manifest.write_text(after)
-        result = subprocess.run([sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
-                                input="{}", text=True, capture_output=True, timeout=10)
+        result = self._scan(tmp_path)
         assert result.returncode == (2 if expected else 0), result.stderr
         if expected:
             assert "package.json:1:" in result.stderr
@@ -1711,6 +1701,9 @@ class TestRulesEnforceScanner:
                                          "export CODEX_RULES_ALLOW_DEPENDENCY_CHANGE=1; " + command,
                                          hook_event_name="Stop")
             assert result.returncode == status, result.stderr
+            if status:
+                assert "implementation-policy.md: package.json:1:" in result.stderr
+                assert "latest or wildcard" in result.stderr
 
     @pytest.mark.parametrize("tracked", [False, True])
     @pytest.mark.parametrize("indent", [None, 2])
@@ -1728,9 +1721,9 @@ class TestRulesEnforceScanner:
             "dependencies": {"demo": "latest"},
             "_comment": f"{marker}: unrelated fixture rationale",
         }, indent=indent))
-        result = subprocess.run([sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
-                                input="{}", text=True, capture_output=True, timeout=10)
+        result = self._scan(tmp_path)
         assert result.returncode == 2
+        assert "implementation-policy.md: package.json:" in result.stderr
         assert result.stderr.count("latest or wildcard") == 1
         assert "unrelated fixture" not in result.stderr
 
@@ -1741,89 +1734,53 @@ class TestRulesEnforceScanner:
         self._git(tmp_path, "add", ".")
         self._git(tmp_path, "commit", "-qm", "baseline")
         package.write_text(package.read_text().replace("1.0.0", "latest"))
-        result = subprocess.run([sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=tmp_path,
-                                input="{}", text=True, capture_output=True, timeout=10)
+        result = self._scan(tmp_path)
         assert result.returncode == 2
         assert "package.json:4:" in result.stderr
         assert result.stderr.count("latest or wildcard") == 1
 
-    def test_should_preserve_added_line_detection_order(self) -> None:
-        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
-        added_line = scanner["AddedLine"]
-        scan_added_lines = scanner["scan_added_lines"]
-        lines = (
-            added_line("src/app.py", 1, "pri" + "nt('value')", True),
-            added_line("src/app.py", 2, "except " + "Exception:", True),
-            added_line("src/app.py", 3, "TO" + "DO: later", True),
+    def test_reports_violations_in_source_order_including_missing_ignore_reason(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        marker = "-".join(("codex", "rule-ignore"))
+        task = "TO" + "DO"
+        (tmp_path / "app.py").write_text(
+            f"try:\n    print('value')\nexcept Exception:\n    pass  # {task}: later\n"
+            f"# {marker}\n"
         )
-
-        violations = scan_added_lines(lines)
-
-        assert [item.rule for item in violations] == [
-            "implementation-policy.md",
-            "coding-conventions.md",
-            "coding-conventions.md",
-            "coding-conventions.md",
-        ]
-
-    def test_should_check_dependencies_on_a_new_manifest(self) -> None:
-        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
-        added_line = scanner["AddedLine"]
-        scan_added_lines = scanner["scan_added_lines"]
-        lines = (
-            added_line("package.json", 1, '{ "dependencies": {', True),
-            added_line("package.json", 2, '    "demo": "latest"', True),
-            added_line("package.json", 3, "  }}", True),
+        result = self._scan(tmp_path)
+        assert result.returncode == 2, result.stderr
+        diagnostics = [line for line in result.stderr.splitlines() if line.startswith("- ")]
+        expected = (
+            "implementation-policy.md: app.py:2: Do not use print",
+            "coding-conventions.md: app.py:3: Avoid broad",
+            "coding-conventions.md: app.py:3: Do not use empty",
+            f"coding-conventions.md: app.py:4: {task}",
+            "RULES_CORE: app.py:5:",
         )
+        for line, message in zip(diagnostics, expected, strict=True):
+            assert message in line
 
-        violations = scan_added_lines(lines)
-
-        assert len(violations) == 1
-        assert violations[0].rule == "implementation-policy.md"
-        assert "latest or wildcard" in violations[0].message
-
-    def test_should_require_concrete_inline_ignore_reason(self) -> None:
-        # Keep the test directive split so the scanner does not treat it as an exemption.
-        directive_parts = ("codex", "rule-ignore")
-        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
-        added_line = scanner["AddedLine"]
-        scan_added_lines = scanner["scan_added_lines"]
-
-        violations = scan_added_lines(
-            [
-                added_line(
-                    "src/app.py",
-                    1,
-                    "# " + "-".join(directive_parts),
-                    True,
-                )
-            ]
-        )
-
-        assert len(violations) == 1
-        assert violations[0].rule == "RULES_CORE"
-
-    def test_should_enforce_python_function_length_at_46_lines(self) -> None:
-        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
-        scan_lengths = scanner["scan_python_function_lengths"]
-        allowed = ["def allowed():", *["    value = 1"] * 44]
-        blocked = ["def blocked():", *["    value = 1"] * 45]
-
-        assert scan_lengths("src/allowed.py", allowed) == []
-        violations = scan_lengths("src/blocked.py", blocked)
-        assert len(violations) == 1
-        assert violations[0].line_no == 1
-
-    def test_should_end_javascript_function_at_matching_brace(self) -> None:
-        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
-        scan_lengths = scanner["scan_javascript_function_lengths"]
-        allowed = ["function allowed() {", *["  value += 1;"] * 43, "}"]
-        blocked = ["function blocked() {", *["  value += 1;"] * 44, "}"]
-
-        assert scan_lengths("src/allowed.js", allowed) == []
-        violations = scan_lengths("src/blocked.js", blocked)
-        assert len(violations) == 1
-        assert violations[0].line_no == 1
+    @pytest.mark.parametrize("filename,header,statement,end", [
+        ("app.py", "def example():", "    value = 1", []),
+        ("app.js", "function example() {", "  value += 1;", ["}"]),
+    ])
+    def test_function_length_limit_is_45_lines(
+        self, tmp_path: Path, filename: str, header: str, statement: str, end: list[str],
+    ) -> None:
+        self._git(tmp_path, "init", "-q")
+        source = tmp_path / filename
+        for length in (45, 46):
+            lines = [header] + [statement] * (length - 1 - len(end)) + end
+            if filename == "app.js":
+                lines.append("const other = 0;")
+            source.write_text("\n".join(lines) + "\n")
+            result = self._scan(tmp_path)
+            assert result.returncode == (0 if length == 45 else 2), result.stderr
+            if length == 46:
+                assert result.stderr.count("Function appears too long") == 1
+                assert f"{filename}:1: Function appears too long (46 lines)" in result.stderr
+            else:
+                assert not result.stderr
 
 
 class TestInstallPathConflicts:
@@ -2127,17 +2084,21 @@ def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return home
 
 
-def _installed_hook_commands(home: Path, runtime: str, event: str, match: str = "") -> list[str]:
+def _installed_hooks(home: Path, runtime: str, event: str, match: str = "") -> list[dict]:
     if runtime == "claude":
         settings = json.loads((home / ".claude/settings.json").read_text())
     else:
         settings = tomllib.loads((home / ".codex/config.toml").read_text())
     return [
-        hook["command"]
+        hook
         for group in settings["hooks"][event]
         if "matcher" not in group or re.fullmatch(group["matcher"], match)
         for hook in group["hooks"]
     ]
+
+
+def _installed_hook_commands(home: Path, runtime: str, event: str, match: str = "") -> list[str]:
+    return [hook["command"] for hook in _installed_hooks(home, runtime, event, match)]
 
 
 def _installed_rule_hook(home: Path, runtime: str, event: str, match: str = "") -> str:
@@ -2221,18 +2182,20 @@ class TestFreshInstallationReadback:
         assert "synthetic-private-path" not in result.stdout + result.stderr
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.usefixtures("generate_install_time_ai_assets")
     def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
         for name in (
             "rules-inject.sh", "rules-guard.sh", "rules-lib.sh", "rules-enforce.py",
             "session-resume.sh", "session-start-reminder.sh", "pre-compact-backup.sh", "response-check.py",
             "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
+            "docker-build-check.sh", "local-command-block.sh",
             "project-environment-check.sh", "primary-source-reminder.sh", "command-guard.sh",
         ):
             source = REPO_ROOT / "common/hooks" / name
             installed = installed_home / f".{runtime}/hooks" / name
-            assert source.is_file(), name
+            generated = REPO_ROOT / ".generated/ai-assets" / runtime / "hooks" / name
             assert os.access(installed, os.X_OK), installed
-            assert installed.read_bytes() == source.read_bytes()
+            assert generated.read_bytes() == installed.read_bytes() == source.read_bytes(), name
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     def test_session_start_reports_environment_once(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
@@ -2493,8 +2456,7 @@ class TestFreshInstallationReadback:
         invoke(probe, 0)
         assert "Docker推奨" in invoke(hooks / "docker-build-check.sh", 2)
 
-    @pytest.mark.parametrize("runtime", ["claude", "codex"])
-    @pytest.mark.parametrize(("command", "mode", "expected"), [
+    APPROVAL_CASES = [
         ("ai-qcd route", "default", 0),
         ("ai-init-project --help", "auto", 0),
         ("ai-knowledge-keygen --help", "acceptEdits", 0),
@@ -2525,7 +2487,10 @@ class TestFreshInstallationReadback:
         ("git status && ai-qcd route", "default", 2),
         ("git status; env DEBUG=1 ai-qcd route", "default", 2),
         ("MODE=1 ai-qcd route", "default", 2),
-    ])
+    ]
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("command", "mode", "expected"), APPROVAL_CASES)
     def test_approval_requires_direct_interactive_command(
         self, installed_home: Path, tmp_path: Path, runtime: str, command: str, mode: str | None, expected: int,
     ) -> None:
@@ -2838,17 +2803,12 @@ class TestFreshInstallationReadback:
         self, installed_home: Path
     ) -> None:
         """bin/ 配下の CLI を原本へ直接リンクする。"""
-        home = installed_home
-
-        _assert_direct_link(
-            home / ".local" / "bin" / "git-new-feature",
-            REPO_ROOT / "bin" / "git-new-feature",
-        )
-        _assert_direct_link(
-            home / ".local" / "bin" / "qa-nightmare-preflight",
-            REPO_ROOT / "bin" / "qa-nightmare-preflight",
-        )
-        assert os.access(REPO_ROOT / "bin" / "qa-nightmare-preflight", os.X_OK)
+        local_bin = installed_home / ".local/bin"
+        sources = {path.name: path for path in (REPO_ROOT / "bin").iterdir() if path.is_file()}
+        assert {"git-new-feature", "qa-nightmare-preflight"} <= sources.keys()
+        for name, source in sources.items():
+            _assert_direct_link(local_bin / name, source)
+        assert os.access(local_bin / "qa-nightmare-preflight", os.X_OK)
 
     def test_install_creates_claude_symlinks(self, installed_home: Path) -> None:
         """install 後に ~/.claude/ 配下にシンボリックリンクが作られる"""
@@ -2896,19 +2856,6 @@ class TestFreshInstallationReadback:
         _assert_direct_link(codex_dir / skill, generated / skill)
         marketplace = Path(".agents/plugins/marketplace.json")
         _assert_direct_link(home / marketplace, generated / marketplace)
-
-    def test_install_creates_bin_symlinks(self, installed_home: Path) -> None:
-        """install -f で bin/ 内のファイルが ~/.local/bin/ にリンクされる"""
-        home = installed_home
-
-        local_bin = home / ".local" / "bin"
-        assert local_bin.is_dir(), "~/.local/bin/ should be created"
-
-        # bin/ 内の代表的なファイルがリンクされていること
-        for bin_file in (REPO_ROOT / "bin").iterdir():
-            if bin_file.is_file():
-                link = local_bin / bin_file.name
-                assert link.is_symlink(), f"{bin_file.name} should be symlinked"
 
     @pytest.mark.parametrize("runtime", ["claude", "codex"])
     @pytest.mark.parametrize(("image", "expected"), [
@@ -2971,19 +2918,6 @@ class TestFreshInstallationReadback:
         assert ".DS_Store" in content
         # variant (.gitignore.work / .private) が結合されていること
         assert ("**/.codex/" in content) or ("Private-specific" in content)
-
-    def test_install_creates_xdg_gitattributes_symlink(
-        self, installed_home: Path
-    ) -> None:
-        """install 後 ~/.config/git/attributes が repo の .gitattributes へのリンク"""
-        home = installed_home
-
-        attributes = home / ".config" / "git" / "attributes"
-        assert attributes.is_symlink()
-        assert (
-            attributes.resolve()
-            == (REPO_ROOT / "config" / "git" / ".gitattributes").resolve()
-        )
 
     def test_lmstudio_launch_keeps_installed_policy(self, installed_home: Path) -> None:
         # Parse the documented example as data. Never start a model or server.

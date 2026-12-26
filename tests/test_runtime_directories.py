@@ -12,6 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_generate_ai_assets import copy_repository, run_generator
+from tests.test_install import _run_install_sh
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -303,13 +306,25 @@ def test_preflight_locates_selected_runtime(tmp_path: Path, monkeypatch: pytest.
     assert checklists == root / "checklists"
 
 
-def test_installer_round_trip_keeps_runtime_overrides_outside_home(tmp_path: Path) -> None:
-    from tests.test_install import _run_install_sh
+def _assert_runtime_overrides(home: Path, claude: Path, codex: Path) -> None:
+    assert (claude / "rules/coding-conventions.md").is_file()
+    assert (claude / "hooks/destructive-command-block.sh").is_file()
+    settings = json.loads((claude / "settings.json").read_text())
+    # Claude plugin data follows CLAUDE_CONFIG_DIR; CODEX_HOME isn't writable by Claude.
+    assert settings["sandbox"]["filesystem"]["allowWrite"] == [str(claude / "plugins/data")]
+    expected_import = "@" + str(codex / "AGENTS.md").replace(" ", "\\ ")
+    assert expected_import in (claude / "CLAUDE.md").read_text()
+    assert (codex / "agents/code_reviewer.toml").is_file()
+    assert (codex / "plugins/dotfile-work-codex/skills/tdd/SKILL.md").is_file()
+    assert (codex / "config.toml").is_file()
+    marketplace = json.loads((home / ".agents/plugins/marketplace.json").read_text())
+    assert marketplace["plugins"][0]["source"]["path"] == str(codex / "plugins/dotfile-work-codex")
+    assert not (home / ".claude").exists()
+    assert not (home / ".codex").exists()
 
-    repo = tmp_path / "repo"
-    shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", ".generated", ".pytest_cache", "__pycache__", ".venv"))
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+def test_installer_round_trip_keeps_runtime_overrides_outside_home(tmp_path: Path) -> None:
+    repo = copy_repository(tmp_path)
     home = tmp_path / "home"
     home.mkdir()
     claude = tmp_path / "claude account"
@@ -323,20 +338,7 @@ def test_installer_round_trip_keeps_runtime_overrides_outside_home(tmp_path: Pat
     (claude / "vendor/agent-skills/.git").mkdir(parents=True)
     for _ in range(2):
         _run_install_sh(repo, home, env_overrides=overrides, use_fake_vendor=False)
-        assert (claude / "rules/coding-conventions.md").is_file()
-        assert (claude / "hooks/destructive-command-block.sh").is_file()
-        settings = json.loads((claude / "settings.json").read_text())
-        # Claude plugin data follows CLAUDE_CONFIG_DIR; CODEX_HOME isn't writable by Claude.
-        assert settings["sandbox"]["filesystem"]["allowWrite"] == [str(claude / "plugins/data")]
-        expected_import = "@" + str(codex / "AGENTS.md").replace(" ", "\\ ")
-        assert expected_import in (claude / "CLAUDE.md").read_text()
-        assert (codex / "agents/code_reviewer.toml").is_file()
-        assert (codex / "plugins/dotfile-work-codex/skills/tdd/SKILL.md").is_file()
-        assert (codex / "config.toml").is_file()
-        marketplace = json.loads((home / ".agents/plugins/marketplace.json").read_text())
-        assert marketplace["plugins"][0]["source"]["path"] == str(codex / "plugins/dotfile-work-codex")
-        assert not (home / ".claude").exists()
-        assert not (home / ".codex").exists()
+        _assert_runtime_overrides(home, claude, codex)
     original_assets = {
         path: path.read_bytes()
         for path in (claude / "settings.json", claude / "CLAUDE.md", home / ".agents/plugins/marketplace.json")
@@ -375,17 +377,7 @@ def test_inline_dispatcher_registration_accepts_quoted_config_template(tmp_path:
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("runtime", ("claude", "codex"))
-def test_shell_guards_use_shared_sources(
-    generate_install_time_ai_assets: None, runtime: str,
-) -> None:
-    hooks = ROOT / ".generated/ai-assets" / runtime / "hooks"
-    for name in ("docker-build-check.sh", "local-command-block.sh"):
-        assert (hooks / name).read_bytes() == (ROOT / "common/hooks" / name).read_bytes()
-
-
-@pytest.mark.parametrize("runtime", ("claude", "codex"))
-@pytest.mark.parametrize(("command", "build", "local"), [
+HOST_COMMAND_CASES = [
     ("npm run build", 0, 0),
     ("cargo build", 0, 0),
     ("dotnet build", 0, 0),
@@ -426,7 +418,11 @@ def test_shell_guards_use_shared_sources(
     ('grep -E "php|node|go" README.md', 0, 0),
     ("node --version synthetic-argument", 0, 2),
     ("git status && python3 synthetic-file.py", 0, 2),
-])
+]
+
+
+@pytest.mark.parametrize("runtime", ("claude", "codex"))
+@pytest.mark.parametrize(("command", "build", "local"), HOST_COMMAND_CASES)
 def test_shell_guards_share_host_policy(
     tmp_path: Path, generate_install_time_ai_assets: None, runtime: str, command: str, build: int, local: int,
 ) -> None:
@@ -630,8 +626,6 @@ def test_marketplace_root_rewrite_preserves_remote_subdirectory(tmp_path: Path, 
 
 
 def test_default_install_helpers_ignore_outer_runtime_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests.test_generate_ai_assets import copy_repository
-    from tests.test_install import _run_install_sh
     from tests.install_helpers import run_installer_functions
 
     repo = copy_repository(tmp_path)
@@ -668,8 +662,6 @@ def test_default_install_helpers_ignore_outer_runtime_roots(tmp_path: Path, monk
 def test_partial_upgrade_does_not_redirect_the_other_cli(
     tmp_path: Path, category: str, selected: str, other: str, entry: str,
 ) -> None:
-    from tests.test_generate_ai_assets import copy_repository
-
     repo = copy_repository(tmp_path)
     home = tmp_path / "home"
     (home / ".claude/vendor/agent-skills/.git").mkdir(parents=True)
@@ -680,11 +672,14 @@ def test_partial_upgrade_does_not_redirect_the_other_cli(
     installed.parent.mkdir(exist_ok=True, parents=True)
     installed.symlink_to(previous)
     env = {**os.environ, "HOME": str(home), "DOTFILES_EXTERNAL_SKILLS_OFFLINE": "1"}
-    result = subprocess.run(
-        [repo / "install.sh"], cwd=tmp_path, env=env, input=f"{category}\nn\ny\n",
-        text=True, capture_output=True, timeout=30,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+
+    def install_selected() -> None:
+        subprocess.run(
+            [repo / "install.sh"], cwd=tmp_path, env=env, input=f"{category}\nn\ny\n",
+            text=True, capture_output=True, timeout=30, check=True,
+        )
+
+    install_selected()
     assert (home / f".{selected}/hooks/run-python.sh").is_file()
     assert installed.read_text() == "previous runtime"
     assert not (home / f".{other}/hooks/python-runtime").exists()
@@ -695,16 +690,19 @@ def test_partial_upgrade_does_not_redirect_the_other_cli(
     assert result.returncode != 0 and "install.sh" in result.stderr
     assert installed.read_text() == "previous runtime"
 
+    # 現行版の両CLIをまとめて導入した後も、選んだ側だけを更新する。
+    _run_install_sh(repo, home)
+    source = repo / "common/hooks/run-python.sh"
+    before = source.read_bytes()
+    source.write_bytes(before + b"\n# updated\n")
+    install_selected()
+    assert (home / f".{selected}/hooks/run-python.sh").read_bytes() == source.read_bytes()
+    assert (home / f".{other}/hooks/run-python.sh").read_bytes() == before
 
-def test_default_install_isolates_homes_and_migrates_registered_links(tmp_path: Path) -> None:
+
+def _install_legacy_links(repo: Path, first: Path, entries: dict[str, str]) -> None:
     from tests.install_helpers import run_link_backend
-    from tests.test_generate_ai_assets import copy_repository, run_generator
-    from tests.test_install import _run_install_sh
 
-    repo = copy_repository(tmp_path)
-    first, second = tmp_path / "first home", tmp_path / "second home"
-    first.mkdir()
-    entries = {"claude": "settings.json", "codex": "hooks/hook-dispatcher.sh"}
     # 旧版の両 CLI は同じ検査用ツリーを参照し、Python 起動用のリンクを持たない。
     for runtime, entry in entries.items():
         source = Path(".generated/ai-assets") / runtime / entry
@@ -713,6 +711,13 @@ def test_default_install_isolates_homes_and_migrates_registered_links(tmp_path: 
         result = run_link_backend(repo, first, runtime, f"{source}:.{runtime}/{entry}")
         assert result.returncode == 0, result.stderr
 
+
+def test_default_install_isolates_homes_and_migrates_registered_links(tmp_path: Path) -> None:
+    repo = copy_repository(tmp_path)
+    first, second = tmp_path / "first home", tmp_path / "second home"
+    first.mkdir()
+    entries = {"claude": "settings.json", "codex": "hooks/hook-dispatcher.sh"}
+    _install_legacy_links(repo, first, entries)
     _run_install_sh(repo, second)
     # 別の HOME に移っても、移行前の配布先を単独生成で上書きしない。
     blocked = run_generator(repo)
