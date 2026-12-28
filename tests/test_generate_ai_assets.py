@@ -729,7 +729,7 @@ class TestDadsDesignPolicy(unittest.TestCase):
         base = "https://design.digital.go.jp/dads/foundations/"
         for topic in (
             "color", "typography", "icon", "layout", "link-text", "spacing",
-            "corner-shapes", "elevation",
+            "corner-shapes", "elevation", "alt-text",
         ):
             with self.subTest(topic=topic):
                 self.assertIn(f"{base}{topic}/", rule)
