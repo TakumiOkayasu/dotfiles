@@ -476,10 +476,8 @@ class TestGeneratedViews(unittest.TestCase):
         _, body = (source / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)
         # Codex は先頭の見出しの後にランタイム固有の説明を挿入する。
         steps = body.lstrip().partition("\n")[2].strip()
-        reference = "references/decisions.md"
-        examples = (source / reference).read_text(encoding="utf-8").partition("\n")[2].strip()
+        references = ("references/decisions.md", "references/patterns.md")
         self.assertTrue(steps, "Missing review instructions")
-        self.assertTrue(examples, "Missing decision examples")
 
         for runtime, home in (("claude", ".claude"), ("codex", ".codex/plugins/dotfile-work-codex")):
             with self.subTest(runtime=runtime):
@@ -500,8 +498,12 @@ class TestGeneratedViews(unittest.TestCase):
                 self.assertIn("name: ui-design-review", header)
                 self.assertRegex(header, r"(?m)^description:[ \t]+\S")
                 self.assertIn(steps, instructions)
-                self.assertIn(f"]({reference})", instructions)
-                self.assertIn(examples, files[f"{prefix}/{reference}"].read_text(encoding="utf-8"))
+                for reference in references:
+                    with self.subTest(reference=reference):
+                        examples = (source / reference).read_text(encoding="utf-8").partition("\n")[2].strip()
+                        self.assertTrue(examples, f"Missing reference content: {reference}")
+                        self.assertIn(f"]({reference})", instructions)
+                        self.assertIn(examples, files[f"{prefix}/{reference}"].read_text(encoding="utf-8"))
                 if runtime == "claude":
                     self.assertNotIn("disable-model-invocation: true", instructions)
                 else:
