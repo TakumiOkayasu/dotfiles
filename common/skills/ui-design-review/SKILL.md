@@ -28,6 +28,10 @@ description: UIやWeb画面の新規設計、変更、レビューで、利用�
 配色や余白の修正案は、DADS、既存の操作慣習、承認済みのブランド要件と照合する。
 文言は `writing-output.md` に従い、制作メモの混入や、別ページから直接来た人に必要な条件の欠落を調べる。
 
+画面や操作の設計・変更・レビューに着手するとき、[用途別の設計パターン](references/patterns.md)から該当する項目を選び、公式資料と照合する。
+既存の契約を踏まえて採用、現状維持、対象外、未確認を判断する。DADSの必須基準を守り、適合する既存の設計トークンを再利用する。参考資料の配色、寸法、部品をそのまま持ち込まない。
+採用したパターンの確認条件を `test-analysis` のテストリストに反映し、設計・実装・レビューで同じ条件を使う。
+
 Webの実装前に、機能ごとに [Modern Web Guidance](https://developer.chrome.com/docs/modern-web-guidance) の該当ガイドを参照する。
 確認画面なら [dialog](https://github.com/GoogleChrome/modern-web-guidance/blob/main/skills/modern-web-guidance/guides/ui-components/dialog.md)、折り返しなら [typography](https://github.com/GoogleChrome/modern-web-guidance/blob/main/skills/modern-web-guidance/guides/visual-design/typography.md) が候補になる。
 新しい標準機能を試すときは、既存部品と同じ操作を対象ブラウザで比較する。
