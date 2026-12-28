@@ -20,12 +20,6 @@
     "path": "SKILL.md",
     "license": "LICENSE"
   },
-  "unslop": {
-    "repository": "heydamir/unslop",
-    "revision": "620163eedb3529d9cd23a3994ed8d287d06f760d",
-    "path": "skills/unslop",
-    "license": "LICENSE"
-  },
   "i-have-adhd": {
     "repository": "ayghri/i-have-adhd",
     "revision": "e2b7b78789e132c286d11f104dcb2bb7038bd403",

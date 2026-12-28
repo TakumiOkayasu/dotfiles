@@ -21,15 +21,16 @@ def deploy(home: Path, *args: str, manifest: Path | None = None, offline: bool =
                           encoding='utf-8', timeout=30, check=False)
 
 
-def test_previews_all_seven_skills_for_both_runtimes_without_writes(tmp_path: Path) -> None:
+def test_previews_pinned_skills_for_both_runtimes_without_writes(tmp_path: Path) -> None:
     home = tmp_path / 'home'
     claude = home / 'custom claude' / 'skills'
     result = deploy(home, 'install', '--dry-run', '--claude-skills', str(claude), '--codex')
     assert result.returncode == 0, result.stderr
-    for skill in ('yomiyasu', 'textlint-ai-writing', 'ponytail', 'humanizer', 'unslop',
-                  'i-have-adhd', 'security-audit'):
-        assert str(claude / skill) in result.stdout
-        assert str(home / '.agents' / 'skills' / skill) in result.stdout
+    for root in (claude, home / '.agents' / 'skills'):
+        for skill in ('yomiyasu', 'textlint-ai-writing', 'ponytail', 'humanizer',
+                      'i-have-adhd', 'security-audit'):
+            assert str(root / skill) in result.stdout
+        assert str(root / 'unslop') not in result.stdout
     assert not home.exists()
 
 
@@ -49,7 +50,10 @@ def test_installer_uses_the_selected_claude_root_without_placing_codex_skills(tm
     assert result.returncode == 0, result.stderr
 
 
-def test_installs_pinned_resources_reuses_cache_and_removes_only_owned_links(tmp_path: Path) -> None:
+@pytest.mark.parametrize('operation', ['install', 'uninstall'])
+def test_installs_pinned_resources_reuses_cache_and_removes_only_owned_links(
+    tmp_path: Path, operation: str,
+) -> None:
     upstream = tmp_path / 'upstream'
     upstream.mkdir()
 
@@ -110,15 +114,17 @@ def test_installs_pinned_resources_reuses_cache_and_removes_only_owned_links(tmp
     assert (claude / 'demo/example.md').read_text() == 'Newer reference.'
     assert (codex / 'demo/SKILL.md').read_text() == 'Existing user skill'
 
-    # A removed manifest entry remains identifiable during uninstall.
+    # 通常の再配置でも、配布対象から外れたスキルの管理リンクだけを解除する。
+    cached = (claude / 'demo').readlink()
     manifest.write_text('{}')
-    preview = deploy(home, 'uninstall', '--dry-run', *options, manifest=manifest, offline=True)
+    preview = deploy(home, operation, '--dry-run', *options, manifest=manifest, offline=True)
     assert preview.returncode == 0, preview.stderr
     assert str(claude / 'demo') in preview.stdout
     assert (claude / 'demo').is_symlink()
-    removed = deploy(home, 'uninstall', *options, manifest=manifest, offline=True)
+    removed = deploy(home, operation, *options, manifest=manifest, offline=True)
     assert removed.returncode == 0, removed.stderr
     assert not (claude / 'demo').is_symlink()
+    assert (cached / 'example.md').read_text() == 'Newer reference.'
     assert (codex / 'demo/SKILL.md').read_text() == 'Existing user skill'
 
 

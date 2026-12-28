@@ -10,7 +10,6 @@
 | `textlint-ai-writing` | すべての出力で文章の癖を見直す。信頼済みの textlint と AI Writing プリセットがあれば標準入力からも検査 |
 | `ponytail` | 上流の主要スキル。モード切り替えなどのライフサイクルフックはプラグインで提供 |
 | `humanizer` | 上流の `SKILL.md` とライセンス |
-| `unslop` | Damir Sokolovsky（@heydamir）の上流スキルと同梱リソース。動画生成などの追加機能はプロジェクト側で必要なツールを用意 |
 | `i-have-adhd` | 上流のスキル本体と Codex 用メタデータ |
 | `security-audit` | Cloudflare の手順を参照した防御目的の静的レビュー。両ランタイムで明示的に呼び出す |
 
