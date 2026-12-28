@@ -426,6 +426,24 @@ class TestGeneratedViews(unittest.TestCase):
         self.assertEqual(instructions.count(policy.partition("\n")[2].strip()), 1)
         self.assertNotIn("<!-- writing-output-policy -->", instructions)
 
+        self.assertIn("個別手順の形式と必須項目を優先", policy)
+        self.assertIn("進捗と完了報告は字数より必要情報の保持を優先", policy)
+        self.assertIn("直してから表示、保存、送信する", policy)
+        self.assertIn("記載のない項目は補わない", policy)
+        items = policy.split("\n- ")
+        for topic, requirements in (
+            ("設計相談", ("共通の前提は一度", "推奨", "利点", "欠点")),
+            ("レビュー", ("同じ原因", "まとめ", "影響", "修正", "検証", "入力と期待値", "未実行", "別の文で")),
+            ("進捗", ("完了", "次", "残件", "待ちの理由", "担当", "未定")),
+            ("完了報告", ("検証の結果", "反映先", "失敗", "未確認", "操作", "期限")),
+        ):
+            with self.subTest(topic=topic):
+                item = next((s for s in items if s.startswith(topic)), "")
+                for term in requirements:
+                    self.assertIn(term, item)
+                if topic == "レビュー":
+                    self.assertNotRegex(item, r"三文|100字")
+
         for phrase in (
             "直接編集", "何から何を生成", "どこに変更が反映", "食い違った", "何を優先", "推測で決めない",
             "カタカナのほうが伝わりやすい",
