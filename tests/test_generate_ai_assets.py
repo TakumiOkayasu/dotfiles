@@ -727,12 +727,16 @@ class TestDadsDesignPolicy(unittest.TestCase):
     def test_all_foundations_have_primary_sources(self) -> None:
         rule = self.read_rule()
         base = "https://design.digital.go.jp/dads/foundations/"
+        rows = rule.partition("## 基本デザインの確認項目")[2].partition("## 設計・実装中")[0].splitlines()
         for topic in (
             "color", "typography", "icon", "layout", "link-text", "spacing",
-            "corner-shapes", "elevation",
+            "corner-shapes", "elevation", "alt-text",
         ):
             with self.subTest(topic=topic):
-                self.assertIn(f"{base}{topic}/", rule)
+                self.assertTrue(
+                    any(row.startswith("| ") and f"{base}{topic}/" in row for row in rows),
+                    f"Missing foundation row: {topic}",
+                )
         self.assertIn("確認日:", rule)
         self.assertIn("必須・推奨・作例", rule)
 
