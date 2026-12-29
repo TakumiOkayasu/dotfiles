@@ -1,68 +1,30 @@
-x-hooks: &hooks
+x-build: &build
   context: ..
   dockerfile: tests/Dockerfile
   args:
     DOTFILES_PYTHON_VERSION: ${DOTFILES_PYTHON_VERSION:?Run ./tests/compose.sh}
 
 x-installer: &installer
-  <<: *hooks
+  <<: *build
   dockerfile: tests/Dockerfile.install
 
 services:
   hooks-test:
-    build: *hooks
-    entrypoint:
-      - sh
-      - -c
-      - |
-        mkdir -p /workspace/hooks &&
-        cp -a /workspace/source-hooks/. /workspace/hooks/ &&
-        cp -a /workspace/common-hooks/. /workspace/hooks/ &&
-        chmod +x /workspace/hooks/*.sh &&
-        HOOK_DIR=/workspace/hooks sh /workspace/test_hooks.sh
-    volumes:
-      - ../claude/hooks:/workspace/source-hooks:ro
-      - ../common/hooks:/workspace/common-hooks:ro
-      - ./test_hooks.sh:/workspace/test_hooks.sh:ro
+    build:
+      <<: *build
+      target: claude-hooks
   codex-hooks-test:
-    build: *hooks
-    entrypoint:
-      - sh
-      - -c
-      - |
-        mkdir -p /workspace/hooks &&
-        cp -a /workspace/source-hooks/. /workspace/hooks/ &&
-        cp -a /workspace/common-hooks/. /workspace/hooks/ &&
-        chmod +x /workspace/hooks/*.sh &&
-        HOOK_DIR=/workspace/hooks sh /workspace/test_codex_hooks.sh &&
-        HOOK_DIR=/workspace/hooks sh /workspace/test_simple_engineering_hook.sh
-    volumes:
-      - ../codex/hooks:/workspace/source-hooks:ro
-      - ../common/hooks:/workspace/common-hooks:ro
-      - ../codex/bin:/workspace/bin:ro
-      - ./test_codex_hooks.sh:/workspace/test_codex_hooks.sh:ro
-      - ./test_simple_engineering_hook.sh:/workspace/test_simple_engineering_hook.sh:ro
+    build:
+      <<: *build
+      target: codex-hooks
   bin-test:
-    build: *hooks
-    entrypoint:
-      - sh
-      - -c
-      - |
-        /workspace/test_bin.sh &&
-        bash /workspace/test_ai_init_project.sh &&
-        sh /workspace/test_git_new_feature_validation.sh
-    volumes:
-      - ../bin:/workspace/bin:ro
-      - ../claude/notes:/workspace/claude/notes:ro
-      - ../claude/scratch:/workspace/claude/scratch:ro
-      - ./test_bin.sh:/workspace/test_bin.sh:ro
-      - ./test_ai_init_project.sh:/workspace/test_ai_init_project.sh:ro
-      - ./test_git_new_feature_validation.sh:/workspace/test_git_new_feature_validation.sh:ro
+    build:
+      <<: *build
+      target: cli
   shell-lint-test:
-    build: *hooks
-    entrypoint: ["sh", "/workspace/tests/test_shell_lint.sh"]
-    volumes:
-      - ..:/workspace:ro
+    build:
+      <<: *build
+      target: lint
   shell-test:
     build: *installer
     entrypoint: ["python", "-m", "pytest", "tests/test_shell_startup.py", "tests/test_shell_completion.py", "tests/test_shell_harness.py", "-q", "--durations=5"]
