@@ -56,6 +56,9 @@ jobs:
         # actions/checkout v5, pinned to an audited commit.
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      - name: Check Compose environment isolation
+        run: bash tests/test_compose_env.sh
+
       - name: Run hook tests
         run: ./tests/compose.sh run --build --rm hooks-test
 
