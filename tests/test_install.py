@@ -988,10 +988,9 @@ class TestInstallTestDockerfile:
 
     @pytest.mark.parametrize("filename", ["Dockerfile", "Dockerfile.install"])
     def test_images_use_the_python_build_argument(self, filename: str) -> None:
-        content = (REPO_ROOT / "tests" / filename).read_text(encoding="utf-8")
-        assert content.startswith(
-            "ARG DOTFILES_PYTHON_VERSION\nFROM python:${DOTFILES_PYTHON_VERSION}-slim\n"
-        )
+        lines = (REPO_ROOT / "tests" / filename).read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "ARG DOTFILES_PYTHON_VERSION"
+        assert lines[1].partition(" AS ")[0] == "FROM python:${DOTFILES_PYTHON_VERSION}-slim"
 
     def test_should_fail_on_warnings(self) -> None:
         """install-test で warning を見逃さない"""
