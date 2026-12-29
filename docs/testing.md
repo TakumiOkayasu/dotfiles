@@ -51,6 +51,14 @@ uvx pip-audit --requirement tests/requirements.txt
 - installer helper は全呼び出しの成功を検証する。削除確認は dangling symlink も残っていないことを検証する。
 - 機能固有の検証を関数単位へ絞る場合も、実 CLI の再インストール・アンインストールのテストを残す。速度のために production の検証や承認経路を省略しない。
 
+## Compose に渡すファイル
+
+Kiri でも `./tests/compose.sh` を使う。Compose の既定の `.env` 読み込みを無効にし、親シェルの `COMPOSE_ENV_FILES` を解除する。明示的に渡す `--env-file` や `-e` は対象外。
+
+リポジトリ直下の `.dockerignore` で全階層の `.env` と `.env.*` を除外する。各サービスはホストの作業ディレクトリをマウントせず、ビルド時のコピーを使う。編集後は必ず `--build` を付ける。インストーラーのテストは追跡ファイルを識別するため Git の履歴とインデックスを引き続き使う。過去のコミットや別名のファイルに記録された値は除外できない。
+
+`bash tests/test_compose_env.sh` は Git 管理下のファイルを一時ディレクトリに複製して、ダミーの環境ファイルで補間と全6サービスを検査する。新規ファイルを試す場合はあらかじめステージする。実行には Docker Compose と Git が必要。
+
 ## 時間の計測
 
 ```sh

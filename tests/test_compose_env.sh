@@ -4,11 +4,19 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+    if [ -n "${project:-}" ]; then
+        ./tests/compose.sh -p "$project" down --rmi local || echo "Cleanup failed: $project" >&2
+    fi
+    rm -rf "$work"
+}
+project=
+trap cleanup EXIT
 git ls-files -z -- . ':(exclude,glob)**/.env' ':(exclude,glob)**/.env.*' |
     tar -cf - --null -T - | tar -xf - -C "$work"
 cd "$work"
-export COMPOSE_PROJECT_NAME="envtest-${RANDOM}-$$"
+project="envtest-${RANDOM}-$$"
+export COMPOSE_PROJECT_NAME="$project"
 unset COMPOSE_DISABLE_ENV_FILE COMPOSE_ENV_FILES
 for dir in . tests claude/hooks common/hooks codex/hooks bin codex/bin claude/notes claude/scratch config/shell/zsh; do
     printf 'DOTFILES_PROBE_DEFAULT=dummy\n' > "$dir/.env"
@@ -35,8 +43,9 @@ COMPOSE_ENV_FILES="$work/tests/.env.local" check_interpolation 'inherited env fi
 check_service() {
     local service=$1
     shift
-    ./tests/compose.sh run -T --rm --build --entrypoint sh "$service" -ec '
+    ./tests/compose.sh run -T --rm --entrypoint sh "$service" -ec '
         for input do test -f "/workspace/$input" || exit 1; done
+        if env | grep "^DOTFILES_PROBE_" >/dev/null; then exit 42; fi
         found=$(find /workspace \( -name .env -o -name ".env.*" \) -print -quit)
         test -z "$found" || exit 42
     ' sh "$@" || {
@@ -49,6 +58,7 @@ check_service() {
     echo "OK: $service"
 }
 
+./tests/compose.sh build
 check_service hooks-test hooks/python-runtime test_hooks.sh
 check_service codex-hooks-test hooks/python-runtime bin/codex-rules test_codex_hooks.sh
 check_service bin-test bin/ai-init-project claude/notes/_template.md claude/scratch/_template.md
