@@ -388,7 +388,10 @@ class TestWritingQualityPolicy(unittest.TestCase):
     def test_source_comparison_requires_meaning_dimensions(self) -> None:
         policy = (REPO_ROOT / "common/rules/writing-output.md").read_text(encoding="utf-8")
         comparison = policy.partition("原文と照合する。")[0].rsplit("\n", 1)[-1]
-        for term in ("符号", "単位", "対象範囲", "対応関係", "完了状態", "行為者", "因果関係"):
+        for term in (
+            "符号", "単位", "集計指標", "数え方", "対象範囲", "対応関係",
+            "完了状態", "行為者", "因果関係", "許可", "義務", "禁止", "約束",
+        ):
             with self.subTest(term=term):
                 self.assertIn(term, comparison)
 
