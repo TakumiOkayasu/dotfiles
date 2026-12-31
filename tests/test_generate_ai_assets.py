@@ -394,6 +394,8 @@ class TestWritingQualityPolicy(unittest.TestCase):
         ):
             with self.subTest(term=term):
                 self.assertIn(term, comparison)
+        self.assertIn("途中の下書きだけでなく元資料とも照合", policy)
+        self.assertIn("依頼にない作業や約束を追加しない", policy)
 
 
 class TestGeneratedViews(unittest.TestCase):
