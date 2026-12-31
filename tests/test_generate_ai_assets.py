@@ -817,5 +817,19 @@ class TestCodexPluginCli(unittest.TestCase):
             self.assertEqual(invalid.stderr, "Unknown option: --hoo\n")
 
 
+class TestUiMotionGuidance(unittest.TestCase):
+    def test_motion_guidance_requires_reduced_motion_and_operation_checks(self) -> None:
+        path = REPO_ROOT / "common/skills/ui-design-review/references/patterns.md"
+        section = path.read_text(encoding="utf-8").partition("## 状態変化とモーション")[2]
+        self.assertTrue(section)
+        for term in (
+            "prefers-reduced-motion", "2.3.3", "(Level AAA)", "2.2.2", "(Level A)",
+            "5秒の条件がなく", "更新頻度の制御",
+            "フォーカス", "連打", "transitionend", "transition: all",
+        ):
+            with self.subTest(term=term):
+                self.assertIn(term, section)
+
+
 if __name__ == "__main__":
     unittest.main()
