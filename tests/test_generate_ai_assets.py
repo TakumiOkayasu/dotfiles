@@ -384,6 +384,15 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(list(home.iterdir()), [])
 
 
+class TestWritingQualityPolicy(unittest.TestCase):
+    def test_source_comparison_requires_meaning_dimensions(self) -> None:
+        policy = (REPO_ROOT / "common/rules/writing-output.md").read_text(encoding="utf-8")
+        comparison = policy.partition("原文と照合する。")[0].rsplit("\n", 1)[-1]
+        for term in ("符号", "単位", "対象範囲", "対応関係", "完了状態", "行為者", "因果関係"):
+            with self.subTest(term=term):
+                self.assertIn(term, comparison)
+
+
 class TestGeneratedViews(unittest.TestCase):
     """読み取り専用の検査だけで、同じ正本から生成した配布物を共有する。"""
 
