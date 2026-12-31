@@ -4,12 +4,12 @@
 
 ## 判断
 
-今回の12ケースではhumanizerを外した条件でも品質の低下は観測されなかった。
+今回の12ケースではhumanizerへの明示的な参照を外した条件でも品質の低下は観測されなかった。
 ただし、実Codex CLI/Claude Codeと固定モデルによる反復試験は未実施であるため、現時点で削除しない。
 
 ## 評価条件
 
-- 両条件に #657 の `writing-output.md` と当時の `natural-japanese.md` を提示した。
+- 両条件に #657 の初回差分 [3e2924ad](https://github.com/TakumiOkayasu/dotfiles/commit/3e2924ad788e5fad9d5524efd45f02c37723bb02) の `writing-output.md` と当時の `natural-japanese.md` を提示した。後から追加された評価条件はこの試行には含まない。
 - A: humanizerの観点を含む規約と、manifestで固定している上流 [humanizer v4.0.0](https://github.com/blader/humanizer/blob/a32f24407364c74c812b43c15926d638bee1e072/SKILL.md) を参照。
 - B: 共通規約からhumanizerの観点1行を除き、上流のスキルは参照しない。冒頭の観点数の表記は変更しなかった。
 - 同じ12件の原文と校正候補を使い、各条件を別のエージェントへ提示した。実効モデルID、effort、乱数は取得できていない。各条件1試行で、12件を同じエージェントにまとめて依頼した。
