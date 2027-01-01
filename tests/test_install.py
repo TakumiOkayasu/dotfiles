@@ -1020,6 +1020,134 @@ class TestInstallTestDockerfile:
         assert "tests/test_shell_harness.py" in entrypoint
 
 
+    @pytest.mark.parametrize("mode", ["import", "export"])
+    def test_dependency_cache_only_builds_dependency_targets(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+    ) -> None:
+        log = tmp_path / "docker.jsonl"
+        _write_executable(tmp_path / "docker", r"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+context = Path(sys.argv[-1])
+files = sorted(str(path.relative_to(context)) for path in context.rglob("*") if path.is_file())
+with open(os.environ["CACHE_TEST_LOG"], "a") as output:
+    output.write(json.dumps({"args": sys.argv[1:-1], "files": files}) + "\n")
+sys.exit(int(os.environ.get("CACHE_TEST_RC", "0")))
+""")
+        monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        monkeypatch.setenv("CACHE_TEST_LOG", str(log))
+        cache = tmp_path / "cache path"
+        result = subprocess.run(
+            ["bash", REPO_ROOT / "tests/cache-build-dependencies.sh", mode, cache],
+            cwd=tmp_path, capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        runs = [json.loads(line) for line in log.read_text().splitlines()]
+        assert len(runs) == 2
+        for run, target, dockerfile in zip(
+            runs, ("base", "dependencies"), ("Dockerfile", "Dockerfile.install"), strict=True,
+        ):
+            assert run["files"] == ["tests/Dockerfile", "tests/Dockerfile.install", "tests/requirements.txt"]
+            args = run["args"]
+            assert args[args.index("--target") + 1] == target
+            assert Path(args[args.index("--file") + 1]).name == dockerfile
+            assert args[args.index("--output") + 1] == "type=cacheonly"
+            assert args[args.index("--build-arg") + 1] == (
+                "DOTFILES_PYTHON_VERSION=" + (REPO_ROOT / ".python-version").read_text().strip()
+            )
+            flag = "--cache-from" if mode == "import" else "--cache-to"
+            value = f"type=local,src={cache}/{target}" if mode == "import" else (
+                f"type=local,dest={cache}/{target},mode=min"
+            )
+            assert args[args.index(flag) + 1] == value
+
+        log.unlink()
+        monkeypatch.setenv("CACHE_TEST_RC", "7")
+        failure = subprocess.run(
+            ["bash", REPO_ROOT / "tests/cache-build-dependencies.sh", mode, cache],
+            cwd=tmp_path, capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert failure.returncode == 7
+        assert len(log.read_text().splitlines()) == 1
+
+    def test_dependency_cache_is_optional_and_expires_daily(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/verify.yml").read_text()
+        for name in (
+            "Dependency cache epoch", "Restore isolated dependency cache",
+            "Import dependency cache", "Export dependency cache", "Save isolated dependency cache",
+        ):
+            step = workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+            assert "continue-on-error: true" in step
+        assert "date -u +%F" in workflow
+        assert "restore-keys:" not in workflow
+        assert "github.event.pull_request.head.repo.full_name == github.repository" in workflow
+        for path in ("tests/Dockerfile", "tests/Dockerfile.install", "tests/requirements.txt",
+                     ".python-version", "tests/cache-build-dependencies.sh"):
+            assert f"'{path}'" in workflow.split("key: docker-deps-v1-", 1)[1].splitlines()[0]
+        for name in (
+            "Check Compose environment isolation", "Run hook tests", "Run Codex hook tests",
+            "Run CLI tests", "Run shell lint tests", "Run installer and asset pipeline tests",
+        ):
+            step = workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+            assert "continue-on-error" not in step
+
+
+    @pytest.mark.parametrize("date_rc", [0, 7])
+    def test_dependency_cache_epoch_rejects_failed_date(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, date_rc: int,
+    ) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/verify.yml").read_text()
+        step = workflow.split("      - name: Dependency cache epoch\n", 1)[1]
+        step = step.split("\n      - ", 1)[0]
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines())
+        _write_executable(tmp_path / "date", f"#!/bin/sh\necho 2027-01-02\nexit {date_rc}\n")
+        output = tmp_path / "output"
+        monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+        result = subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", script],
+            cwd=tmp_path, capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert result.returncode == date_rc
+        if date_rc == 0:
+            assert output.read_text() == "date=2027-01-02\n"
+        else:
+            assert not output.exists()
+
+
+    @pytest.mark.parametrize(
+        ("size", "helper_rc", "du_rc", "expected", "eligible"),
+        [(255, 0, 0, 0, True), (256, 0, 0, 0, True), (257, 0, 0, 0, False),
+         (255, 7, 0, 7, False), (255, 0, 7, 7, False)],
+    )
+    def test_dependency_cache_size_gate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int,
+        helper_rc: int, du_rc: int, expected: int, eligible: bool,
+    ) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/verify.yml").read_text()
+        step = workflow.split("      - name: Export dependency cache\n", 1)[1]
+        step = step.split("\n      - ", 1)[0]
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines())
+        tests = tmp_path / "tests"
+        tests.mkdir()
+        _write_executable(tests / "cache-build-dependencies.sh", f"#!/bin/sh\nexit {helper_rc}\n")
+        _write_executable(tmp_path / "du", f"#!/bin/sh\nprintf '{size}\\tcache\\n'\nexit {du_rc}\n")
+        output = tmp_path / "output"
+        monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+        monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+        result = subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", script],
+            cwd=tmp_path, capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert result.returncode == expected
+        assert output.exists() is eligible
+        if eligible:
+            assert output.read_text() == "eligible=true\n"
+
+
 class TestCodexConfigTemplate:
     """Codex config template が共有可能な内容だけを持つことを検証するテスト"""
 
