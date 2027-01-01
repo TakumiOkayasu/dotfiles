@@ -5,10 +5,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
@@ -843,6 +845,67 @@ class GenerateStandardWorkflowSkillsTest(unittest.TestCase):
         self.assertIn("python3 scripts/generate-ai-assets.py --repo .", workflow)
         self.assertIn("python3 tests/test_generate_ai_assets.py", workflow)
         self.assertNotIn("Require generated views to be committed", workflow)
+
+
+class VerifyIndependentChecksTest(unittest.TestCase):
+    def test_workflow_runs_independent_steps_only_after_prerequisite(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/verify.yml").read_text()
+        for job, prerequisite_step, prerequisite, checks in (
+            ("generated-assets", "Generate install-time AI assets", "generate_assets", (
+                "Verify generated AI assets", "Verify AI knowledge policy",
+                "Verify AI tool approval", "Verify AI QCD",
+                "Verify AI knowledge sync", "Verify AI knowledge search",
+                "Require canonical sources to remain unchanged",
+            )),
+            ("regression", "Check Compose environment isolation", "compose_environment", (
+                "Run hook tests", "Run Codex hook tests", "Run CLI tests",
+                "Run shell lint tests", "Run installer and asset pipeline tests",
+            )),
+        ):
+            body = workflow.split(f"  {job}:\n", 1)[1]
+            body = re.split(r"(?m)^  [a-z-]+:\s*$", body, maxsplit=1)[0]
+            steps = {
+                name: content for name, content in re.findall(
+                    r"(?m)^      - name: (.+)\n((?:^(?: {8,}.*|)\n)*)", body
+                )
+            }
+            self.assertIn(f"id: {prerequisite}", steps[prerequisite_step])
+            for check in checks:
+                with self.subTest(job=job, check=check):
+                    self.assertIn(check, steps)
+                    self.assertIn(
+                        "if: ${{ !cancelled() && steps." + prerequisite
+                        + ".outcome == 'success' }}", steps[check],
+                    )
+                    self.assertNotIn("continue-on-error", steps[check])
+
+    def test_container_entrypoints_report_every_independent_failure(self) -> None:
+        dockerfile = (REPO_ROOT / "tests/Dockerfile").read_text()
+        entrypoints = {
+            stage: json.loads(re.search(r"(?m)^ENTRYPOINT (.+)$", content)[1])
+            for stage, content in re.findall(
+                r"(?ms)^FROM \S+ AS ([a-z-]+)\n(.*?)(?=^FROM |\Z)", dockerfile
+            )
+            if stage in {"cli", "codex-hooks"}
+        }
+        for stage, scripts in (
+            ("cli", ("test_bin.sh", "test_ai_init_project.sh", "test_git_new_feature_validation.sh")),
+            ("codex-hooks", ("test_codex_hooks.sh", "test_simple_engineering_hook.sh")),
+        ):
+            for failures in product((0, 1), repeat=len(scripts)):
+                with self.subTest(stage=stage, failures=failures), tempfile.TemporaryDirectory() as directory:
+                    for script, failure in zip(scripts, failures, strict=True):
+                        path = Path(directory) / script
+                        path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{script}'\nexit {failure}\n")
+                        path.chmod(0o700)
+                    result = subprocess.run(
+                        entrypoints[stage], cwd=directory, capture_output=True, text=True,
+                        timeout=10, check=False,
+                    )
+                    self.assertEqual(result.stdout.splitlines(), list(scripts))
+                    self.assertEqual(result.returncode, int(any(failures)))
+                    for script, failure in zip(scripts, failures, strict=True):
+                        self.assertEqual(f"FAIL: {script}" in result.stderr, bool(failure))
 
 
 if __name__ == "__main__":
