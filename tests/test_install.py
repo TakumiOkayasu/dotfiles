@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 40611)
-Total output lines: 3755
-
 #!/usr/bin/env python3
 """Installer readback and round-trip tests with isolated HOME directories."""
 
@@ -1539,7 +1536,881 @@ class TestRulesEnforceScanner:
     @staticmethod
     def _git(repo: Path, *args: str) -> None:
         subprocess.run(
-          …10611 tokens truncated….parametrize("name", [
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+            cwd=repo, capture_output=True, check=True,
+        )
+
+    @staticmethod
+    def _scan(repo: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", str(RULES_ENFORCE_PY)], cwd=repo, input="{}",
+            env={"HOME": str(repo), "PATH": os.environ["PATH"]},
+            text=True, capture_output=True, timeout=10,
+        )
+
+    @pytest.mark.parametrize("state", ["tracked", "staged", "untracked", "initial"])
+    def test_reports_changed_code_without_source_text(self, tmp_path: Path, state: str) -> None:
+        self._git(tmp_path, "init", "-q")
+        code = tmp_path / "変更 file.py"
+        if state != "initial":
+            if state == "tracked":
+                code.write_text("print('legacy')\n")
+                self._git(tmp_path, "add", ".")
+            self._git(tmp_path, "commit", "--allow-empty", "-qm", "baseline")
+        with code.open("a") as stream:
+            stream.write("def synthetic_private_function():\n    print('synthetic-private-value')\n")
+            stream.write("    pass\n" * 45)
+        if state in ("staged", "initial"):
+            self._git(tmp_path, "add", ".")
+        result = self._scan(tmp_path)
+        assert result.returncode == 2, result.stderr
+        first = 2 if state == "tracked" else 1
+        assert f"{code.name}:{first + 1}: Do not use print" in result.stderr
+        assert f"{code.name}:{first}: Function appears too long" in result.stderr
+        assert "synthetic" not in result.stderr + result.stdout
+        assert result.stderr.count("Do not use print") == 1
+
+    @pytest.mark.parametrize("edit", ["none", "staged", "unstaged"])
+    def test_rename_checks_only_new_lines_and_ignores_links(self, tmp_path: Path, edit: str) -> None:
+        self._git(tmp_path, "init", "-q")
+        (tmp_path / "old.py").write_text("print('previous violation')\nvalue = 1\n")
+        (tmp_path / "old-link.py").symlink_to(".env")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        self._git(tmp_path, "mv", "old.py", "new.py")
+        self._git(tmp_path, "mv", "old-link.py", "new-link.py")
+        (tmp_path / ".env").write_text("print('excluded-marker')\n")
+        if edit != "none":
+            with (tmp_path / "new.py").open("a") as stream:
+                stream.write("print('new')\n")
+            if edit == "staged":
+                self._git(tmp_path, "add", "new.py")
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        added = scanner["collect_added_lines"](tmp_path, scanner["changed_paths"](tmp_path))
+        assert [(line.path, line.line_no) for line in added] == ([] if edit == "none" else [("new.py", 3)])
+
+    def test_only_scannable_paths_reach_git_diff_and_file_reads(self, tmp_path: Path, monkeypatch) -> None:
+        self._git(tmp_path, "init", "-q")
+        eligible = tmp_path / "src.py"
+        blocked = [tmp_path / path for path in (".env.local.py", "data.txt", "vendor/file.py")]
+        for path in [eligible, *blocked]:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("baseline\n")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        eligible.write_text("value = 1\n")
+        blocked.extend([tmp_path / ".env", tmp_path / "record.env.js", tmp_path / "ignored.bin"])
+        for path in blocked:
+            path.write_text("print('excluded-marker')\n")
+        (tmp_path / "alias.py").symlink_to(blocked[0])
+        package = tmp_path / "package.json"
+        package.write_text('{"dependencies": {\n"package": "latest"\n}}\n')
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        run = subprocess.run
+        read = os.open
+        opened = set()
+
+        def observe_command(*args, **kwargs):
+            result = run(*args, **kwargs)
+            assert "excluded-marker" not in result.stdout
+            return result
+
+        def observe_file(path, flags, *args, **kwargs):
+            opened.add(Path(path))
+            return read(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", observe_command)
+        monkeypatch.setattr(os, "open", observe_file)
+        paths = scanner["changed_paths"](tmp_path)
+        added = scanner["collect_added_lines"](tmp_path, paths)
+        assert {line.path for line in added} == {eligible.name, package.name}
+        assert [v.path for v in scanner["scan_added_lines"](added)] == [package.name]
+        assert not scanner["scan_function_length"](tmp_path, paths)
+        assert opened == {eligible, package}
+
+    def test_untracked_file_replaced_by_a_link_is_not_read(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        target = tmp_path / "new.py"
+        target.touch()
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        paths = scanner["changed_paths"](tmp_path)
+        assert set(paths) == {"new.py"}
+        private = tmp_path / ".env"
+        private.write_text("print('excluded-marker')\n")
+        target.unlink()
+        target.symlink_to(private)
+        assert scanner["collect_added_lines"](tmp_path, paths) == []
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize("event,tool", [("Stop", ""), ("PostToolUse", "Edit"), ("PostToolUse", "Bash")])
+    def test_installed_checker_gives_the_same_diagnostics(
+        self, installed_home: Path, tmp_path: Path, runtime: str, event: str, tool: str,
+    ) -> None:
+        self._git(tmp_path, "init", "-q", "-b", "work")
+        app = tmp_path / "app.py"
+        app.write_text("print('synthetic-private-value')\n")
+        (tmp_path / ".env.secret.py").write_text("print('not inspected')\n")
+        entry = "rules-enforce.py" if runtime == "claude" else "hook-dispatcher.sh"
+        hooks = _installed_hooks(installed_home, runtime, event, tool)
+        handler, = (hook for hook in hooks if entry in hook["command"])
+        assert handler.get("async", False) is False
+        command = handler["command"]
+
+        def run(prefix=""):
+            return _run_installed_hook(installed_home, tmp_path, prefix + command,
+                                       hook_event_name=event, tool_name=tool)
+
+        result = run()
+        assert result.returncode == 2
+        assert result.stderr.count("Do not use print") == 1
+        assert "app.py:1:" in result.stderr
+        assert "synthetic" not in result.stderr and ".env" not in result.stderr
+        result = run("export CODEX_RULES_ENFORCE_MODE=warn; ")
+        assert result.returncode == 0
+        assert "WARN" in result.stderr and "BLOCK" not in result.stderr
+        assert app.read_text() == "print('synthetic-private-value')\n"
+        app.write_text("value = 1\n")
+        assert run().returncode == 0
+
+    def test_tracked_paths_and_line_numbers_survive_git_formatting(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        self._git(tmp_path, "config", "color.ui", "always")
+        paths = ["a.js", 'b"quoted.js']
+        for name in paths:
+            (tmp_path / name).write_text("const value = 1;\n")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        for name in paths:
+            with (tmp_path / name).open("a") as stream:
+                stream.write("++x;\nconsole.log(x);\n")
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        lines = scanner["collect_added_lines"](tmp_path, scanner["changed_paths"](tmp_path))
+        assert [(line.path, line.line_no) for line in lines] == [(name, n) for name in paths for n in (2, 3)]
+
+    @pytest.mark.parametrize("broken", ["status", "diff"])
+    def test_git_errors_are_not_a_clean_scan(self, tmp_path: Path, monkeypatch, broken, capsys) -> None:
+        self._git(tmp_path, "init", "-q")
+        (tmp_path / "sample.py").write_text("value = 0\n")
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        (tmp_path / "sample.py").write_text("value = 1\n")
+        scanner = runpy.run_path(str(RULES_ENFORCE_PY))
+        run = scanner["run"]
+
+        def fail(cmd, cwd=None):
+            if broken in cmd:
+                return subprocess.CompletedProcess(cmd, 128, "", "private-marker")
+            return run(cmd, cwd)
+
+        main = scanner["main"]
+        monkeypatch.setitem(main.__globals__, "run", fail)
+        monkeypatch.setitem(main.__globals__, "read_json_stdin", lambda: {"cwd": str(tmp_path)})
+        assert main() == 2
+        err = capsys.readouterr().err
+        assert "Git" in err and "private-marker" not in err
+
+    @pytest.mark.parametrize(("after", "expected"), [
+        ('{"dependencies":{"old":"*","demo":"latest"}}', "latest or wildcard"),
+        ('{"dependencies":{"old":"*","demo":"2.0.0"}}', "explicit approval"),
+        ('{"dependencies":{"old":"*","demo":"1.0.0"}}', ""),
+        ('{"dependencies": {\n"old":"*",\n"demo":"1.0.0"\n},\n"scripts": {\n"test":"run"\n}}', ""),
+    ])
+    def test_dependency_check_is_independent_of_layout(self, tmp_path: Path, after: str, expected: str) -> None:
+        self._git(tmp_path, "init", "-q")
+        manifest = tmp_path / "package.json"
+        manifest.write_text(json.dumps({"dependencies": {"old": "*", "demo": "1.0.0"}}, indent=2))
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        manifest.write_text(after)
+        result = self._scan(tmp_path)
+        assert result.returncode == (2 if expected else 0), result.stderr
+        if expected:
+            assert "package.json:1:" in result.stderr
+            assert expected in result.stderr
+            assert "1 markdown-rule violation" in result.stderr
+        else:
+            assert not result.stderr
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_package_approval_does_not_allow_wildcards(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        self._git(tmp_path, "init", "-q")
+        package = tmp_path / "package.json"
+        commands = _installed_hook_commands(installed_home, runtime, "Stop")
+        command, = (c for c in commands if "rules-enforce.py" in c or "hook-dispatcher.sh" in c)
+        for version, status in (("latest", 2), ("*", 2), ("2.0.0", 0)):
+            package.write_text(json.dumps({"devDependencies": {"fixture": version}}))
+            result = _run_installed_hook(installed_home, tmp_path,
+                                         "export CODEX_RULES_ALLOW_DEPENDENCY_CHANGE=1; " + command,
+                                         hook_event_name="Stop")
+            assert result.returncode == status, result.stderr
+            if status:
+                assert "implementation-policy.md: package.json:1:" in result.stderr
+                assert "latest or wildcard" in result.stderr
+
+    @pytest.mark.parametrize("tracked", [False, True])
+    @pytest.mark.parametrize("indent", [None, 2])
+    def test_manifest_comment_does_not_hide_an_unrelated_dependency(
+        self, tmp_path: Path, tracked: bool, indent: int | None,
+    ) -> None:
+        self._git(tmp_path, "init", "-q")
+        package = tmp_path / "package.json"
+        if tracked:
+            package.write_text('{"dependencies":{"demo":"1.0.0"}}')
+            self._git(tmp_path, "add", ".")
+            self._git(tmp_path, "commit", "-qm", "baseline")
+        marker = "-".join(("codex", "rule-ignore"))
+        package.write_text(json.dumps({
+            "dependencies": {"demo": "latest"},
+            "_comment": f"{marker}: unrelated fixture rationale",
+        }, indent=indent))
+        result = self._scan(tmp_path)
+        assert result.returncode == 2
+        assert "implementation-policy.md: package.json:" in result.stderr
+        assert result.stderr.count("latest or wildcard") == 1
+        assert "unrelated fixture" not in result.stderr
+
+    def test_existing_dependency_change_is_checked_without_rescanning_legacy_lines(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        package = tmp_path / "package.json"
+        package.write_text(json.dumps({"dependencies": {"legacy": "*", "demo": "1.0.0"}}, indent=2))
+        self._git(tmp_path, "add", ".")
+        self._git(tmp_path, "commit", "-qm", "baseline")
+        package.write_text(package.read_text().replace("1.0.0", "latest"))
+        result = self._scan(tmp_path)
+        assert result.returncode == 2
+        assert "package.json:4:" in result.stderr
+        assert result.stderr.count("latest or wildcard") == 1
+
+    def test_reports_violations_in_source_order_including_missing_ignore_reason(self, tmp_path: Path) -> None:
+        self._git(tmp_path, "init", "-q")
+        marker = "-".join(("codex", "rule-ignore"))
+        task = "TO" + "DO"
+        (tmp_path / "app.py").write_text(
+            f"try:\n    print('value')\nexcept Exception:\n    pass  # {task}: later\n"
+            f"# {marker}\n"
+        )
+        result = self._scan(tmp_path)
+        assert result.returncode == 2, result.stderr
+        diagnostics = [line for line in result.stderr.splitlines() if line.startswith("- ")]
+        expected = (
+            "implementation-policy.md: app.py:2: Do not use print",
+            "coding-conventions.md: app.py:3: Avoid broad",
+            "coding-conventions.md: app.py:3: Do not use empty",
+            f"coding-conventions.md: app.py:4: {task}",
+            "RULES_CORE: app.py:5:",
+        )
+        for line, message in zip(diagnostics, expected, strict=True):
+            assert message in line
+
+    @pytest.mark.parametrize("filename,header,statement,end", [
+        ("app.py", "def example():", "    value = 1", []),
+        ("app.js", "function example() {", "  value += 1;", ["}"]),
+    ])
+    def test_function_length_limit_is_45_lines(
+        self, tmp_path: Path, filename: str, header: str, statement: str, end: list[str],
+    ) -> None:
+        self._git(tmp_path, "init", "-q")
+        source = tmp_path / filename
+        for length in (45, 46):
+            lines = [header] + [statement] * (length - 1 - len(end)) + end
+            if filename == "app.js":
+                lines.append("const other = 0;")
+            source.write_text("\n".join(lines) + "\n")
+            result = self._scan(tmp_path)
+            assert result.returncode == (0 if length == 45 else 2), result.stderr
+            if length == 46:
+                assert result.stderr.count("Function appears too long") == 1
+                assert f"{filename}:1: Function appears too long (46 lines)" in result.stderr
+            else:
+                assert not result.stderr
+
+
+class TestInstallPathConflicts:
+    @pytest.fixture
+    def installation(self, tmp_path: Path) -> tuple[Path, Path, Path]:
+        repo = tmp_path / "repo"
+        home = tmp_path / "home"
+        home.mkdir()
+        (repo / "scripts").mkdir(parents=True)
+        copy_installer(repo)
+        # Exercise the real installation boundary without unrelated categories.
+        runner = repo / "run-install-boundary.sh"
+        runner.write_text(
+            'set -eu\n'
+            'INSTALLER_LIB_DIR="$1/scripts/install"\n'
+            '. "$INSTALLER_LIB_DIR/library.sh"\n'
+            'initialize_installer "$1"\n'
+            'resolve_installer_python\n'
+            'shift\n'
+            'MODE_DRY_RUN=${TEST_DRY_RUN:-false}\n'
+            'apply_link_specs "$TEST_PACKAGE" "$HOME" install "$TEST_SPECS"\n',
+            encoding="utf-8",
+        )
+        return repo, home, runner
+
+    def run_install(self, installation, parent: str, *, dry_run: bool = False):
+        repo, home, runner = installation
+        source = repo / "assets" / "entry.md"
+        source.parent.mkdir(exist_ok=True)
+        source.write_text("generated asset\n", encoding="utf-8")
+        specs = repo / "specs"
+        specs.write_text(f"assets/entry.md:{parent}/entry.md\n", encoding="utf-8")
+        return subprocess.run(
+            ["sh", str(runner), str(repo)],
+            check=False,
+            env={
+                **os.environ,
+                "HOME": str(home),
+                "TEST_SPECS": str(specs),
+                "TEST_PACKAGE": "codex" if parent.startswith(".codex") else "claude",
+                "TEST_DRY_RUN": str(dry_run).lower(),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    @pytest.mark.parametrize(
+        "parent",
+        [
+            ".claude/commands",
+            ".claude/notes",
+            ".claude/scratch",
+            ".claude/skills/tdd",
+            ".codex/agents",
+        ],
+    )
+    def test_backs_up_directory_link_without_modifying_source(
+        self,
+        installation,
+        parent: str,
+    ) -> None:
+        repo, home, _ = installation
+        original = repo / "user-settings"
+        original.mkdir()
+        (original / "entry.md").write_text("original asset\n", encoding="utf-8")
+        (original / "personal.md").write_text("personal notes\n", encoding="utf-8")
+        target = home / parent
+        target.parent.mkdir(parents=True)
+        target.symlink_to(os.path.relpath(original, target.parent))
+
+        for _ in range(2):
+            result = self.run_install(installation, parent)
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert (target / "entry.md").read_text() == "generated asset\n"
+            assert target.with_name(target.name + ".bak").resolve() == original
+            assert (original / "entry.md").read_text() == "original asset\n"
+            assert (original / "personal.md").read_text() == "personal notes\n"
+            assert sorted(p.name for p in original.iterdir()) == [
+                "entry.md",
+                "personal.md",
+            ]
+
+    def test_interactive_runtime_install_preserves_user_directories(
+        self, tmp_path: Path
+    ) -> None:
+        home = tmp_path / "home"
+        vendor_dir = _create_fake_vendor(home)
+        config = home / ".codex/config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('model = "local-only"\n', encoding="utf-8")
+        originals = tmp_path / "originals"
+        paths = {
+            ".claude/commands": "common/commands",
+            ".claude/notes": "claude/notes",
+            ".claude/scratch": "claude/scratch",
+            ".claude/skills/tdd": "common/skills/tdd",
+            ".codex/agents": "codex/agents",
+        }
+        for dest, source in paths.items():
+            original = originals / dest
+            shutil.copytree(REPO_ROOT / source, original)
+            target = home / dest
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(original)
+        before = {
+            p.relative_to(originals): p.read_bytes()
+            for p in originals.rglob("*")
+            if p.is_file()
+        }
+
+        for _ in range(2):
+            _run_interactive_install(home, "5\ny\n6\nn\ny\n")
+            assert config.read_text(encoding="utf-8") == 'model = "local-only"\n'
+            for skill in (vendor_dir / "skills").iterdir():
+                link = home / ".claude/skills" / skill.name
+                assert link.is_symlink()
+                assert link.resolve() == skill.resolve()
+            for dest, source in paths.items():
+                for file in (REPO_ROOT / source).rglob("*"):
+                    if file.is_file():
+                        assert (
+                            home / dest / file.relative_to(REPO_ROOT / source)
+                        ).is_file()
+            assert {
+                p.relative_to(originals): p.read_bytes()
+                for p in originals.rglob("*")
+                if p.is_file()
+            } == before
+
+        _run_install_sh(REPO_ROOT, home, uninstall=True)
+        assert not (home / ".claude/commands/fix.md").exists()
+        assert not (home / ".codex/agents/code_reviewer.toml").exists()
+        assert {
+            p.relative_to(originals): p.read_bytes()
+            for p in originals.rglob("*")
+            if p.is_file()
+        } == before
+
+    @pytest.mark.parametrize("kind", ["directory-link", "broken-link", "file"])
+    def test_dry_run_preserves_obstructing_ancestor(
+        self, installation, kind: str
+    ) -> None:
+        repo, home, _ = installation
+        original = repo / "user-settings"
+        original.mkdir()
+        (original / "entry.md").write_text("original\n", encoding="utf-8")
+        target = home / ".claude" / "commands"
+        target.parent.mkdir()
+        if kind == "file":
+            target.write_text("local file\n", encoding="utf-8")
+        else:
+            target.symlink_to(
+                original if kind == "directory-link" else repo / "missing"
+            )
+
+        result = self.run_install(installation, ".claude/commands", dry_run=True)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not (repo / ".generated").exists()
+        assert (original / "entry.md").read_text() == "original\n"
+        assert not target.with_name("commands.bak").exists()
+        if kind == "file":
+            assert target.read_text() == "local file\n"
+        else:
+            assert target.is_symlink()
+
+    @pytest.mark.parametrize("kind", ["broken-link", "file"])
+    def test_backs_up_obstructing_ancestor(self, installation, kind: str) -> None:
+        repo, home, _ = installation
+        target = home / ".claude" / "commands"
+        target.parent.mkdir()
+        if kind == "file":
+            target.write_text("local file\n", encoding="utf-8")
+            target.with_name("commands.bak").write_text(
+                "older backup\n", encoding="utf-8"
+            )
+        else:
+            target.symlink_to(repo / "missing")
+
+        result = self.run_install(installation, ".claude/commands")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (target / "entry.md").read_text() == "generated asset\n"
+        if kind == "file":
+            assert target.with_name("commands.bak").read_text() == "older backup\n"
+            assert target.with_name("commands.bak.1").read_text() == "local file\n"
+
+
+class TestLinkInstallBackend:
+    def test_reinstall_removes_previous_links(self, tmp_path: Path) -> None:
+        """再インストールは配置対象から外れたリンクを解除し、配置先外のリンクを保持する。"""
+        repo = tmp_path / "repo"
+        home = tmp_path / "home"
+        external = tmp_path / "external"
+        old_source = repo / "config" / "old.conf"
+        new_source = repo / "config" / "new.conf"
+        old_source.parent.mkdir(parents=True)
+        old_source.write_text("old\n", encoding="utf-8")
+        new_source.write_text("new\n", encoding="utf-8")
+        home.mkdir()
+        external.mkdir()
+        (home / ".aws").symlink_to(external)
+        first = run_link_backend(
+            repo,
+            home,
+            "demo",
+            "config/old.conf:.old-conf",
+        )
+        second = run_link_backend(
+            repo,
+            home,
+            "demo",
+            "config/new.conf:.new-conf",
+        )
+
+        assert first.returncode == 0, first.stderr
+        assert second.returncode == 0, second.stderr
+        assert not os.path.lexists(home / ".old-conf")
+        assert (home / ".new-conf").readlink() == new_source
+        assert (home / ".aws").readlink() == external
+
+    def test_uninstall_removes_links_after_a_source_disappears(
+        self, tmp_path: Path
+    ) -> None:
+        """原本が消えたリンクも、配置時の記録から解除する。"""
+        repo = tmp_path / "repo"
+        home = tmp_path / "home"
+        old_source = repo / "config" / "old.conf"
+        keep_source = repo / "config" / "keep.conf"
+        old_source.parent.mkdir(parents=True)
+        old_source.write_text("old\n", encoding="utf-8")
+        keep_source.write_text("keep\n", encoding="utf-8")
+        home.mkdir()
+        install_result = run_link_backend(
+            repo,
+            home,
+            "demo",
+            "config/old.conf:.removed/value.conf",
+            "config/keep.conf:.active/value.conf",
+        )
+        assert install_result.returncode == 0, install_result.stderr
+        old_source.unlink()
+        uninstall_result = run_link_backend(repo, home, "demo", uninstall=True)
+
+        assert uninstall_result.returncode == 0, uninstall_result.stderr
+        assert not (home / ".removed").exists()
+        assert not (home / ".active").exists()
+
+    @pytest.mark.parametrize("dest", ("../.vimrc", ".config/..", ".config/./vimrc"))
+    def test_rejects_invalid_destination_before_install(self, tmp_path: Path, dest: str) -> None:
+        """2件目が不正なとき、1件目も作成せずに終了する。"""
+        repo = tmp_path / "repo"
+        source = repo / "config/vim/.vimrc"
+        source.parent.mkdir(parents=True)
+        source.write_text("set number\n", encoding="utf-8")
+        home = tmp_path / "home"
+        home.mkdir()
+
+        result = run_link_backend(
+            repo, home, "vim", "config/vim/.vimrc:.vimrc", f"config/vim/.vimrc:{dest}",
+        )
+
+        assert result.returncode == 2
+        assert "invalid link specification" in result.stderr
+        assert list(home.iterdir()) == []
+        assert not (repo / ".generated").exists()
+
+    def test_rejects_package_path_traversal(self, tmp_path: Path) -> None:
+        """package 名による配置記録のパス横断を拒否する。"""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        home = tmp_path / "home"
+        home.mkdir()
+
+        result = run_link_backend(repo, home, "../claude", dry_run=True)
+
+        assert result.returncode == 2
+        assert "invalid link package" in result.stderr
+        assert not (repo / ".generated").exists()
+
+
+@pytest.fixture(scope="module")
+def installed_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One real install for observers that never mutate the installed HOME."""
+    home = tmp_path_factory.mktemp("fresh-install") / "home"
+    home.mkdir()
+    _run_install_sh(REPO_ROOT, home, env_overrides={"DOTFILES_PYTHON": sys.executable})
+    return home
+
+
+def _installed_hooks(home: Path, runtime: str, event: str, match: str = "") -> list[dict]:
+    if runtime == "claude":
+        settings = json.loads((home / ".claude/settings.json").read_text())
+    else:
+        settings = tomllib.loads((home / ".codex/config.toml").read_text())
+    return [
+        hook
+        for group in settings["hooks"][event]
+        if "matcher" not in group or re.fullmatch(group["matcher"], match)
+        for hook in group["hooks"]
+    ]
+
+
+def _installed_hook_commands(home: Path, runtime: str, event: str, match: str = "") -> list[str]:
+    return [hook["command"] for hook in _installed_hooks(home, runtime, event, match)]
+
+
+def _installed_rule_hook(home: Path, runtime: str, event: str, match: str = "") -> str:
+    entry = "rules-guard.sh" if event == "PreToolUse" else "rules-inject.sh"
+    if runtime == "codex":
+        entry = "hook-dispatcher.sh"
+    commands = _installed_hook_commands(home, runtime, event, match)
+    registered, = (line for line in commands if entry in line)
+    return registered
+
+
+def _run_installed_hook(home: Path, cwd: Path, command: str, **event: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=10,
+        input=json.dumps({"cwd": str(cwd), **event}, ensure_ascii=False),
+        env={"HOME": str(home), "PATH": f"{cwd}/bin:{os.environ['PATH']}"},
+    )
+
+
+type PrepareProject = Callable[[Path, str, str, str | None], None]
+
+
+@pytest.fixture(scope="class")
+def prepare_project(installed_home: Path, tmp_path_factory: pytest.TempPathFactory) -> PrepareProject:
+    """実フックで依頼を受けた直後の状態を作り、検査ごとに別の作業ツリーへ複製する。"""
+    # セッションIDやプロジェクト固有のルールを持たず、参照先が共通のHOMEだけの場合に限る。
+    @cache
+    def template(runtime: str, prompt: str, branch: str | None) -> Path:
+        project = tmp_path_factory.mktemp("prompted")
+        if branch is not None:
+            subprocess.run(["git", "init", "-q", "-b", branch, str(project)], check=True)
+        handlers = _installed_hook_commands(installed_home, runtime, "UserPromptSubmit")
+        assert handlers
+        for handler in handlers:
+            result = _run_installed_hook(
+                installed_home, project, handler, hook_event_name="UserPromptSubmit", prompt=prompt,
+            )
+            assert result.returncode == 0, result.stderr
+        return project
+
+    def prepare(cwd: Path, runtime: str, prompt: str, branch: str | None) -> None:
+        shutil.copytree(template(runtime, prompt, branch), cwd, symlinks=True, dirs_exist_ok=True)
+
+    return prepare
+
+
+class TestFreshInstallationReadback:
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_shell_refresh_settings_do_not_turn_a_question_into_an_edit_request(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        command = _installed_rule_hook(installed_home, runtime, "UserPromptSubmit")
+        result = _run_installed_hook(
+            installed_home, tmp_path, "export CODEX_RULES_FORCE_ENFORCED=1; " + command,
+            hook_event_name="UserPromptSubmit", prompt="READMEを要約して",
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == ""
+        marker = tmp_path / f"{runtime}_tmp/.{runtime}_rules_loaded"
+        assert "mode=core" in marker.read_text()
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_installed_hooks_ignore_project_python(
+        self, installed_home: Path, tmp_path: Path, runtime: str,
+    ) -> None:
+        project = tmp_path / "other project"
+        (project / "bin").mkdir(parents=True)
+        (project / ".python-version").write_text("3.13.5\n")
+        _write_executable(project / "bin/python3", "#!/bin/sh\ntouch foreign-python\nexit 61\n")
+        for event, tool, data in (
+            ("PreToolUse", "Bash", {"command": "git status"}),
+            ("PostToolUse", "Bash", {"command": "git status"}),
+            ("Stop", "", {}),
+        ):
+            commands = _installed_hook_commands(installed_home, runtime, event, tool)
+            assert commands
+            for command in commands:
+                result = _run_installed_hook(
+                    installed_home, project, command, hook_event_name=event,
+                    tool_name=tool, tool_input=data, session_id="runtime-test",
+                )
+                assert not (project / "foreign-python").exists(), command
+                assert result.returncode == 0, (command, result.stderr)
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize("fault", ["missing", "wrong-version", "missing-python"])
+    def test_broken_hook_python_stops_before_reading_input(
+        self, installed_home: Path, tmp_path: Path, runtime: str, fault: str,
+    ) -> None:
+        home = tmp_path / "home"
+        hooks = home / f".{runtime}/hooks"
+        shutil.copytree(installed_home / f".{runtime}/hooks", hooks)
+        binding = hooks / "python-runtime"
+        if fault == "missing":
+            binding.unlink(missing_ok=True)
+        elif fault == "missing-python":
+            binding.write_text(f"/missing/python\n{(REPO_ROOT / '.python-version').read_text()}")
+        else:
+            binding.write_text(f"{sys.executable}\n3.13.5\n")
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", "Read")
+        handler, = (c for c in commands if "file-protection.py" in c or "hook-dispatcher.sh" in c)
+        result = _run_installed_hook(
+            home, tmp_path, handler, hook_event_name="PreToolUse", tool_name="Read",
+            tool_input={"file_path": "synthetic-private-path.txt"},
+        )
+        assert result.returncode == 2, result.stderr
+        assert "再インストール" in result.stderr
+        assert "synthetic-private-path" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.usefixtures("generate_install_time_ai_assets")
+    def test_shared_hooks_install_from_one_source(self, installed_home: Path, runtime: str) -> None:
+        for name in (
+            "rules-inject.sh", "rules-guard.sh", "rules-lib.sh", "rules-enforce.py",
+            "session-resume.sh", "session-start-reminder.sh", "pre-compact-backup.sh", "response-check.py",
+            "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
+            "docker-build-check.sh", "local-command-block.sh",
+            "project-environment-check.sh", "primary-source-reminder.sh", "command-guard.sh",
+        ):
+            source = REPO_ROOT / "common/hooks" / name
+            installed = installed_home / f".{runtime}/hooks" / name
+            generated = REPO_ROOT / ".generated/ai-assets" / runtime / "hooks" / name
+            assert os.access(installed, os.X_OK), installed
+            assert generated.read_bytes() == installed.read_bytes() == source.read_bytes(), name
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_session_start_reports_environment_once(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        (tmp_path / "Dockerfile").touch()
+        # 起動時の外部スキル更新が実際の Docker に接続しないようにする。
+        _write_executable(tmp_path / "bin/docker", "#!/bin/sh\nexit 1\n")
+        output = ""
+        for command in _installed_hook_commands(installed_home, runtime, "SessionStart", "startup"):
+            result = _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="SessionStart", source="startup",
+            )
+            assert result.returncode == 0, result.stderr
+            output += result.stdout
+        assert output.count("DOCKER ENVIRONMENT") == 1
+        assert output.count("GIT STATUS") == 1
+        assert output.count("必ず一次ソースを確認すること") == 1
+        assert output.count("git commit と git push はユーザーが行います。") == 1
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("script", "command", "reason"), [
+        ("admin-command-block.sh", "tool --admin", "管理者権限禁止"),
+        ("secret-leak-check.sh", "curl --token dummy-value", "秘密情報"),
+    ])
+    def test_installed_bash_guards_preserve_diagnostics(
+        self, installed_home: Path, tmp_path: Path, runtime: str, script: str, command: str, reason: str,
+    ) -> None:
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", "Bash")
+        entry = "command-guard.sh" if runtime == "claude" else "hook-dispatcher.sh"
+        registered, = (line for line in commands if entry in line)
+        result = _run_installed_hook(
+            installed_home, tmp_path, registered, hook_event_name="PreToolUse",
+            tool_name="Bash", tool_input={"command": command},
+        )
+        assert result.returncode == 2
+        if runtime == "claude" and script == "secret-leak-check.sh":
+            assert reason in result.stdout
+            assert result.stderr == ""
+        else:
+            assert reason in result.stderr
+            assert result.stdout == ""
+        assert "dummy-value" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("tool", "payload", "expected"), [
+        ("Read", {"file_path": ".env"}, "env"),
+        ("Read", {"file_path": "app/.env.example.local"}, "env"),
+        ("Read", {"file_path": "app/.env.template"}, "allow"),
+        ("Edit", {"file_path": ".env.production"}, "env"),
+        ("Bash", {"command": "cat .env.example .env.local"}, "env"),
+        ("Bash", {"command": "test -f .env && cat .env"}, "env"),
+        ("Bash", {"command": "ls -l .env"}, "allow"),
+        ("Bash", {"command": "ls -l .env 2>/dev/null"}, "allow"),
+        ("Bash", {"command": "docker run --env-file=.env.example --rm app"}, "allow"),
+        ("Bash", {"command": "docker run --env-file=.env.local --rm app"}, "env"),
+        ("Bash", {"command": "cat .env.example .env.dist"}, "allow"),
+        ("Edit", {"file_path": "src/app.py"}, "branch"),
+        ("Write", {"file_path": "README.MD"}, "allow"),
+        ("Write", {"file_path": "tool.toml"}, "allow"),
+        ("Write", {"file_path": ".env"}, "env"),
+        ("Write", {"file_path": "app/.env.local"}, "env"),
+        ("MultiEdit", {"file_path": "app/.env.custom"}, "env"),
+    ])
+    def test_installed_file_protection(
+        self, installed_home: Path, tmp_path: Path, runtime: str, tool: str, payload: dict, expected: str,
+        prepare_project: PrepareProject,
+    ) -> None:
+        # ブランチ保護や独立審査がなくても .env 専用の検査だけで拒否する。
+        branch = "feature" if expected == "env" else "main"
+        prepare_project(tmp_path, runtime, "バグを修正して", branch)
+        commands = _installed_hook_commands(installed_home, runtime, "PreToolUse", tool)
+        results = [
+            _run_installed_hook(installed_home, tmp_path, command, hook_event_name="PreToolUse",
+                                tool_name=tool, tool_input=payload)
+            for command in commands
+        ]
+        assert results
+        stdout = "".join(result.stdout for result in results)
+        stderr = "".join(result.stderr for result in results)
+        failures = [result.returncode for result in results if result.returncode]
+        if expected == "env":
+            assert failures == [2] and "[.env保護]" in stderr, (stdout, stderr)
+            assert ".env.local" not in stderr
+        elif expected == "branch":
+            assert failures == [2] and "[mainブランチ保護]" in stderr, stderr
+            assert "作業ブランチ" in stderr and not stdout
+        else:
+            assert not failures and not stdout, (stdout, stderr)
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize(("branch", "expected"), [("main", 2), ("master", 2), ("topic", 0)])
+    @pytest.mark.parametrize("model", ["local", "opus", "gpt-test"])
+    def test_code_changes_depend_on_branch_only(
+        self, installed_home: Path, tmp_path: Path, runtime: str, branch: str, expected: int, model: str,
+    ) -> None:
+        subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
+        for command in _installed_hook_commands(installed_home, runtime, "UserPromptSubmit"):
+            result = _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="UserPromptSubmit", model=model, prompt="コードを修正して",
+            )
+            assert result.returncode == 0, result.stderr
+        if runtime == "claude":
+            tool, payload = "Write", {"file_path": "src/app.py", "content": "pass"}
+        else:
+            tool = "apply_patch"
+            payload = {"command": "*** Begin Patch\n*** Add File: src/app.py\n+pass\n*** End Patch"}
+        results = [
+            _run_installed_hook(
+                installed_home, tmp_path, command, hook_event_name="PreToolUse", model=model,
+                tool_name=tool, tool_input=payload,
+            ) for command in _installed_hook_commands(installed_home, runtime, "PreToolUse", tool)
+        ]
+        assert results and [r.returncode for r in results if r.returncode] == ([expected] if expected else [])
+        if expected:
+            assert any(branch in r.stderr and "作業ブランチ" in r.stderr for r in results)
+
+    def test_claude_denies_private_env_files_in_permissions_and_sandbox(self, installed_home: Path) -> None:
+        settings = json.loads((installed_home / ".claude/settings.json").read_text())
+        names = {".env", ".env.local", ".env.development", ".env.production", ".env.staging", ".env.test"}
+        deny = set(settings["permissions"]["deny"])
+        for tool in ("Read", "Edit"):
+            assert {f"{tool}({name})" for name in names} <= deny
+        for key in ("denyRead", "denyWrite"):
+            assert names <= set(settings["sandbox"]["filesystem"][key])
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    def test_review_rejects_env_write_independently(self, installed_home: Path, tmp_path: Path, runtime: str) -> None:
+        # ディスパッチャーは最初の拒否で止まるため、後段の独立審査も単独で確認する。
+        hook = installed_home / f".{runtime}/hooks/run-python.sh"
+        result = _run_installed_hook(
+            installed_home, tmp_path, f'"{hook}" tdd-review.py {runtime}', hook_event_name="PreToolUse",
+            session_id="private-env-test", tool_name="Write",
+            tool_input={"file_path": "app/.env.custom", "content": "synthetic-value"},
+        )
+        assert result.returncode == 2 and "秘密情報" in result.stderr, result.stderr
+        assert "synthetic-value" not in result.stdout + result.stderr
+
+    def test_codex_stops_if_dispatcher_is_missing(self, installed_home: Path, tmp_path: Path) -> None:
+        registered, = _installed_hook_commands(installed_home, "codex", "PreToolUse", "Bash")
+        result = _run_installed_hook(
+            tmp_path, tmp_path, registered, hook_event_name="PreToolUse", tool_name="Bash",
+            tool_input={"command": "git status"},
+        )
+        assert result.returncode == 2 and "hook-dispatcher.sh" in result.stderr
+
+    def test_claude_stops_if_python_launcher_is_missing(self, installed_home: Path, tmp_path: Path) -> None:
+        commands = _installed_hook_commands(installed_home, "claude", "PreToolUse", "Read")
+        command, = (line for line in commands if "file-protection.py" in line)
+        result = _run_installed_hook(
+            tmp_path, tmp_path, command, hook_event_name="PreToolUse", tool_name="Read",
+            tool_input={"file_path": ".env"},
+        )
+        assert result.returncode == 2 and "run-python.sh" in result.stderr
+
+    @pytest.mark.parametrize("runtime", ["claude", "codex"])
+    @pytest.mark.parametrize("name", [
         "command-guard.sh", "destructive-command-block.sh", "docker-build-check.sh", "language-version-check.sh",
         "local-command-block.sh", "admin-command-block.sh", "secret-leak-check.sh", "file-protection.py",
     ])
