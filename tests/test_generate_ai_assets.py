@@ -75,6 +75,28 @@ def tree_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
+class TestUiLayoutGuidance(unittest.TestCase):
+    def test_comparison_and_grouping_guidance_has_applicable_official_references(self) -> None:
+        path = REPO_ROOT / "common/skills/ui-design-review/references/patterns.md"
+        patterns = path.read_text(encoding="utf-8")
+        for heading, terms in (
+            ("## 情報のまとまりと余白", (
+                "https://fluent2.microsoft.design/layout",
+                "https://atlassian.design/foundations/spacing/",
+                "必須情報", "トークン", "枠",
+            )),
+            ("## 数値、統計、グラフ", (
+                "https://ant.design/docs/spec/alignment/",
+                "右揃え", "小数", "識別子",
+            )),
+        ):
+            with self.subTest(heading=heading):
+                section = patterns.partition(heading)[2].partition("\n## ")[0]
+                self.assertTrue(section, heading)
+                for term in terms:
+                    self.assertIn(term, section)
+
+
 class TestGenerateAiAssets(unittest.TestCase):
     def test_command_prefix_changes_reach_both_cli_rules_and_instructions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
