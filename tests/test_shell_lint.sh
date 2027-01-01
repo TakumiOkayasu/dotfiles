@@ -6,7 +6,7 @@
 #   - zsh: shellcheck は zsh 非対応 (SC1071) のため zsh -n で構文チェックを補完する
 #
 # 対象は config/shell と hooks/bin 系、および install.sh に限定する。
-# tests/*.sh は本 lint の対象外。
+# tests/*.sh はローカル CI の入口2本を除き対象外。
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,6 +25,8 @@ sh_files=$(find config claude codex common scripts -type f \
     ! -name '.git-prompt.sh')
 # 拡張子を持たない bash 設定ファイルを明示的に追加する
 sh_files="$sh_files config/shell/bash/bashrc config/shell/bash/bash_profile"
+# push 前のローカル CI 入口は明示的に検査する。
+sh_files="$sh_files tests/verify-local.sh tests/verify-generated-assets.sh"
 
 # Installer modules share shell state and are checked together through their
 # explicit source declarations, rather than as independent programs.
