@@ -56,6 +56,33 @@ jobs:
         # actions/checkout v5, pinned to an audited commit.
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      # Experiment only: attempt 1 = baseline, attempt 2 = cold save, attempts 3+ = restore.
+      - name: Restore isolated dependency cache
+        id: dependency_cache
+        if: github.event_name == 'pull_request' && github.run_attempt != 1
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/p0-docker-deps
+          key: p0-docker-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/Dockerfile', 'tests/Dockerfile.install', 'tests/requirements.txt', '.python-version') }}
+
+      - name: Import dependency cache
+        if: steps.dependency_cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          context=$(mktemp -d)
+          trap 'rm -rf "$context"' EXIT
+          mkdir "$context/tests"
+          cp tests/Dockerfile tests/Dockerfile.install tests/requirements.txt "$context/tests/"
+          version=$(cat .python-version)
+          for target in base dependencies; do
+            dockerfile=tests/Dockerfile
+            if [ "$target" = dependencies ]; then dockerfile=tests/Dockerfile.install; fi
+            docker buildx build --builder default --progress plain --output type=cacheonly \
+              --file "$context/$dockerfile" --target "$target" \
+              --build-arg "DOTFILES_PYTHON_VERSION=$version" \
+              --cache-from "type=local,src=$RUNNER_TEMP/p0-docker-deps/$target" "$context"
+          done
+
       - name: Check Compose environment isolation
         run: bash tests/test_compose_env.sh
 
@@ -91,3 +118,33 @@ jobs:
           wait "$review_pid" || status=1
           cat "$review_log"
           exit "$status"
+
+
+      - name: Export dependency cache
+        id: export_dependencies
+        if: github.event_name == 'pull_request' && github.run_attempt == 2 && steps.dependency_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          context=$(mktemp -d)
+          trap 'rm -rf "$context"' EXIT
+          mkdir "$context/tests"
+          cp tests/Dockerfile tests/Dockerfile.install tests/requirements.txt "$context/tests/"
+          version=$(cat .python-version)
+          for target in base dependencies; do
+            dockerfile=tests/Dockerfile
+            if [ "$target" = dependencies ]; then dockerfile=tests/Dockerfile.install; fi
+            docker buildx build --builder default --progress plain --output type=cacheonly \
+              --file "$context/$dockerfile" --target "$target" \
+              --build-arg "DOTFILES_PYTHON_VERSION=$version" \
+              --cache-to "type=local,dest=$RUNNER_TEMP/p0-docker-deps/$target,mode=min" "$context"
+          done
+          size=$(du -sm "$RUNNER_TEMP/p0-docker-deps" | cut -f1)
+          echo "Cache size: $size MiB"
+          if [ "$size" -le 512 ]; then echo 'eligible=true' >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save isolated dependency cache
+        if: steps.export_dependencies.outputs.eligible == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/p0-docker-deps
+          key: ${{ steps.dependency_cache.outputs.cache-primary-key }}
