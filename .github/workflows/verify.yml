@@ -82,12 +82,17 @@ jobs:
           for suite in "${suites[@]}"; do
             exclude+=("--deselect=${suite}::")
           done
-          review_log=$(mktemp)
-          ./tests/compose.sh run -T --rm --entrypoint python install-test -m pytest -v "${suites[@]}" >"$review_log" 2>&1 &
+          # 両方のログを実行中に出力し、pipefailで検査の終了状態を維持する。
+          prefix_log() {
+            local prefix=$1 line
+            while IFS= read -r line || [ -n "$line" ]; do
+              printf '[%s] %s\n' "$prefix" "$line" || return
+            done
+          }
+          (./tests/compose.sh run -T --rm -e PYTHONUNBUFFERED=1 --entrypoint python install-test -m pytest -v "${suites[@]}" 2>&1 | prefix_log review) &
           review_pid=$!
 
           status=0
-          ./tests/compose.sh run -T --rm install-test "${exclude[@]}" || status=1
+          ./tests/compose.sh run -T --rm -e PYTHONUNBUFFERED=1 install-test "${exclude[@]}" 2>&1 | prefix_log installer || status=1
           wait "$review_pid" || status=1
-          cat "$review_log"
           exit "$status"
