@@ -115,6 +115,51 @@ class TestKnowledgeSearch(unittest.TestCase):
         self.assertEqual(self.search("atomic", "generation", "--limit", "1"), results[:1])
         self.search("atomic", "--limit", "0", error="--limit must be positive")
 
+    def test_distinct_query_coverage_precedes_repeated_partial_match(self) -> None:
+        knowledge = self.current / ".ai" / "knowledge"
+        (knowledge / "complete.md").write_text(
+            "再試行は重複登録を防ぐ条件で行う。", encoding="utf-8"
+        )
+        (knowledge / "repeated.md").write_text("再試行 " * 30, encoding="utf-8")
+        results = self.search("再試行", "重複")
+        self.assertEqual([Path(r["path"]).name for r in results], ["complete.md", "repeated.md"])
+        self.assertGreater(results[0]["score"], results[1]["score"])
+        self.assertEqual(self.search("再試行", "重複", "--limit", "1"), results[:1])
+        self.assertEqual(self.search("再試行", "重複", "再試行"), results)
+
+    def test_duplicate_casefolded_terms_do_not_change_results(self) -> None:
+        self.assertEqual(self.search("atomic", " generation "),
+                         self.search("ATOMIC", "atomic", " generation "))
+
+    def test_snippet_prefers_a_line_with_more_distinct_terms(self) -> None:
+        path = self.current / ".ai" / "knowledge" / "timeout.md"
+        path.write_text("timeout " * 30 + "\nTimeout retry is prohibited.\n", encoding="utf-8")
+        result = self.search("timeout", "retry")[0]
+        self.assertEqual((result["line"], result["snippet"]), (2, "Timeout retry is prohibited."))
+
+    def test_single_term_frequency_and_short_japanese_terms_remain_searchable(self) -> None:
+        knowledge = self.current / ".ai" / "knowledge"
+        (knowledge / "frequent.md").write_text("鍵 " * 20, encoding="utf-8")
+        (knowledge / "single.md").write_text("鍵を管理する。", encoding="utf-8")
+        self.assertEqual([Path(r["path"]).name for r in self.search("鍵")],
+                         ["frequent.md", "single.md"])
+        self.assertEqual([Path(r["path"]).name for r in self.search("管理")], ["single.md"])
+
+    def test_equal_coverage_preserves_frequency_and_deterministic_ties(self) -> None:
+        knowledge = self.current / ".ai" / "knowledge"
+        for name, text in (
+            ("b.md", "schema rollback\nschema rollback\n"),
+            ("a.md", "schema rollback\nschema rollback\n"),
+            ("c.md", "schema rollback"),
+        ):
+            (knowledge / name).write_text(text, encoding="utf-8")
+        results = self.search("schema", "rollback")
+        self.assertEqual([Path(r["path"]).name for r in results], ["a.md", "b.md", "c.md"])
+        self.assertEqual(results[0]["score"], results[1]["score"])
+        self.assertGreater(results[1]["score"], results[2]["score"])
+        self.assertEqual(results[0]["line"], 1)
+        self.assertEqual(results[0]["snippet"], "schema rollback")
+
     def test_inbox_requires_opt_in_for_both_sources(self) -> None:
         self.assertEqual(self.search("candidate"), [])
         results = self.search("candidate", "--include-inbox")

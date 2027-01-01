@@ -52,7 +52,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--include-inbox", action="store_true")
     parser.add_argument("--limit", type=int, default=20)
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--json", action="store_true",
+        help="JSON results; score orders this search only, not comparable across searches",
+    )
     return parser.parse_args()
 
 
@@ -155,38 +158,39 @@ def source_roots(
     return sources
 
 
-def score_text(text: str, terms: list[str]) -> tuple[int, int, str] | None:
+def rank_text(text: str, terms: list[str]) -> tuple[int, int]:
     folded = text.casefold()
     counts = [folded.count(term) for term in terms]
-    score = sum(counts)
-    matched_terms = sum(count > 0 for count in counts)
-    if score == 0:
+    return sum(count > 0 for count in counts), sum(counts)
+
+
+def score_text(text: str, terms: list[str]) -> tuple[tuple[int, int], int, str] | None:
+    rank = rank_text(text, terms)
+    if rank[0] == 0:
         return None
 
-    lines = text.splitlines()
     best_line_number = 1
-    best_line_score = -1
+    best_line_rank = (-1, -1)
     best_line = ""
-    for line_number, line in enumerate(lines, 1):
-        line_folded = line.casefold()
-        line_score = sum(line_folded.count(term) for term in terms)
-        if line_score > best_line_score:
+    for line_number, line in enumerate(text.splitlines(), 1):
+        line_rank = rank_text(line, terms)
+        if line_rank > best_line_rank:
             best_line_number = line_number
-            best_line_score = line_score
+            best_line_rank = line_rank
             best_line = line.strip()
-    return score + (matched_terms * 10), best_line_number, best_line[:300]
+    return rank, best_line_number, best_line[:300]
 
 
 def search(args: argparse.Namespace) -> list[dict[str, Any]]:
     if args.limit <= 0:
         raise SearchError("--limit must be positive")
-    terms = [term.casefold().strip() for term in args.terms if term.strip()]
+    terms = list(dict.fromkeys(term.casefold().strip() for term in args.terms if term.strip()))
     if not terms:
         raise SearchError("at least one non-empty search term is required")
 
     repository = Path(args.repository).expanduser()
     key_file = Path(args.redaction_key_file).expanduser()
-    results: list[dict[str, Any]] = []
+    ranked: list[tuple[tuple[int, int], dict[str, Any]]] = []
     for project_id, kind, root in source_roots(repository, args.include_inbox, key_file):
         for path in sorted(root.rglob("*")):
             if (
@@ -202,17 +206,26 @@ def search(args: argparse.Namespace) -> list[dict[str, Any]]:
             scored = score_text(text, terms)
             if scored is None:
                 continue
-            score, line, snippet = scored
-            results.append(
-                {
-                    "project_id": project_id,
-                    "kind": kind,
-                    "path": str(path),
-                    "score": score,
-                    "line": line,
-                    "snippet": snippet,
-                }
+            rank, line, snippet = scored
+            ranked.append(
+                (
+                    rank,
+                    {
+                        "project_id": project_id,
+                        "kind": kind,
+                        "path": str(path),
+                        "line": line,
+                        "snippet": snippet,
+                    },
+                )
             )
+
+    # Encode the lexicographic rank as an integer without capping term frequency.
+    coverage_weight = max((rank[1] for rank, _ in ranked), default=0) + 1
+    results = []
+    for (coverage, occurrences), item in ranked:
+        item["score"] = coverage * coverage_weight + occurrences
+        results.append(item)
 
     results.sort(key=lambda item: (-item["score"], item["project_id"], item["path"]))
     return results[: args.limit]

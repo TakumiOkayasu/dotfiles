@@ -84,6 +84,8 @@ ai-knowledge-sync
 ai-knowledge-search atomic generation --json
 ```
 
+検索結果は異なる検索語の一致数、同数なら出現回数を優先する。JSONの `score` はその検索内の順位指標であり、検索条件や対象文書が変わる場合は数値を比較できない。意味の近さや情報の新しさを判定するものではない。
+
 `AI_PROJECT_ROOT` / `AI_KNOWLEDGE_REPOSITORY` または対応するoptionで既定pathを上書きできる。
 
 日次実行はcollectorとschedulerを分離する。cronを使う場合は次のように登録する。
