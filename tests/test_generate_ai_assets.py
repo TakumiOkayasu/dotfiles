@@ -674,7 +674,8 @@ class TestGeneratedViews(unittest.TestCase):
         for runtime in ("claude", "codex", "plugins/dotfile-work-codex"):
             with self.subTest(runtime=runtime):
                 generated = (self.generated / runtime / relative).read_text(encoding="utf-8")
-                self.assertIn(heading + section, generated)
+                actual = generated.partition(heading)[2].split("\n## ", 1)[0].strip()
+                self.assertEqual(actual, section)
 
     def test_check_comments_against_behavior_in_both_runtimes(self) -> None:
         for relative in (
