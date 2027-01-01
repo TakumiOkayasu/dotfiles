@@ -302,6 +302,18 @@ class TestGenerateAiAssets(unittest.TestCase):
             self.assertEqual(repeated.returncode, 0, repeated.stderr)
             self.assertEqual(tree_digest(generated), first_digest)
 
+    def test_visual_explanation_preserves_decision_facts_without_diagrams(self) -> None:
+        relative = Path("rules/natural-japanese.md")
+        policy = (REPO_ROOT / "common" / relative).read_text(encoding="utf-8")
+        section = policy.partition("## 説明に合う表現を選ぶ\n")[2].split("\n## ", 1)[0]
+        for requirement in (
+            "短文や既存の表で足りる", "図を非表示", "判断や操作に必要な事実",
+            "分岐と戻り先", "外部素材や依存を必須にしない",
+            "表示を確認", "できなかった範囲を報告",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, section)
+
     @unittest.skipUnless(os.name == "posix", "Requires POSIX directory symlink replacement")
     def test_dads_rule_reaches_both_runtimes_and_core_plugin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -688,6 +700,18 @@ class TestGeneratedViews(unittest.TestCase):
             text = (self.generated / runtime / "skills/failure-logging/SKILL.md").read_text(encoding="utf-8")
             for term in ('PreToolUse', '2回', '再試行', '原文', '秘密', '解除条件'):
                 self.assertIn(term, text, runtime)
+
+    def test_visual_explanation_policy_reaches_both_runtimes(self) -> None:
+        relative = Path("rules/natural-japanese.md")
+        policy = (self.repo / "common" / relative).read_text(encoding="utf-8")
+        heading = "## 説明に合う表現を選ぶ\n"
+        section = policy.partition(heading)[2].split("\n## ", 1)[0].strip()
+        self.assertTrue(section)
+        for runtime in ("claude", "codex", "plugins/dotfile-work-codex"):
+            with self.subTest(runtime=runtime):
+                generated = (self.generated / runtime / relative).read_text(encoding="utf-8")
+                actual = generated.partition(heading)[2].split("\n## ", 1)[0].strip()
+                self.assertEqual(actual, section)
 
     def test_check_comments_against_behavior_in_both_runtimes(self) -> None:
         for relative in (
