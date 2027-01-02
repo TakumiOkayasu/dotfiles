@@ -108,6 +108,18 @@ DOTFILES_DAGGER_ENGINE=image+kiri:// mise run verify:dagger
 
 Windows PowerShellは引き続きGitHub Actionsで検査する。試験版が失敗した場合は現行版を使用する。
 
+### 対照実験 (2027-01-02)
+
+[実測ログ](https://github.com/TakumiOkayasu/dotfiles/actions/runs/53256910112) を参照。同じ検査対象 SHA を別々の Ubuntu runner で初回・直後の再実行を各1回計測した。既存キャッシュの手動削除は行わず、各ジョブで同じ方式のキャッシュを再利用した。Dagger の CLI・Engine 初期化などを含む実行時間を記録し、mise のツール取得1.92秒は別計測とした。
+
+| 方式 | 初回 | 再実行 | インストーラー検査 (初回 / 再実行) |
+| --- | ---: | ---: | ---: |
+| Compose | 214.16秒 | 198.72秒 | 155.06秒 / 157.98秒 |
+| Dagger 1.0.1 | 299.99秒 | 248.47秒 | 234.51秒 / 236.79秒 |
+
+いずれも Linux の検査入口を完走し、インストーラーは 1186 passed、102 subtests passed。Dagger は初回約40%、再実行約25%遅かった。再実行で短縮したが、現行版を置き換える性能上の根拠は得られなかった。検査結果の再利用による短縮は含まない。Dagger 専用 Engine の volume は再実行後 725.7MB。プロセス単位の最大 RSS は取得できたが、Engine・Docker daemon を含む CPU/メモリの総量は未計測。別 runner の1回ずつの比較のため、実行環境のばらつきとインストーラー検査の遅延原因を分離できていない。部分変更時の再実行範囲、Kiri 実機、SDK の推移的依存の lock は未検証。実験の一時 CI ジョブは削除し、現行版を維持する。
+
+
 ## 時間の計測
 
 ```sh
