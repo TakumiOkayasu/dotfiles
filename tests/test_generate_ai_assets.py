@@ -545,6 +545,30 @@ class TestGeneratedViews(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 self.assertIn(rule, files[workflow].read_text(encoding="utf-8"))
 
+    def test_ci_repair_routes_to_diagnosis_and_regression_only_when_needed(self) -> None:
+        extra = self.generated / "plugins/dotfile-work-codex-extra/skills"
+        core = self.generated / "plugins/dotfile-work-codex/skills"
+        repair = (extra / "fix-ci/SKILL.md").read_text()
+        diagnosis = repair.partition("## 3.")[2].partition("## 4.")[0]
+        for term in (
+            "systematic-debugging", "unknown", "competing", "previous repair",
+            "steps 1-4", "Defer regression tests and repairs to section 4",
+            "Reuse evidence", "syntax", "permissions",
+        ):
+            self.assertIn(term, diagnosis)
+        edit = repair.partition("## 4.")[2].partition("## 5.")[0]
+        for term in ("tdd", "behavior", "assertions", "reuse", "configuration-only"):
+            self.assertIn(term, edit)
+        self.assertTrue((core / "tdd/SKILL.md").is_file())
+        self.assertTrue((core / "systematic-debugging/SKILL.md").is_file())
+        self.assertIn("allow_implicit_invocation: false", (core / "systematic-debugging/agents/openai.yaml").read_text())
+        self.assertIn("Commit and push only if", repair)
+        self.assertIn("Never merge automatically", repair)
+        for skills in (self.generated / "claude/skills", core):
+            workflow = (skills / "systematic-debugging/SKILL.md").read_text()
+            for term in ("再発", "knowledge-reuse", "読み取り", "現在の証拠", "初期化しない"):
+                self.assertIn(term, workflow)
+
     def test_ui_design_review_is_required_for_screen_work_in_both_runtimes(self) -> None:
         """両環境で画面作業の必須指示から手順と判断例をたどれることを確認する。"""
         targets = json.loads((self.generated / "manifest.json").read_text())["targets"]
