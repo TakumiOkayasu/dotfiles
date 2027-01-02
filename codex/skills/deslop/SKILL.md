@@ -28,6 +28,8 @@ Do not infer that code is unnecessary just because it looks defensive. Verify th
 
 ## 3. Clean up and verify
 
+Before removing or changing executable logic or test assertions, read `tdd` and reuse relevant tests for the same contract. Establish what the current checks detect; add a regression test if an observable behavior could change and its contract is not covered. Verify the intended behavior before and after the cleanup; when existing assertions are removed or replaced, establish that the replacement detects the same contract violation and passes for correct behavior. If the evidence is missing, keep the original code or test and report the gap. For changes limited to comments or formatting, do not start a new TDD cycle.
+
 Make the smallest supported cleanup. Prefer deletion to a replacement abstraction; avoid unrelated rewrites and formatting. Run the relevant existing checks and inspect the final diff for behavior changes. Follow project authorization rules for commits, pushes, and other side effects.
 
 ## Final report

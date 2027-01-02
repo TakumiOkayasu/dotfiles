@@ -462,6 +462,17 @@ class TestGeneratedViews(unittest.TestCase):
                 metadata = (plugin / "agents/openai.yaml").read_text()
                 self.assertIn("allow_implicit_invocation: false", metadata)
 
+    def test_deslop_preserves_behavior_and_assertion_coverage_before_removal(self) -> None:
+        extra = self.generated / "plugins/dotfile-work-codex-extra/skills"
+        core = self.generated / "plugins/dotfile-work-codex/skills"
+        cleanup = (extra / "deslop/SKILL.md").read_text()
+        section = cleanup.partition("## 3.")[2].partition("## Final report")[0]
+        for term in ("tdd", "executable logic", "assertions", "before", "after", "same contract", "keep", "comments", "formatting", "reuse"):
+            self.assertIn(term, section)
+        self.assertTrue((core / "tdd/SKILL.md").is_file())
+        self.assertIn("allow_implicit_invocation: false", (extra / "deslop/agents/openai.yaml").read_text())
+        self.assertIn("Follow project authorization rules", section)
+
     def test_should_apply_the_same_output_review_to_both_runtimes(self) -> None:
         relative = Path("rules/writing-output.md")
         policy = (self.repo / "common" / relative).read_text(encoding="utf-8")
