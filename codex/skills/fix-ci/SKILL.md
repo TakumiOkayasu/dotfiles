@@ -29,13 +29,15 @@ For each failed check extract the failing command, earliest actionable error, fi
 
 Trace related code, configuration, callers, and recent changes. Reproduce with the project's own command when possible; otherwise label the evidence as static analysis. Use independent workers only when their investigation adds value and the current tool contract permits it.
 
+If the cause is unknown, competing hypotheses remain, or a previous repair failed, read and apply only steps 1-4 of `systematic-debugging` before editing. Defer regression tests and repairs to section 4. Reuse evidence already gathered; do not restart diagnosis just because another workflow has been invoked. A proven syntax typo or an external permissions/infrastructure blocker does not require this escalation.
+
 For unfamiliar tools or errors, consult their official documentation. Separate a code defect from missing credentials, permissions, manual approvals, infrastructure, or sandbox limitations. Report external blockers with a concrete next action; do not weaken checks or bypass guards to make CI green.
 
 ## 4. Explain and make the targeted repair
 
 State the cause, intended change, and material risk before editing. Existing authorization is sufficient for routine work within the requested scope; ask only for a missing decision or a required side-effect approval.
 
-Add a regression test or reproduction for a behavior change when the project supports it. Change only what fixes the established cause, preserve working behavior, and use the project's formatting and validation commands. Correct an outdated expectation only when the contract supports the correction.
+For a repair that changes behavior or test assertions, follow `tdd` and reuse any existing reproduction and RED evidence for the same contract. Verify that the regression test fails for the intended reason before repairing the defect when the project supports it. For configuration-only, infrastructure, or permission failures without a behavior or test change, use the relevant existing check instead of forcing a TDD cycle. Change only what fixes the established cause, preserve working behavior, and use the project's formatting and validation commands. Correct an outdated expectation only when the contract supports the correction.
 
 ## 5. Trigger CI within the allowed boundary
 

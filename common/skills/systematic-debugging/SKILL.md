@@ -28,7 +28,7 @@ syntax typo等、原因と修正が一次情報から明白な局所bugでは使
 
 ## 進め方
 
-1. expected / actual / evidence / environmentを整理する
+1. expected / actual / evidence / environmentを整理する。再発や過去の解決例が疑われる場合は、利用可能な `knowledge-reuse` の読み取り手順で関連知見を探し、現在の証拠と照合する。既存の許可範囲で検索し、保存や同期の手順に進まず、未作成の管理領域を初期化しない。知見が見つからない場合も現在の調査を続ける
 2. failureが最初に現れる境界を追跡する
 3. 必要な仮説だけ立て、test・ログ・code traceで反証する
 4. root causeを、症状ではなく壊れたcontractまたはstate transitionとして説明する
