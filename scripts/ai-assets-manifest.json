@@ -40,7 +40,6 @@
     "plan",
     "plugin-install",
     "plugin-sync",
-    "refactor",
     "review",
     "rules-compliance-review",
     "rules-required",
@@ -59,7 +58,7 @@
     "plan",
     "plugin-install",
     "plugin-sync",
-    "refactor",
+    "refactoring",
     "review",
     "rules-required",
     "security-review",
@@ -67,6 +66,7 @@
     "tdd",
     "test",
     "test-analysis",
+    "test-coverage-guard",
     "ui-design-review"
   ]
 }

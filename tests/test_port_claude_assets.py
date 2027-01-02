@@ -76,6 +76,20 @@ def write_shared_command_outputs(root: Path, porter: ModuleType) -> None:
 
 
 class PortClaudeAssetsTest(unittest.TestCase):
+    def test_refactoring_invocations_resolve_to_the_canonical_skill(self) -> None:
+        porter = load_script(PORT_SCRIPT, "refactoring_invocation_port_test")
+        for old in ("/refactor", "/refactoring"):
+            self.assertEqual(
+                porter.replace_command_invocations(f"Use {old}. Or `{old}`."),
+                "Use $refactoring. Or `$refactoring`.",
+            )
+        self.assertEqual(
+            porter.replace_command_invocations(
+                "Preserve /refactor-other, /refactoring-other, and ../refactoring/SKILL.md."
+            ),
+            "Preserve /refactor-other, /refactoring-other, and ../refactoring/SKILL.md.",
+        )
+
     def test_rule_port_uses_single_blank_line_before_runtime_contract(self) -> None:
         module = load_script(PORT_SCRIPT, "port_claude_assets_rule_spacing_test")
 

@@ -77,7 +77,7 @@ CORE_SHORT = {
     "deep-review": "Security, performance, and maintainability review synthesis.",
     "security-review": "Security-only review for auth, input, secrets, injection, SSRF, XSS, traversal.",
     "test": "Add meaningful tests following existing project conventions.",
-    "refactor": "Behavior-preserving structure improvement.",
+    "refactoring": "振る舞いを維持する構造改善。専用手順は明示的な依頼や広い変更で使う。",
     "tdd": "RED-GREEN-REFACTOR test-driven workflow.",
     "systematic-debugging": "Reproduce, trace, root cause, then patch.",
     "rules-required": "Read and apply mandatory markdown rules.",
