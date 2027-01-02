@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import tomllib
 from collections.abc import Callable
 from functools import cache
@@ -958,6 +959,87 @@ class TestCodexAgentDefinitions:
                     f"{skill_file}: {reference_key} {agent_name!r} must match "
                     "an agent definition"
                 )
+
+
+
+class TestInstallerVerificationLogs:
+    @staticmethod
+    def _script() -> str:
+        workflow = (REPO_ROOT / ".github/workflows/verify.yml").read_text()
+        step = workflow.split("      - name: Run installer and asset pipeline tests\n", 1)[1]
+        body = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+        return "\n".join(line[10:] for line in body.splitlines()) + "\n"
+
+    @staticmethod
+    def _stub(tmp_path: Path) -> None:
+        tests = tmp_path / "tests"
+        tests.mkdir()
+        _write_executable(tests / "compose.sh", """#!/bin/sh
+if [ "$1" = build ]; then exit "${BUILD_RC:-0}"; fi
+case "$*" in
+    *--entrypoint*)
+        printf '%s\n' 'review stdout'
+        printf '%s\n' 'review stderr' >&2
+        exit "${REVIEW_RC:-0}" ;;
+    *)
+        if [ "${WAIT_FOR_LOG:-0}" = 1 ]; then
+            for i in $(seq 1 100); do
+                [ ! -f release ] || break
+                sleep 0.05
+            done
+            [ -f release ] || exit 9
+        fi
+        printf '%s\n' 'installer stdout'
+        printf '%s\n' 'installer stderr' >&2
+        exit "${INSTALLER_RC:-0}" ;;
+esac
+""")
+
+    @pytest.mark.parametrize(
+        ("build", "review", "installer", "expected"),
+        [(0, 0, 0, 0), (0, 1, 0, 1), (0, 0, 1, 1), (0, 1, 1, 1), (7, 0, 0, 7)],
+    )
+    def test_both_results_and_stderr_are_preserved(
+        self, tmp_path: Path, build: int, review: int, installer: int, expected: int,
+    ) -> None:
+        self._stub(tmp_path)
+        result = subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", self._script()],
+            cwd=tmp_path, text=True, capture_output=True, timeout=10,
+            env={**os.environ, "BUILD_RC": str(build), "REVIEW_RC": str(review),
+                 "INSTALLER_RC": str(installer)},
+            check=False,
+        )
+        assert result.returncode == expected
+        for name in ("review", "installer"):
+            for stream in ("stdout", "stderr"):
+                assert (f"[{name}] {name} {stream}" in result.stdout) is (build == 0)
+
+    def test_review_output_is_visible_while_installer_is_still_running(self, tmp_path: Path) -> None:
+        self._stub(tmp_path)
+        lines: list[str] = []
+        with subprocess.Popen(
+            ["bash", "-e", "-o", "pipefail", "-c", self._script()],
+            cwd=tmp_path, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={**os.environ, "WAIT_FOR_LOG": "1"},
+        ) as process:
+            assert process.stdout is not None
+
+            def observe() -> None:
+                for line in process.stdout:
+                    lines.append(line.rstrip())
+                    if line.strip() == "[review] review stdout":
+                        (tmp_path / "release").touch()
+
+            reader = threading.Thread(target=observe)
+            reader.start()
+            try:
+                assert process.wait(timeout=10) == 0
+            finally:
+                (tmp_path / "release").touch()
+                reader.join(timeout=10)
+            assert not reader.is_alive()
+        assert lines.index("[review] review stdout") < lines.index("[installer] installer stdout")
 
 
 class TestInstallTestDockerfile:
