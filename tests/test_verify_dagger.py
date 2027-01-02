@@ -80,7 +80,7 @@ class SnapshotTests(unittest.TestCase):
             'test -z "${DAGGER_ENGINE-}"\n'
             'test "$DAGGER_LEAVE_OLD_ENGINE" = true\n'
             'test -z "${OTEL_EXPORTER_OTLP_ENDPOINT-}"\n'
-            'test "$1 $2 $3" = "api with-session --engine=image+kiri://?container=dotfiles-dagger-experiment-v1-0-0&volume=dotfiles-dagger-experiment-v1-0-0-cache&cleanup=false"\n' 
+            'test "$1 $2 $3" = "api with-session --engine=image+kiri://?container=dotfiles-dagger-experiment-v1-0-1&volume=dotfiles-dagger-experiment-v1-0-1-cache&cleanup=false"\n' 
             'printf "dagger\\n" >> "$PROBE_LOG"\n'
         )
         dagger.chmod(0o755)

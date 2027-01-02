@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterator
 
 if TYPE_CHECKING:
-    from dagger import Container
+    from dagger_clients.core import Container
 
 
 @dataclass(frozen=True)
@@ -137,7 +137,7 @@ async def run_groups(
 
 async def run_dagger(copy: Path) -> int:
     import dagger
-    from dagger import dag
+    from dagger_clients.core import BuildArg, core
 
     patterns = excluded(copy / ".dockerignore")
     async with dagger.connection():
@@ -150,12 +150,12 @@ async def run_dagger(copy: Path) -> int:
                 (folder / "marker.txt").write_text("dummy")
                 for name in (".env", ".env.local"):
                     (folder / name).write_text("DOTFILES_PROBE_DAGGER=dummy\n")
-            probe = dag.host().directory(work, exclude=patterns)
+            probe = core().host().directory(work, exclude=patterns)
             for folder in (probe, probe.directory("nested/deep")):
                 entries = await folder.entries()
                 if "marker.txt" not in entries or any(is_env_file(name) for name in entries):
                     raise ValueError("Dagger environment isolation probe failed")
-        source = dag.host().directory(str(copy), exclude=patterns)
+        source = core().host().directory(str(copy), exclude=patterns)
         for folder in (source, source.directory("tests")):
             if any(is_env_file(name) for name in await folder.entries()):
                 raise ValueError("Dagger input contains an environment file")
@@ -165,7 +165,7 @@ async def run_dagger(copy: Path) -> int:
             return source.docker_build(
                 dockerfile=group.dockerfile,
                 target=group.target,
-                build_args=[dagger.BuildArg(name="DOTFILES_PYTHON_VERSION", value=version)],
+                build_args=[BuildArg(name="DOTFILES_PYTHON_VERSION", value=version)],
             )
         return 0 if await run_groups(GROUPS, build, lambda line: print(line, flush=True)) else 1
 
@@ -174,8 +174,8 @@ def local_engine(value: str) -> str:
     if value not in ("image+docker://", "image+kiri://"):
         raise ValueError("choose only a local Docker or Kiri engine")
     # 通常利用しているEngine/volumeに接続せず、旧版のEngineも消さない。
-    return value + ("?container=dotfiles-dagger-experiment-v1-0-0"
-                    "&volume=dotfiles-dagger-experiment-v1-0-0-cache&cleanup=false")
+    return value + ("?container=dotfiles-dagger-experiment-v1-0-1"
+                    "&volume=dotfiles-dagger-experiment-v1-0-1-cache&cleanup=false")
 
 
 def verify(repo: Path, revision: str, engine: str) -> int:
