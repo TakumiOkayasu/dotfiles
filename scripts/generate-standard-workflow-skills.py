@@ -51,11 +51,6 @@ WORKFLOWS: dict[str, tuple[str, str, str]] = {
         "Test Authoring",
         """## Goal\nAdd meaningful tests that fail for the right reason and protect behavior.\n\n## Steps\n1. Apply mandatory rules.\n2. Inspect existing test runner, layout, naming, and assertions.\n3. Define what behavior each test proves.\n4. テストのみの変更も編集前に `tdd` を読み、test-analysis、QA Nightmare、test-coverage-guard を含む全手順を適用する。既存振る舞いの検出力確認と適用例外は tdd に従う。\n5. Avoid tautological assertions and coverage-only tests.\n6. Run relevant tests or report why not.\n""",
     ),
-    "refactor": (
-        "Behavior-preserving refactoring, structure cleanup, naming, extraction, duplication removal. Do not use when behavior, public API, or data model changes.",
-        "Refactor",
-        """## Goal\nImprove structure without changing behavior.\n\n## Steps\n1. Apply mandatory rules.\n2. Confirm existing tests/checks and current behavior.\n3. State scope and invariants. 既存テスト可能なコード・テストの変更は編集前に `tdd` を読み、test-analysis、QA Nightmare、test-coverage-guard を含む手順を適用する。振る舞い不変の変更は tdd の適用判断に従う。\n4. Make one small structural change at a time.\n5. Run tests after meaningful changes.\n6. If behavior change is needed, stop and reroute to `feat` or `fix`.\n""",
-    ),
     "rules-required": (
         "Select and apply only the markdown rules relevant to the current task. Use when task or project instructions require rules, applicable rules are unclear, or a rules guard requests reactivation.",
         "Rules Required",
@@ -69,7 +64,7 @@ WORKFLOWS: dict[str, tuple[str, str, str]] = {
     "implementation-router": (
         "Choose a workflow when an implementation request mixes task types or its route is unclear.",
         "Implementation Router",
-        """## Routing\n- New behavior -> `feat`\n- Bug/failing test/runtime error -> `fix`\n- Behavior-preserving cleanup -> `refactor`\n- Test-only -> `test`\n- Planning/no edit -> `consult`\n- Code review -> `review` / `deep-review`\n\nAlways apply rules first and escalate high-risk tasks.\n""",
+        """## Routing\n- New behavior -> `feat`\n- Bug/failing test/runtime error -> `fix`\n- Behavior-preserving cleanup -> `refactoring` when explicitly requested or broad enough to need a dedicated workflow; handle small local cleanup normally while following the applicable TDD requirements\n- Test-only -> `test`\n- Planning/no edit -> `consult`\n- Code review -> `review` / `deep-review`\n\nAlways apply rules first and escalate high-risk tasks.\n""",
     ),
     "plan": (
         "設計や技術選定の比較と推奨案を提示する。ファイルは編集しない。",
