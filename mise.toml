@@ -1,2 +1,6 @@
 [settings]
 idiomatic_version_file_enable_tools = ["python"]
+
+[tasks."verify:local"]
+description = "Verify a committed revision in an isolated Docker Compose project before pushing"
+run = "bash tests/verify-local.sh"

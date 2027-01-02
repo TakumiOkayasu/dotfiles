@@ -75,6 +75,26 @@ Kiri でも `./tests/compose.sh` を使う。Compose の既定の `.env` 読み�
 
 `bash tests/test_compose_env.sh` は Git 管理下のファイルを一時ディレクトリに複製して、ダミーの環境ファイルで補間と全6サービスを検査する。新規ファイルを試す場合はあらかじめステージする。実行には Docker Compose と Git が必要。
 
+## push 前のローカル CI
+
+コミット後、push する前に実行する。既存の Docker Compose と mise を使うため、別の CI ランナーや追加依存は不要。
+
+```sh
+mise run verify:local
+```
+
+このタスク導入後で、実行スクリプトが現在と同じ別のコミットを調べる場合は SHA も指定できる。
+
+```sh
+mise run verify:local "$(git rev-parse HEAD)"
+```
+
+- 指定したコミットだけを一時ディレクトリに展開する。未コミットの変更、未追跡ファイル、元のローカル Git 設定は検査に持ち込まない。検査後は同じコミットを push する。
+- Compose の環境隔離に失敗したら後続を実行しない。それ以外の独立した検査は続け、最後に失敗項目を表示する。
+- GitHub Actions と同じ Linux の検査入口を使う。ローカルでは Windows PowerShell の検査を省くため、GitHub Actions は引き続き必須。
+- 検査専用 Compose プロジェクトのコンテナとイメージを片付ける。既存プロジェクトや Docker のビルドキャッシュは削除しない。Git の一時管理情報やソースが変わるため、全レイヤーのキャッシュヒットは保証しない。
+- push を自動で禁止する hook は導入しない。mise のタスクを明示実行する。
+
 ## 時間の計測
 
 ```sh

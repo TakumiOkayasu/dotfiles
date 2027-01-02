@@ -26,7 +26,7 @@ COPY claude/ claude/
 COPY codex/ codex/
 COPY common/ common/
 COPY scripts/ scripts/
-COPY tests/test_shell_lint.sh tests/
+COPY tests/test_shell_lint.sh tests/verify-local.sh tests/verify-generated-assets.sh tests/
 ENTRYPOINT ["sh", "/workspace/tests/test_shell_lint.sh"]
 
 FROM base AS cli
