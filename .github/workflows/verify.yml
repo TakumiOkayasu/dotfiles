@@ -166,3 +166,144 @@ jobs:
         with:
           path: ${{ runner.temp }}/dotfiles-build-deps
           key: ${{ steps.dependency_cache.outputs.cache-primary-key }}
+
+  dagger-iteration:
+    # 実験後に削除する。通常3ジョブは変更しない。
+    if: github.event_name == 'pull_request' && github.head_ref == 'experiment/dagger-local-ci' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [compose, dagger]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install mise
+        if: matrix.method == 'dagger'
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.0
+          install: false
+          cache: false
+      - name: Prepare tools
+        if: matrix.method == 'dagger'
+        run: /usr/bin/time -v mise install --include-task-tools
+      - name: Broken revision and corrected revision
+        env:
+          METHOD: ${{ matrix.method }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          export GIT_AUTHOR_DATE=2027-01-02T00:00:00Z GIT_COMMITTER_DATE=2027-01-02T00:00:00Z
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          git clone --quiet --no-local --depth=1 "file://$GITHUB_WORKSPACE" "$work/repo"
+          cd "$work/repo"
+          git config user.name 'CI experiment'
+          git config user.email 'ci-experiment@example.invalid'
+          base=$(git rev-parse HEAD)
+          printf 'BASE=%s\n' "$base"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('bin/git-new-feature')
+          original = p.read_text()
+          old = 'usage\n                exit 0'
+          assert original.count(old) == 1
+          p.write_text(original.replace(old, 'usage\n                exit 1', 1))
+          PY
+          git add bin/git-new-feature
+          git commit -qm 'experiment: break CLI help exit status'
+          broken=$(git rev-parse HEAD)
+          git restore --source="$base" -- bin/git-new-feature
+          git add bin/git-new-feature
+          git commit -qm 'experiment: restore CLI help exit status'
+          fixed=$(git rev-parse HEAD)
+          test "$(git rev-parse "$base^{tree}")" = "$(git rev-parse "$fixed^{tree}")"
+          test "$(git diff --name-only "$base" "$broken")" = bin/git-new-feature
+          printf 'BROKEN=%s FIXED=%s\n' "$broken" "$fixed"
+          if [ "$METHOD" = dagger ]; then
+            mise trust
+            command=(mise run verify:dagger)
+          else
+            command=(bash tests/verify-local.sh)
+          fi
+          for phase in broken fixed; do
+            if [ "$phase" = broken ]; then sha=$broken; else sha=$fixed; fi
+            status=0
+            /usr/bin/time -f 'WALL_SECONDS=%e MAX_RSS_KIB=%M' "${command[@]}" "$sha" 2>&1 | tee "$work/$phase.log" || status=$?
+            printf 'EXPERIMENT_RESULT phase=%s method=%s status=%s\n' "$phase" "$METHOD" "$status"
+            grep -F "Verifying commit: $sha" "$work/$phase.log"
+            if [ "$phase" = broken ]; then
+              test "$status" -eq 1
+              grep -F 'FAIL: bin-test' "$work/$phase.log"
+              grep -F 'FAIL: ヘルプ (-h)' "$work/$phase.log"
+            else
+              test "$status" -eq 0
+              grep -F 'PASS: bin-test' "$work/$phase.log"
+            fi
+            for check in hooks-test codex-hooks-test shell-lint-test 'Generated assets' 'Installer regressions'; do
+              grep -F "PASS: $check" "$work/$phase.log"
+            done
+          done
+
+          if [ "$METHOD" = dagger ]; then
+            # キャッシュ観測用の無害な入力変更。実検査の合格結果は再利用しない。
+            printf '\n# cache input probe only\n' >> tests/requirements.txt
+            git add tests/requirements.txt
+            git commit -qm 'experiment: change dependency manifest bytes'
+            dependency=$(git rev-parse HEAD)
+            cat > "$work/probe.py" <<'PY'
+          import asyncio
+          import hashlib
+          import sys
+          import time
+          from pathlib import Path
+          from uuid import UUID
+          import dagger
+          from dagger_clients.core import BuildArg, core
+          sys.path.insert(0, str(Path.cwd() / 'tests'))
+          import verify_dagger as runner
+
+          async def main():
+              repo = Path.cwd()
+              revisions = dict(zip(('base', 'broken', 'fixed', 'dependency'), sys.argv[1:], strict=True))
+              markers = {}
+              targets = {
+                  'cli': ('tests/Dockerfile', 'cli', 'bin/git-new-feature', '/workspace/bin/git-new-feature'),
+                  'hooks': ('tests/Dockerfile', 'claude-hooks', 'tests/test_hooks.sh', '/workspace/test_hooks.sh'),
+                  'deps': ('tests/Dockerfile.install', 'dependencies', 'tests/requirements.txt', '/tmp/test-requirements.txt'),
+              }
+              command = 'import hashlib, pathlib, sys, uuid; print(uuid.uuid4(), hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())'
+              async with dagger.connection():
+                  for phase in ('base', 'base-repeat', 'broken', 'fixed', 'dependency'):
+                      revision = revisions['base' if phase == 'base-repeat' else phase]
+                      with runner.snapshot(repo, revision) as (_, copy):
+                          source = core().host().directory(str(copy), exclude=runner.excluded(copy / '.dockerignore'))
+                          version = (copy / '.python-version').read_text().strip()
+                          for name, (dockerfile, target, host_file, container_file) in targets.items():
+                              started = time.monotonic()
+                              image = source.docker_build(dockerfile=dockerfile, target=target,
+                                  build_args=[BuildArg(name='DOTFILES_PYTHON_VERSION', value=version)])
+                              output = await image.with_exec(['python', '-c', command, container_file],
+                                  disable_dagger_in_dagger=True).stdout()
+                              marker, digest = output.strip().split()
+                              UUID(marker)
+                              assert digest == hashlib.sha256((copy / host_file).read_bytes()).hexdigest()
+                              elapsed = time.monotonic() - started
+                              prior = next((key[0] for key, v in markers.items() if key[1] == name and v == marker), 'none')
+                              print(f'CACHE_PROBE phase={phase} target={name} marker={marker} reused_from={prior} seconds={elapsed:.3f}', flush=True)
+                              markers[phase, name] = marker
+              assert markers['broken', 'cli'] != markers['base', 'cli'], 'changed CLI input reused stale probe'
+              assert markers['dependency', 'deps'] != markers['fixed', 'deps'], 'changed manifest reused stale probe'
+          asyncio.run(main())
+          PY
+            config=$(mktemp -d "$work/dagger-config.XXXXXX")
+            env -u DAGGER_CLOUD_TOKEN -u DAGGER_ENGINE -u DAGGER_SESSION_PORT -u DAGGER_SESSION_TOKEN \
+              XDG_CONFIG_HOME="$config" DAGGER_LEAVE_OLD_ENGINE=true \
+              mise exec dagger@1.0.1 uv@0.14.0 python@3.14.11 -- dagger api with-session \
+              '--engine=image+docker://?container=dotfiles-dagger-experiment-v1-0-1&volume=dotfiles-dagger-experiment-v1-0-1-cache&cleanup=false' -- \
+              uv run --no-project --python 3.14.11 --with dagger-clients-core==1.0.1 python "$work/probe.py" "$base" "$broken" "$fixed" "$dependency"
+          fi
