@@ -84,6 +84,7 @@ CORE_SHORT = {
     "consult": "設計相談で古典と最新の知見を調べ、肯定・中立・反対から利点と欠点を比較する。",
     "arch": "契約を満たす責務の配置、依存方向、変更の影響を検討する。",
     "interface-first-design": "利用目的と協調から最小の契約を設計する。",
+    "knowledge-reuse": "関連する過去の判断知識を探し、現在の証拠と照合する。",
     "codex-handoff": "Create compact Codex continuation handoff.",
     "implementation-router": "Classify implementation risk and route skills.",
     "plan": "設計案を比較して推奨案を示す。ファイルは編集しない。",

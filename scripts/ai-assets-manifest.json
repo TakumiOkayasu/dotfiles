@@ -48,6 +48,7 @@
     "test"
   ],
   "core_skills": [
+    "arch",
     "codex-handoff",
     "commit-msg",
     "consult",
@@ -56,6 +57,8 @@
     "feat",
     "fix",
     "implementation-router",
+    "interface-first-design",
+    "knowledge-reuse",
     "plan",
     "plugin-install",
     "plugin-sync",
