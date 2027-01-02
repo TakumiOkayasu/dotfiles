@@ -39,6 +39,22 @@ uvx pip-audit --requirement tests/requirements.txt
 
 ローカルに Zsh が無い場合、Zsh のテストは skip する。Bash と Zsh の両方を確認するには Docker を使う。`pytest.ini` は warning、未知の marker、不正な設定を失敗として扱う。
 
+## 失敗からの再検証
+
+同じローカル環境とテスト対象で修正を繰り返す場合は、pytest 標準の失敗履歴を使える。
+
+```sh
+.venv/bin/python -m pytest -x tests/test_install.py
+.venv/bin/python -m pytest --lf tests/test_install.py
+.venv/bin/python -m pytest --ff tests/test_install.py
+```
+
+- `-x`: 最初の失敗で停止する。TDD の修正中に使う。
+- `--lf`: 前回失敗したテストを再実行する。新しい不具合を見逃すため、成功しても修正完了とは判定しない。失敗履歴がない場合は対象全件を実行する。
+- `--ff`: 前回失敗したテストから先に実行し、残りの対象も検査する。fixture の再初期化で全体が遅くなる場合もある。
+
+修正完了時には関連する検査を全件実行し、既存 CI も通す。CI コンテナ間の失敗履歴の永続化は不要で、テスト合格結果による検査の省略は行わない。
+
 ## テストで守る境界
 
 - シェルの test harness は隔離 HOME と限定した PATH を使い、端末の追加ツールを誤って初期化しない。
