@@ -75,6 +75,29 @@ jobs:
         # actions/checkout v5, pinned to an audited commit.
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      # cacheは最適化のみ。取得できなくても必須検査は通常どおり実行する。
+      - name: Dependency cache epoch
+        id: cache_epoch
+        continue-on-error: true
+        shell: bash
+        run: |
+          epoch=$(date -u +%F)
+          printf 'date=%s\n' "$epoch" >> "$GITHUB_OUTPUT"
+
+      - name: Restore isolated dependency cache
+        id: dependency_cache
+        if: steps.cache_epoch.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/dotfiles-build-deps
+          key: docker-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_epoch.outputs.date }}-${{ hashFiles('tests/Dockerfile', 'tests/Dockerfile.install', 'tests/requirements.txt', '.python-version', 'tests/cache-build-dependencies.sh') }}
+
+      - name: Import dependency cache
+        if: steps.dependency_cache.outcome == 'success' && steps.dependency_cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: bash tests/cache-build-dependencies.sh import "$RUNNER_TEMP/dotfiles-build-deps"
+
       - name: Check Compose environment isolation
         id: compose_environment
         run: bash tests/test_compose_env.sh
@@ -121,3 +144,25 @@ jobs:
           ./tests/compose.sh run -T --rm -e PYTHONUNBUFFERED=1 install-test "${exclude[@]}" 2>&1 | prefix_log installer || status=1
           wait "$review_pid" || status=1
           exit "$status"
+
+      - name: Export dependency cache
+        id: export_dependencies
+        if: >-
+          success() && steps.dependency_cache.outcome == 'success' &&
+          steps.dependency_cache.outputs.cache-hit != 'true' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        shell: bash
+        run: |
+          bash tests/cache-build-dependencies.sh export "$RUNNER_TEMP/dotfiles-build-deps"
+          size=$(du -sm "$RUNNER_TEMP/dotfiles-build-deps" | cut -f1)
+          echo "Cache size: $size MiB"
+          if [ "$size" -le 256 ]; then echo 'eligible=true' >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save isolated dependency cache
+        if: steps.export_dependencies.outcome == 'success' && steps.export_dependencies.outputs.eligible == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/dotfiles-build-deps
+          key: ${{ steps.dependency_cache.outputs.cache-primary-key }}
