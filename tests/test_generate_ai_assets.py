@@ -626,6 +626,39 @@ class TestGeneratedViews(unittest.TestCase):
                 for term in ('DB設計案', 'ER図', 'マイグレーション', 'エンティティ', '新設', '無効状態', '矛盾'):
                     self.assertIn(term, section)
 
+    def test_design_dependencies_and_testability_are_available_by_default(self) -> None:
+        targets = json.loads((self.generated / "manifest.json").read_text())["targets"]
+        core = self.generated / "plugins/dotfile-work-codex/skills"
+        extra = self.generated / "plugins/dotfile-work-codex-extra/skills"
+        for name in ("arch", "interface-first-design", "knowledge-reuse"):
+            relative = f"skills/{name}/SKILL.md"
+            for runtime, destination in (
+                ("claude", f".claude/{relative}"),
+                ("codex", f".codex/plugins/dotfile-work-codex/{relative}"),
+            ):
+                with self.subTest(runtime=runtime, skill=name):
+                    self.assertIn(destination, {entry["destination"] for entry in targets[runtime]})
+                    self.assertTrue((self.generated / runtime / relative).is_file())
+            self.assertFalse((extra / name).exists())
+            self.assertTrue((core / name / "SKILL.md").is_file())
+            metadata = (core / name / "agents/openai.yaml").read_text()
+            self.assertIn("allow_implicit_invocation: true", metadata)
+            self.assertNotIn("Explicit invocation recommended.", metadata)
+        for skills in (self.generated / "claude/skills", core):
+            with self.subTest(skills=skills):
+                consult = (skills / "consult/SKILL.md").read_text()
+                self.assertRegex(consult, r"契約.*変更.*`interface-first-design`")
+                self.assertRegex(consult, r"責務.*`arch`")
+                self.assertIn("同じ判断では再実行しない", consult)
+                self.assertIn("進行中なら、その比較に合流する", consult)
+                design = (skills / "interface-first-design/SKILL.md").read_text()
+                walkthrough = design.partition("### Step 4:")[2].partition("### Step 5:")[0]
+                for term in ("../test-analysis/SKILL.md", "期待結果", "検証する層", "未確定", "読み取り", "再利用"):
+                    self.assertIn(term, walkthrough)
+                self.assertTrue((skills / "interface-first-design/../test-analysis/SKILL.md").is_file())
+                arch = (skills / "arch/SKILL.md").read_text()
+                self.assertIn("確定済みの契約とテスト条件を再利用", arch)
+
     def test_should_distribute_grilling_with_provenance_as_an_explicit_extra_skill(self) -> None:
         relative = Path("skills/grilling")
         source = self.repo / "common" / relative
