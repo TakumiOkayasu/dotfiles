@@ -34,7 +34,7 @@ COPY bin/ bin/
 COPY claude/notes/README.md claude/notes/_template.md claude/notes/
 COPY claude/scratch/README.md claude/scratch/_template.md claude/scratch/
 COPY tests/test_bin.sh tests/test_ai_init_project.sh tests/test_git_new_feature_validation.sh ./
-ENTRYPOINT ["sh", "-c", "./test_bin.sh && bash test_ai_init_project.sh && sh test_git_new_feature_validation.sh"]
+ENTRYPOINT ["sh", "-c", "status=0; ./test_bin.sh || { echo 'FAIL: test_bin.sh' >&2; status=1; }; bash test_ai_init_project.sh || { echo 'FAIL: test_ai_init_project.sh' >&2; status=1; }; sh test_git_new_feature_validation.sh || { echo 'FAIL: test_git_new_feature_validation.sh' >&2; status=1; }; exit \"$status\""]
 
 FROM base AS hooks
 COPY common/hooks/ hooks/
@@ -44,7 +44,7 @@ FROM hooks AS codex-hooks
 COPY codex/hooks/ hooks/
 COPY codex/bin/ bin/
 COPY tests/test_codex_hooks.sh tests/test_simple_engineering_hook.sh ./
-ENTRYPOINT ["sh", "-c", "sh test_codex_hooks.sh && sh test_simple_engineering_hook.sh"]
+ENTRYPOINT ["sh", "-c", "status=0; sh test_codex_hooks.sh || { echo 'FAIL: test_codex_hooks.sh' >&2; status=1; }; sh test_simple_engineering_hook.sh || { echo 'FAIL: test_simple_engineering_hook.sh' >&2; status=1; }; exit \"$status\""]
 
 FROM hooks AS claude-hooks
 COPY claude/hooks/ hooks/
