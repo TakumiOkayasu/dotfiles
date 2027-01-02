@@ -173,7 +173,9 @@ async def run_dagger(copy: Path) -> int:
 def local_engine(value: str) -> str:
     if value not in ("image+docker://", "image+kiri://"):
         raise ValueError("choose only a local Docker or Kiri engine")
-    return value
+    # 通常利用しているEngine/volumeに接続せず、旧版のEngineも消さない。
+    return value + ("?container=dotfiles-dagger-experiment-v1-0-0"
+                    "&volume=dotfiles-dagger-experiment-v1-0-0-cache&cleanup=false")
 
 
 def verify(repo: Path, revision: str, engine: str) -> int:
@@ -187,9 +189,10 @@ def verify(repo: Path, revision: str, engine: str) -> int:
         if gate.returncode:
             print("FAIL: Compose environment isolation; SKIP: Dagger", file=sys.stderr)
             return 1
-        env = {k: v for k, v in env.items() if not k.startswith(("DAGGER_", "_EXPERIMENTAL_DAGGER_"))}
+        env = {k: v for k, v in env.items() if not k.startswith(("DAGGER_", "_EXPERIMENTAL_DAGGER_", "OTEL_"))}
         with tempfile.TemporaryDirectory(prefix="dotfiles-dagger-config-") as config:
             env["XDG_CONFIG_HOME"] = config
+            env["DAGGER_LEAVE_OLD_ENGINE"] = "true"
             # CI・実機のCloud認証や外部Engineの設定を引き継がない。
             return subprocess.run(
                 ["dagger", "api", "with-session", f"--engine={engine}", "--",

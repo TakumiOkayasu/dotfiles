@@ -78,12 +78,15 @@ class SnapshotTests(unittest.TestCase):
             '#!/bin/sh\nset -eu\n'
             'test -z "${DAGGER_CLOUD_TOKEN-}"\n'
             'test -z "${DAGGER_ENGINE-}"\n'
-            'test "$1 $2 $3" = "api with-session --engine=image+kiri://"\n'
+            'test "$DAGGER_LEAVE_OLD_ENGINE" = true\n'
+            'test -z "${OTEL_EXPORTER_OTLP_ENDPOINT-}"\n'
+            'test "$1 $2 $3" = "api with-session --engine=image+kiri://?container=dotfiles-dagger-experiment-v1-0-0&volume=dotfiles-dagger-experiment-v1-0-0-cache&cleanup=false"\n' 
             'printf "dagger\\n" >> "$PROBE_LOG"\n'
         )
         dagger.chmod(0o755)
         env = {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
-               "PROBE_LOG": str(log), "DAGGER_CLOUD_TOKEN": "dummy", "DAGGER_ENGINE": "cloud"}
+               "PROBE_LOG": str(log), "DAGGER_CLOUD_TOKEN": "dummy", "DAGGER_ENGINE": "cloud",
+               "DAGGER_LEAVE_OLD_ENGINE": "false", "OTEL_EXPORTER_OTLP_ENDPOINT": "dummy"}
         with patch.dict(os.environ, {**env, "GATE_STATUS": "17"}):
             self.assertEqual(runner.verify(self.repo, "HEAD", "image+kiri://"), 1)
         self.assertEqual(log.read_text().splitlines(), ["gate"])

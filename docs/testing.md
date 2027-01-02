@@ -104,7 +104,7 @@ mise run verify:dagger
 DOTFILES_DAGGER_ENGINE=image+kiri:// mise run verify:dagger
 ```
 
-指定コミットの shallow checkout と既存の Compose 環境隔離検査を使用する。追跡された `.env`、`.env.*` があれば停止し、Dagger転送にダミーの環境ファイルが含まれないことも検査する。ローカルEngineのみを指定し、Cloud認証や外部Engine設定は引き継がない。既存Dockerfileの4 target と installer、生成物の検査を実行する。毎回のテスト実行に一意の値を渡し、ビルドキャッシュとテスト結果の再利用を分ける。Kiriの実機互換性と依存のlockは採用判定までの残件とする。
+指定コミットの shallow checkout と既存の Compose 環境隔離検査を使用する。追跡された `.env`、`.env.*` があれば停止し、Dagger転送にダミーの環境ファイルが含まれないことも検査する。ローカルEngineのみを指定し、Cloud認証や外部Engine設定は引き継がない。既存のEngineやvolumeには接続せず、旧Engineの自動削除を禁止する。実験専用の `dotfiles-dagger-experiment-v1-0-0` Engine と `dotfiles-dagger-experiment-v1-0-0-cache` volume は反復計測のため残す。Engineは自動再起動設定で作成される。既存Dockerfileの4 target と installer、生成物の検査を実行する。毎回のテスト実行に一意の値を渡し、ビルドキャッシュとテスト結果の再利用を分ける。Kiriの実機互換性と依存のlockは採用判定までの残件とする。
 
 Windows PowerShellは引き続きGitHub Actionsで検査する。試験版が失敗した場合は現行版を使用する。
 
