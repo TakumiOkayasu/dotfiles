@@ -4,3 +4,10 @@ idiomatic_version_file_enable_tools = ["python"]
 [tasks."verify:local"]
 description = "Verify a committed revision in an isolated Docker Compose project before pushing"
 run = "bash tests/verify-local.sh"
+
+[tasks."verify:dagger"]
+description = "Experimental committed-revision local CI using Dagger"
+tools.dagger = "1.0.1"
+tools.uv = "0.14.0"
+tools.python = "3.14.11"
+run = 'uv run --no-project --python "$(command -v python)" --with dagger-clients-core==1.0.1 python tests/verify_dagger.py'
