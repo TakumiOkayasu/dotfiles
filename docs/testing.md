@@ -95,6 +95,19 @@ mise run verify:local "$(git rev-parse HEAD)"
 - 検査専用 Compose プロジェクトのコンテナとイメージを片付ける。既存プロジェクトや Docker のビルドキャッシュは削除しない。Git の一時管理情報やソースが変わるため、全レイヤーのキャッシュヒットは保証しない。
 - push を自動で禁止する hook は導入しない。mise のタスクを明示実行する。
 
+## Dagger の試験導入
+
+現行の `verify:local` は引き続き利用できる。試験版は mise で CLI・実行用 Python・uv を固定し、SDK も指定版を使う。初回はツールとSDKの取得が発生する。Dockerfile のテスト用 Python は引き続き `.python-version` を参照する。
+
+```sh
+mise run verify:dagger
+DOTFILES_DAGGER_ENGINE=image+kiri:// mise run verify:dagger
+```
+
+指定コミットの shallow checkout と既存の Compose 環境隔離検査を使用する。追跡された `.env`、`.env.*` があれば停止し、Dagger転送にダミーの環境ファイルが含まれないことも検査する。ローカルEngineのみを指定し、Cloud認証や外部Engine設定は引き継がない。既存Dockerfileの4 target と installer、生成物の検査を実行する。毎回のテスト実行に一意の値を渡し、ビルドキャッシュとテスト結果の再利用を分ける。Kiriの実機互換性と依存のlockは採用判定までの残件とする。
+
+Windows PowerShellは引き続きGitHub Actionsで検査する。試験版が失敗した場合は現行版を使用する。
+
 ## 時間の計測
 
 ```sh
