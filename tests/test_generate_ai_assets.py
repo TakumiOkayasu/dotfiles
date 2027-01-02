@@ -691,15 +691,47 @@ class TestGeneratedViews(unittest.TestCase):
             (self.generated / "plugins/dotfile-work-codex-extra/skills/test-coverage-guard").exists()
         )
 
+    def test_refactoring_is_the_only_distributed_structure_workflow(self) -> None:
+        source_manifest = json.loads((self.repo / "scripts" / ASSET_MANIFEST_NAME).read_text())
+        self.assertNotIn("refactor", source_manifest["codex_native_skills"])
+        self.assertNotIn("refactor", source_manifest["core_skills"])
+        self.assertIn("refactoring", source_manifest["core_skills"])
+        targets = json.loads((self.generated / "manifest.json").read_text())["targets"]
+        for entries in targets.values():
+            self.assertFalse(any("/skills/refactor/" in entry["destination"] for entry in entries))
+        for runtime in ("claude", "codex", "plugins/dotfile-work-codex", "plugins/dotfile-work-codex-extra"):
+            with self.subTest(runtime=runtime):
+                self.assertFalse((self.generated / runtime / "skills/refactor").exists())
+        core = self.generated / "plugins/dotfile-work-codex/skills"
+        extra = self.generated / "plugins/dotfile-work-codex-extra/skills"
+        self.assertFalse((extra / "refactoring").exists())
+        self.assertIn("allow_implicit_invocation: false", (core / "refactoring/agents/openai.yaml").read_text())
+        router = (core / "implementation-router/SKILL.md").read_text()
+        self.assertIn("`refactoring`", router)
+        self.assertNotIn("`refactor`", router)
+        for skills in (self.generated / "claude/skills", core):
+            body = (skills / "refactoring/SKILL.md").read_text()
+            for term in (
+                "適用する規則", "変更前", "baseline", "意味のある変更ごと",
+                "編集前に `tdd`", "test-analysis", "QA Nightmare", "test-coverage-guard",
+                "別サイクルを起動しない", "`feat`", "`fix`", "承認",
+            ):
+                self.assertIn(term, body)
+        for runtime, destination in (
+            ("claude", ".claude/skills/refactoring/SKILL.md"),
+            ("codex", ".codex/plugins/dotfile-work-codex/skills/refactoring/SKILL.md"),
+        ):
+            self.assertIn(destination, {entry["destination"] for entry in targets[runtime]})
+
     def test_implementation_and_test_workflows_delegate_to_tdd(self) -> None:
         paths = [
             "claude/commands/feat.md",
             "claude/commands/fix.md",
             "claude/skills/refactoring/SKILL.md",
-            "plugins/dotfile-work-codex-extra/skills/refactoring/SKILL.md",
+            "plugins/dotfile-work-codex/skills/refactoring/SKILL.md",
             *(
                 f"plugins/dotfile-work-codex/skills/{name}/SKILL.md"
-                for name in ("feat", "fix", "test", "refactor")
+                for name in ("feat", "fix", "test")
             ),
         ]
         for relative in paths:

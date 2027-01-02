@@ -377,14 +377,15 @@ def replace_codex_surface_contracts(body: str, *, role: ArtifactRole) -> str:
 
 
 def replace_command_invocations(body: str) -> str:
+    destinations = {**COMMAND_DESTINATIONS, "refactor": "refactoring"}
     out = re.sub(
         r"`/([a-zA-Z0-9_.-]+)`",
-        lambda match: f"`${COMMAND_DESTINATIONS.get(match.group(1), match.group(1))}`",
+        lambda match: f"`${destinations.get(match.group(1), match.group(1))}`",
         body,
     )
     return re.sub(
-        r"(?<![\w`])/(feat|fix|review|deep-review|commit|commit-msg|test|refactor|plan|explain)(?![\w`:-])",
-        lambda match: f"${COMMAND_DESTINATIONS.get(match.group(1), match.group(1))}",
+        r"(?<![\w`])/(feat|fix|review|deep-review|commit|commit-msg|test|refactor(?:ing)?(?!/)|plan|explain)(?![\w`:-])",
+        lambda match: f"${destinations.get(match.group(1), match.group(1))}",
         out,
     )
 

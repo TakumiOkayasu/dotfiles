@@ -3227,6 +3227,42 @@ class TestIntegrationInstallUninstall:
         assert unmanaged.readlink() == missing_source
         assert empty.is_dir()
 
+    def test_upgrade_replaces_refactor_with_core_refactoring(self, tmp_path: Path) -> None:
+        """旧coreのrefactor、extraのrefactoringを単一のcoreへ移行する。"""
+        repo = copy_repository(tmp_path)
+        manifest_path = repo / "scripts/ai-assets-manifest.json"
+        current = manifest_path.read_text(encoding="utf-8")
+        legacy = json.loads(current)
+        legacy["codex_native_skills"] = sorted(set(legacy["codex_native_skills"]) | {"refactor"})
+        legacy["core_skills"] = sorted((set(legacy["core_skills"]) - {"refactoring"}) | {"refactor"})
+        manifest_path.write_text(json.dumps(legacy), encoding="utf-8")
+        retired = repo / "codex/skills/refactor/SKILL.md"
+        retired.parent.mkdir(exist_ok=True)
+        retired.write_text(
+            "---\nname: refactor\ndescription: Legacy upgrade fixture.\n---\n\n# Legacy skill\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "--", "codex/skills/refactor/SKILL.md"], cwd=repo, check=True)
+        home = tmp_path / "home"
+        home.mkdir()
+        _run_install_sh(repo, home)
+        core = home / ".codex/plugins/dotfile-work-codex/skills"
+        extra = home / ".codex/plugins/dotfile-work-codex-extra/skills"
+        claude = home / ".claude/skills"
+        assert (core / "refactor/SKILL.md").is_file()
+        assert (extra / "refactoring/SKILL.md").is_file()
+        assert (claude / "refactoring/SKILL.md").is_file()
+
+        manifest_path.write_text(current, encoding="utf-8")
+        retired.unlink()
+        _run_install_sh(repo, home)
+        for path in (core / "refactor", extra / "refactoring"):
+            assert not path.exists()
+            assert not path.is_symlink()
+        assert (core / "refactoring/SKILL.md").is_file()
+        assert (claude / "refactoring/SKILL.md").is_file()
+        assert (core / "tdd/SKILL.md").is_file()
+
     def test_upgrade_removes_deleted_shared_skill_and_keeps_current_skills(
         self, tmp_path: Path
     ) -> None:
