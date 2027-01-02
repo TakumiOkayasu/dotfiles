@@ -91,6 +91,3 @@ jobs:
           wait "$review_pid" || status=1
           cat "$review_log"
           exit "$status"
-
-      - name: Exercise opt-in local CI (temporary validation)
-        run: time bash tests/verify-local.sh HEAD
