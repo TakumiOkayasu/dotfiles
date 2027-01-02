@@ -764,6 +764,28 @@ class TestGeneratedViews(unittest.TestCase):
                 ):
                     self.assertIn(term, section)
 
+    def test_measurement_routes_to_probes_and_coverage_only_if_necessary(self) -> None:
+        core = self.generated / "plugins/dotfile-work-codex/skills"
+        extra = self.generated / "plugins/dotfile-work-codex-extra/skills"
+        for skills in (self.generated / "claude/skills", extra):
+            optimize = (skills / "optimize/SKILL.md").read_text()
+            self.assertIn("同条件の実測値があれば再利用", optimize)
+            self.assertIn("計測が許可された", optimize)
+            measure = (skills / "measure/SKILL.md").read_text()
+            for term in ("`probe`", "仮説を区別", "局所", "承認", "撤去", "再計測"):
+                self.assertIn(term, measure)
+            for term in ("test-coverage-guard", "テスト削除の判断基準", "同じ契約違反", "正常", "旧検査を残す", "計測だけなら"):
+                self.assertIn(term, measure)
+        claude = self.generated / "claude/skills"
+        self.assertTrue((claude / "test-coverage-guard/SKILL.md").is_file())
+        guard_paths = [root / "test-coverage-guard/SKILL.md" for root in (core, extra)]
+        self.assertEqual(sum(path.is_file() for path in guard_paths), 1)
+        for name in ("measure", "probe"):
+            self.assertIn("disable-model-invocation: true", (claude / name / "SKILL.md").read_text())
+        for name in ("measure", "probe"):
+            self.assertTrue((extra / name / "SKILL.md").is_file())
+            self.assertIn("allow_implicit_invocation: false", (extra / name / "agents/openai.yaml").read_text())
+
     def test_generated_manifest_lists_link_sources_for_ai_targets(self) -> None:
         targets = json.loads((self.generated / "manifest.json").read_text())["targets"]
         for target, prefixes in (("claude", (".claude/",)), ("codex", (".codex/", ".agents/"))):
