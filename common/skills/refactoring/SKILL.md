@@ -18,6 +18,7 @@ rename、局所抽出、明白な重複除去などは通常の実装判断と�
 ## 原則
 
 - 変更前に守るbehavior、public contract、data semanticsを特定する
+- 既存テスト可能なコード・テストを変更するときは編集前に `tdd` を読み、test-analysis、QA Nightmare、test-coverage-guard を含む手順を適用する。進行中のTDDから呼ばれた場合は同じ分析と検証を共有し、別サイクルを起動しない。
 - 既存testがあればbaselineとして使う。testがないことだけを理由にrefactoringを禁止せず、必要ならcharacterization testや静的contract確認で補う
 - 現在の目的と無関係なcleanupを混ぜない
 - 変更単位は検証可能な大きさにする。固定行数、固定commit数、固定phaseを設けない

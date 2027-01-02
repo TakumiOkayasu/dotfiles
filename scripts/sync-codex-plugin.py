@@ -90,7 +90,7 @@ def core_manifest() -> dict:
             "category": "Productivity",
             "capabilities": ["Read", "Write"],
             "defaultPrompt": [
-                "Use $feat to implement a feature with risk-gated TDD.",
+                "Use $feat to implement a feature with TDD for behavior changes.",
                 "Use $fix to repair a reproducible bug after root-cause analysis.",
                 "Use $deep-review to review the current diff.",
                 "Use $rules-required to select and apply task-applicable rules."

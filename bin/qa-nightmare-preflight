@@ -861,38 +861,44 @@ def parse_arguments() -> argparse.Namespace:
             "workflow's responsibility."
         )
     )
-    parser.add_argument("--runtime", required=True, choices=("claude", "codex"))
-    parser.add_argument("--repo", required=True, help="target Git worktree root")
-    parser.add_argument(
+    parser.add_argument("--runtime", choices=("claude", "codex"))
+    parser.add_argument("--repo", help="target Git worktree root")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--source-only",
         action="store_true",
         dest="is_source_only",
         help="validate source provenance without resolving runtime checklists",
     )
+    mode.add_argument(
+        "--checklist-only",
+        action="store_true",
+        help="verify canonical checklists for local parent review without runtime or project sources",
+    )
     parser.add_argument(
         "--source",
-        required=True,
         action="append",
         help="relative regular source file; repeat for multiple files",
     )
-    return parser.parse_args()
+    arguments = parser.parse_args()
+    if arguments.checklist_only:
+        if any(value is not None for value in (arguments.runtime, arguments.repo, arguments.source)):
+            parser.error("--checklist-only cannot be combined with --runtime, --repo or --source")
+    elif any(value is None for value in (arguments.runtime, arguments.repo, arguments.source)):
+        parser.error("--runtime, --repo and --source are required outside --checklist-only")
+    return arguments
 
 
-def full_checklist_provenance(
-    manifest: ManifestSpec, manifest_content: bytes, runtime: str
+def verified_checklist_provenance(
+    manifest: ManifestSpec, manifest_content: bytes, checklist_root: Path
 ) -> tuple[dict[str, object], str]:
-    runtime_root, runtime_manifest, runtime_checklists = runtime_paths(
-        manifest, runtime
-    )
-    validate_runtime_manifest(runtime_manifest)
     snapshot, checklists, expected_ids = build_checklist_snapshot(
-        manifest, runtime_checklists
+        manifest, checklist_root
     )
     expected_ids_bytes = json.dumps(
         expected_ids, ensure_ascii=False, separators=(",", ":")
     ).encode("utf-8")
     provenance = {
-        "runtime": runtime,
         "manifest_sha256": sha256(manifest_content),
         "checklists": checklists,
         "expected_ids": expected_ids,
@@ -902,9 +908,32 @@ def full_checklist_provenance(
     return provenance, snapshot
 
 
+def full_checklist_provenance(
+    manifest: ManifestSpec, manifest_content: bytes, runtime: str
+) -> tuple[dict[str, object], str]:
+    _runtime_root, runtime_manifest, runtime_checklists = runtime_paths(
+        manifest, runtime
+    )
+    validate_runtime_manifest(runtime_manifest)
+    provenance, snapshot = verified_checklist_provenance(
+        manifest, manifest_content, runtime_checklists,
+    )
+    return {"runtime": runtime, **provenance}, snapshot
+
+
 def run() -> dict[str, object]:
     arguments = parse_arguments()
     manifest, manifest_content = load_trusted_manifest()
+    if arguments.checklist_only:
+        checklist_provenance, snapshot = verified_checklist_provenance(
+            manifest, manifest_content, trusted_checklist_root(manifest),
+        )
+        return {
+            "schema_version": manifest.schema_version,
+            "mode": "checklist-only",
+            "checklist_provenance": {"source": "canonical", **checklist_provenance},
+            "checklist_snapshot": snapshot,
+        }
     repository = resolve_repository(arguments.repo)
     accepted_sources = validate_sources(manifest, repository, arguments.source)
     repo_provenance = {

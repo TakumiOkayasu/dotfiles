@@ -171,7 +171,7 @@ def test_should_reject_manifest_when_artifact_differs_from_typed_source(
     assert captured.value.code == "trusted_manifest_mismatch"
 
 
-def _assert_checklist_output(output: dict, runtime: str) -> None:
+def _assert_checklist_output(output: dict, runtime: str | None) -> None:
     entries = MANIFEST_SPEC.checklists
     expected_ids = [item for entry in entries for item in entry.ids]
     snapshot = output["checklist_snapshot"]
@@ -185,7 +185,7 @@ def _assert_checklist_output(output: dict, runtime: str) -> None:
     provenance = output["checklist_provenance"]
     assert all(entry["is_structure_valid"] is True for entry in provenance["checklists"])
     assert provenance == {
-        "runtime": runtime,
+        **({"runtime": runtime} if runtime is not None else {"source": "canonical"}),
         "manifest_sha256": hashlib.sha256(MANIFEST.read_bytes()).hexdigest(),
         "checklists": [
             {"file": entry.file, "sha256": entry.sha256, "is_structure_valid": True}
@@ -242,6 +242,73 @@ def test_should_match_full_provenance_when_source_only_has_no_runtime(
         _assert_checklist_output(output, runtime)
         for private_path in (home, repo.resolve(), MANIFEST):
             assert str(private_path) not in full.stdout + full.stderr
+
+
+def _run_checklist_only(
+    home: Path, *arguments: str,
+) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    env.pop("CODEX_HOME", None)
+    return subprocess.run(
+        [str(PREFLIGHT), "--checklist-only", *arguments],
+        cwd=home.parent,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_checklist_only_returns_verified_snapshot_without_installation_or_project(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    result = _run_checklist_only(home)
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)
+    assert output.keys() == {
+        "schema_version", "mode", "checklist_provenance", "checklist_snapshot",
+    }
+    assert output["mode"] == "checklist-only"
+    assert output["schema_version"] == MANIFEST_SPEC.schema_version
+    _assert_checklist_output(output, None)
+
+
+@pytest.mark.parametrize("arguments", (
+    ("--source-only",),
+    ("--runtime", "claude"),
+    ("--repo", "."),
+    ("--source", "README.md"),
+))
+def test_checklist_only_rejects_source_arguments(
+    tmp_path: Path, arguments: tuple[str, ...],
+) -> None:
+    home = tmp_path / "home"
+    _install_runtime(home, "claude")
+    result = _run_checklist_only(home, *arguments)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "--checklist-only" in result.stderr
+
+
+@pytest.mark.parametrize("resource", ("manifest.json", "checklists/boundary-hell.md"))
+def test_checklist_only_ignores_untrusted_runtime_targets(
+    tmp_path: Path, resource: str,
+) -> None:
+    home = tmp_path / "home"
+    root = _install_runtime(home, "codex")
+    outside = tmp_path / "untrusted"
+    outside.write_text("untrusted fixture content", encoding="utf-8")
+    target = root / resource
+    target.unlink()
+    target.symlink_to(outside)
+
+    result = _run_checklist_only(home)
+    assert result.returncode == 0, result.stderr
+    _assert_checklist_output(json.loads(result.stdout), None)
+    assert "untrusted fixture content" not in result.stdout + result.stderr
 
 
 def test_should_reject_source_when_file_exceeds_manifest_limit(

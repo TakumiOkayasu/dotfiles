@@ -67,6 +67,7 @@
     "tdd",
     "test",
     "test-analysis",
+    "test-coverage-guard",
     "ui-design-review"
   ]
 }

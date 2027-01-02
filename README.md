@@ -42,7 +42,7 @@ Windowsは [`installer.ps1` または `installer.cmd`](docs/shell-configuration.
 | `ai-knowledge-keygen` | knowledge export 用の private redaction key を生成 |
 | `ai-qcd` | task の model/effort route 候補を選び, 実行結果を記録 |
 | `tdd-review-check` | 独立したテスト設計・blind review の段階と全項目の処遇を検証 (Claude CLI / Codex app-server、Codex worker 内は plugin 無効、安全境界未確認時は停止) |
-| `qa-nightmare-preflight` | runtime checklist と指定 source の provenance を検証 |
+| `qa-nightmare-preflight` | チェックリストと指定ソースの来歴を検証。親のテスト設計では `--checklist-only` で正本だけを検証 |
 | `ai-knowledge-sync` | `~/prog/*/.ai/` のmanaged knowledgeを専用Git repositoryへ集約・commit・push |
 | `ai-knowledge-search` | current projectと集約済み他projectのknowledgeをオンデマンド検索 |
 | `claude-init-project` | 現在のGitリポジトリへ `.claude/notes` と `scratch` の雛形を配置 |

@@ -2763,6 +2763,26 @@ class TestFreshInstallationReadback:
             _assert_direct_link(local_bin / name, source)
         assert os.access(local_bin / "qa-nightmare-preflight", os.X_OK)
 
+    def test_installed_cli_reads_verified_canonical_checklists_without_runtime_sources(
+        self, installed_home: Path, tmp_path: Path,
+    ) -> None:
+        result = subprocess.run(
+            [sys.executable, str(installed_home / ".local/bin/qa-nightmare-preflight"), "--checklist-only"],
+            cwd=tmp_path,
+            env={**os.environ, "HOME": str(installed_home)},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        output = json.loads(result.stdout)
+        assert output["mode"] == "checklist-only"
+        assert "repo_provenance" not in output
+        manifest = json.loads(QA_NIGHTMARE_MANIFEST.read_text())
+        assert output["checklist_provenance"]["expected_ids"] == [
+            case_id for entry in manifest["checklists"] for case_id in entry["ids"]
+        ]
+
     def test_install_creates_claude_symlinks(self, installed_home: Path) -> None:
         """install 後に ~/.claude/ 配下にシンボリックリンクが作られる"""
         home = installed_home

@@ -648,6 +648,68 @@ class TestGeneratedViews(unittest.TestCase):
         ):
             self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
 
+    def test_tdd_distributes_required_review_phases_in_both_runtimes(self) -> None:
+        manifest = json.loads((self.generated / "manifest.json").read_text())
+        for runtime, skill_root, qa_root in (
+            ("claude", "claude/skills", "claude/skills/qa-nightmare"),
+            ("codex", "plugins/dotfile-work-codex/skills", "codex/agents/qa-nightmare"),
+        ):
+            with self.subTest(runtime=runtime):
+                skills = self.generated / skill_root
+                tdd = (skills / "tdd/SKILL.md").read_text()
+                test_list = tdd.partition("### Test list")[2].partition("### Independent")[0]
+                verify = tdd.partition("### VERIFY")[2].partition("## Test doubles")[0]
+                for section, phase, name in (
+                    (test_list, "RED前", "test-analysis"),
+                    (verify, "GREEN・REFACTOR後", "test-coverage-guard"),
+                ):
+                    reference = f"../{name}/SKILL.md"
+                    self.assertRegex(section, rf"{phase}[^。\n]*必ず[^。\n]*\]\({reference}\)")
+                    self.assertIn(f"\nname: {name}\n", (skills / "tdd" / reference).read_text())
+                self.assertIn("必ず `qa-nightmare-preflight --checklist-only`", test_list)
+                for term in ("全チェックリスト", "対象外", "未確認", "隔離", "本番", "再帰"):
+                    self.assertIn(term, test_list)
+                self.assertIn("失敗・利用不能ならチェックリストを直接読まず、未確認", test_list)
+                self.assertIn("ソース来歴を持たないため、専用エージェントのdispatchには使わない", test_list)
+                qa = self.generated / qa_root
+                self.assertEqual(
+                    (qa / "manifest.json").read_bytes(),
+                    (self.repo / "common/qa-nightmare/manifest.json").read_bytes(),
+                )
+                for entry in json.loads((qa / "manifest.json").read_text())["checklists"]:
+                    self.assertTrue((qa / "checklists" / entry["file"]).is_file())
+                self.assertIn("同一サイクルのREDへ戻り", verify)
+                self.assertIn("仕様未確定・環境不足・承認待ちは理由を示して保留", verify)
+                self.assertIn("再現RED", verify)
+                self.assertIn("全件mutationや追加reviewを一律に要求しない", verify)
+                destination = (
+                    ".claude/skills/test-coverage-guard/SKILL.md" if runtime == "claude"
+                    else ".codex/plugins/dotfile-work-codex/skills/test-coverage-guard/SKILL.md"
+                )
+                self.assertIn(destination, {entry["destination"] for entry in manifest["targets"][runtime]})
+        self.assertFalse(
+            (self.generated / "plugins/dotfile-work-codex-extra/skills/test-coverage-guard").exists()
+        )
+
+    def test_implementation_and_test_workflows_delegate_to_tdd(self) -> None:
+        paths = [
+            "claude/commands/feat.md",
+            "claude/commands/fix.md",
+            "claude/skills/refactoring/SKILL.md",
+            "plugins/dotfile-work-codex-extra/skills/refactoring/SKILL.md",
+            *(
+                f"plugins/dotfile-work-codex/skills/{name}/SKILL.md"
+                for name in ("feat", "fix", "test", "refactor")
+            ),
+        ]
+        for relative in paths:
+            with self.subTest(workflow=relative):
+                content = (self.generated / relative).read_text()
+                self.assertRegex(content, r"編集前に[^。\n]*`tdd`[^。\n]*読み")
+                self.assertIn("test-analysis", content)
+                self.assertIn("test-coverage-guard", content)
+                self.assertIn("QA Nightmare", content)
+
     def test_link_acceptance_to_observations_in_both_runtimes(self) -> None:
         for relative in (
             "claude/skills/test-analysis/SKILL.md",
